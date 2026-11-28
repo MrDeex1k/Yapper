@@ -109,6 +109,10 @@ const roomEvents = Object.fromEntries(
     "ParticipantConnected",
     "ParticipantDisconnected",
     "ActiveSpeakersChanged",
+    "TrackMuted",
+    "TrackUnmuted",
+    "TrackPublished",
+    "TrackUnpublished",
     "TrackSubscribed",
     "TrackUnsubscribed",
     "AudioPlaybackStatusChanged",
@@ -693,6 +697,31 @@ test("push-to-talk releases pending capture, applies the selected microphone and
   } finally {
     capture = async () => mockStream(new RawMicrophone());
     controller.dispose();
+  }
+});
+
+test("the saved microphone preference applies only to an explicit voice join", async () => {
+  const key = "yapper.microphone-on-join";
+  const connected = Promise.withResolvers<void>();
+  const preference = createVoiceController(() => {});
+  preference.setMicrophoneOnJoin(true);
+  preference.dispose();
+  const controller = createVoiceController((state) => {
+    if (state.status === "connected" && !state.muted) connected.resolve();
+  });
+  try {
+    await controller.join("voice");
+    await connected.promise;
+    const room = TestRoom.latest;
+    const publishCount = publications.length;
+    room.emit("ConnectionStateChanged", "reconnecting");
+    room.emit("ConnectionStateChanged", "connected");
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(publications).toHaveLength(publishCount);
+    await controller.leave();
+  } finally {
+    controller.dispose();
+    browser.localStorage.removeItem(key);
   }
 });
 

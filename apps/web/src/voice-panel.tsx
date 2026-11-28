@@ -175,11 +175,17 @@ function VoicePeople({ voice, locale }: { voice: Voice; locale: Locale }) {
   return voice.participants.map((person) => (
     <div
       key={person.identity}
-      className={person.speaking ? "voice-person voice-speaking" : "voice-person"}
+      className="voice-person"
+      data-speaking={person.speaking && !person.muted}
+      data-muted={person.muted}
     >
       <span className="status-dot" aria-hidden="true" />
       <span className="voice-person-name">{person.name}</span>
-      {person.speaking && <span className="sr-only">{t.speaking}</span>}
+      {person.muted ? (
+        <MicOff size={13} aria-label={t.microphoneMuted} />
+      ) : person.speaking ? (
+        <span className="sr-only">{t.speaking}</span>
+      ) : null}
       {!person.local && (
         <input
           type="range"
@@ -277,6 +283,22 @@ function VoiceSettings({ voice, locale }: { voice: Voice; locale: Locale }) {
         }}
       >
         <summary>{t.audioSettings}</summary>
+        <label className="voice-push-mode">
+          <input
+            type="checkbox"
+            checked={voice.voiceSounds}
+            onChange={(event) => voice.setVoiceSounds(event.target.checked)}
+          />
+          <span>{t.voiceSounds}</span>
+        </label>
+        <label className="voice-push-mode">
+          <input
+            type="checkbox"
+            checked={voice.microphoneOnJoin}
+            onChange={(event) => voice.setMicrophoneOnJoin(event.target.checked)}
+          />
+          <span>{t.microphoneOnJoin}</span>
+        </label>
         {voice.canUsePushToTalk && (
           <label className="voice-push-mode">
             <input

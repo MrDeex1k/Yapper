@@ -28,7 +28,7 @@ struct VoiceGrant: Decodable {
     let url, token, identity, channelId: String
     let canPublish: Bool
 }
-struct VoicePeer { let id, name: String; let speaking, local: Bool }
+struct VoicePeer { let id, name: String; let speaking, local, microphoneMuted: Bool }
 struct VoiceState {
     let channel: Channel
     let canPublish: Bool

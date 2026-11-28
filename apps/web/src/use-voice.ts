@@ -120,6 +120,8 @@ export function useVoice(forcedMuted = false, kicked = false) {
     setPushToTalk: (enabled: boolean) => {
       if (!enabled || canUsePushToTalk) controller.current?.setPushToTalk(enabled);
     },
+    setMicrophoneOnJoin: (enabled: boolean) => controller.current?.setMicrophoneOnJoin(enabled),
+    setVoiceSounds: (enabled: boolean) => controller.current?.setVoiceSounds(enabled),
     setVolume: (identity: string, volume: number) =>
       controller.current?.setVolume(identity, volume),
     setDevice: (kind: AudioDeviceKind, id: string) => controller.current?.setDevice(kind, id),

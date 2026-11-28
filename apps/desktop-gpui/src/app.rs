@@ -438,6 +438,13 @@ impl Yapper {
         };
         match event {
             Event::Connected { can_publish, peers } => {
+                if call.state == CallState::Joining
+                    && can_publish
+                    && self.preferences.microphone_on_join
+                    && !self.microphone_mode.is_push_to_talk()
+                {
+                    call.microphone_intent.send_replace(true);
+                }
                 if call.state != CallState::Leaving {
                     call.state = CallState::Connected;
                 }

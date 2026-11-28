@@ -19,6 +19,7 @@ struct AudioSettings: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    Toggle(t("microphoneOnJoin"), isOn: $model.microphoneOnJoin)
                     if !inputs.isEmpty {
                         Picker(t("inputDevice"), selection: Binding(get: { selectedInput }, set: chooseInput)) {
                             Text(t("automatic")).tag("")
@@ -42,9 +43,15 @@ struct AudioSettings: View {
                     let peers = model.state.voice?.peers ?? []
                     if peers.isEmpty { Text(t("noResults")).foregroundStyle(muted) }
                     ForEach(peers, id: \.id) { peer in
-                        Text(peer.local ? "\(peer.name) · \(t("you"))" : peer.name)
-                            .foregroundStyle(peer.speaking ? accent : foreground)
-                            .accessibilityValue(peer.speaking ? t("speaking") : "")
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(peer.microphoneMuted ? danger : peer.speaking ? .green : muted)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(peer.local ? "\(peer.name) · \(t("you"))" : peer.name)
+                        }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityValue(peer.microphoneMuted ? t("micMuted") : peer.speaking ? t("speaking") : "")
                         if !peer.local {
                             Slider(value: Binding(get: { model.volume(peer.id) },
                                                   set: { model.changeVolume(peer.id, $0) }), in: 0...1) {
@@ -57,7 +64,7 @@ struct AudioSettings: View {
             .background(appBackground)
             .navigationTitle(t("audioSettings")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) {
-                Button(t("dismiss")) { dismiss() }
+                Button(t("closeAudioSettings")) { dismiss() }
             } }
         }
         .presentationDetents([.medium, .large])

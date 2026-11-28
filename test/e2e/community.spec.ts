@@ -25,7 +25,7 @@ async function signIn(page: Page) {
     page.waitForResponse(apiResponse("POST", "/api/auth/sign-in/username", 200)),
     page.getByRole("button", { name: en.signIn, exact: true }).click(),
   ]);
-  await expect(page.getByText(en.serverTools, { exact: true })).toBeVisible();
+  await expect(page.getByLabel(en.serverTools, { exact: true })).toBeVisible();
 }
 
 async function openOwner(page: Page) {
@@ -34,11 +34,11 @@ async function openOwner(page: Page) {
   const { cookies } = JSON.parse(stored) as Awaited<ReturnType<APIRequestContext["storageState"]>>;
   await page.context().addCookies(cookies);
   await page.goto("/");
-  await expect(page.getByText(en.serverTools, { exact: true })).toBeVisible();
+  await expect(page.getByLabel(en.serverTools, { exact: true })).toBeVisible();
 }
 
 async function openTool(page: Page, name: string) {
-  await page.getByText(en.serverTools, { exact: true }).click();
+  await page.getByLabel(en.serverTools, { exact: true }).click();
   await page.getByRole("button", { name, exact: true }).click();
 }
 
@@ -159,6 +159,19 @@ test("validates channel changes, protects drafts and retries a failed save", asy
   await expect(panel.getByText(en.confirmArchive)).toBeVisible();
   await panel.getByRole("button", { name: en.archiveChannel }).click();
   await expect(chooser.locator("option:checked")).toHaveText(`${renamed} (${en.archived})`);
+});
+
+test("opens the specific channel editor from its context menu", async ({ page }) => {
+  await openOwner(page);
+  await page.getByRole("button", { name: "general", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: en.manageChannels }).click();
+  const panel = page.getByRole("region", { name: en.manageChannels });
+  const name = panel.locator("#channel-editor").getByLabel(en.channelName);
+  await expect(name).toHaveValue("general");
+  await name.fill("Unsaved channel name");
+  await page.getByRole("button", { name: "Lounge", exact: true }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: en.manageChannels })).toHaveCount(0);
+  await expect(name).toHaveValue("Unsaved channel name");
 });
 
 test("delivers a message between sessions and restores history after reload", async ({

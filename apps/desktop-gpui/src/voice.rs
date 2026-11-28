@@ -17,6 +17,7 @@ pub struct Peer {
     pub identity: String,
     pub name: String,
     pub speaking: bool,
+    pub microphone_muted: bool,
     pub local: bool,
 }
 
@@ -331,7 +332,9 @@ async fn call(
                 }
             },
             event = room_events.recv() => match event {
-                Some(RoomEvent::ParticipantConnected(_) | RoomEvent::ParticipantDisconnected(_) | RoomEvent::ActiveSpeakersChanged { .. }) => {
+                Some(RoomEvent::ParticipantConnected(_) | RoomEvent::ParticipantDisconnected(_) | RoomEvent::ActiveSpeakersChanged { .. }
+                    | RoomEvent::TrackMuted { .. } | RoomEvent::TrackUnmuted { .. }
+                    | RoomEvent::TrackPublished { .. } | RoomEvent::TrackUnpublished { .. }) => {
                     let _ = events.send(Event::Peers(peers(&room)));
                 }
                 Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(track), participant, .. }) => {
@@ -389,13 +392,23 @@ fn peers(room: &Room) -> Vec<Peer> {
         identity: local.identity().to_string(),
         name: local.name(),
         speaking: local.is_speaking(),
+        microphone_muted: !local
+            .track_publications()
+            .values()
+            .any(|track| track.source() == TrackSource::Microphone && !track.is_muted()),
         local: true,
     }];
-    names.extend(room.remote_participants().values().map(|peer| Peer {
-        identity: peer.identity().to_string(),
-        name: peer.name(),
-        speaking: peer.is_speaking(),
-        local: false,
+    names.extend(room.remote_participants().values().map(|peer| {
+        Peer {
+            identity: peer.identity().to_string(),
+            name: peer.name(),
+            speaking: peer.is_speaking(),
+            microphone_muted: !peer
+                .track_publications()
+                .values()
+                .any(|track| track.source() == TrackSource::Microphone && !track.is_muted()),
+            local: false,
+        }
     }));
     names[1..].sort_by(|left, right| left.name.cmp(&right.name));
     names

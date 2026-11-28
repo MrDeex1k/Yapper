@@ -11,17 +11,19 @@ const emptyChannel: ChannelForm = { name: "", kind: "text", categoryId: "" };
 
 export function ChannelEditor({
   catalog,
+  initialChannel,
   locale,
   busy,
   change,
 }: {
   catalog: Pick<CurrentUser, "categories" | "channels">;
+  initialChannel?: string;
   locale: Locale;
   busy: boolean;
   change: (action: () => Promise<unknown>) => Promise<void>;
 }) {
   const t = messages[locale];
-  const [channelId, setChannelId] = useState("");
+  const [channelId, setChannelId] = useState(initialChannel ?? "");
   const [pendingChannelId, setPendingChannelId] = useState<string | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const channelPicker = useRef<HTMLSelectElement>(null);

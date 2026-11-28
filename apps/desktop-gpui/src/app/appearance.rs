@@ -24,6 +24,7 @@ pub(super) const SELECTED: u32 = 0x002d_2d32;
 pub(super) const LINE: u32 = 0x34_34_38;
 pub(super) const CONTROL_LINE: u32 = 0x5d_5d_65;
 pub(super) const ACCENT: u32 = 0xac_89_fc;
+pub(super) const SUCCESS: u32 = 0x64_db_a0;
 pub(super) const DANGER: u32 = 0xff_b4_b9;
 pub(super) const DANGER_SURFACE: u32 = 0x48_28_2d;
 pub(super) const SIDEBAR_WIDTH: f32 = 254.;

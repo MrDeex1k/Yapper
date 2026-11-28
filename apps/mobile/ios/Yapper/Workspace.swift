@@ -104,6 +104,10 @@ struct Workspace: View {
                 .yapperFont(.subheadline.weight(.bold)).lineLimit(1)
                 .accessibilityAddTraits(expanded ? .isHeader : [])
             Spacer()
+            Circle()
+                .fill(state.connectionProblem != nil ? danger : state.connected ? .green : .yellow)
+                .frame(width: 7, height: 7)
+                .accessibilityLabel(t(state.connectionProblem ?? (state.connected ? "connected" : "connecting")))
             if !expanded {
                 Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
                     .rotationEffect(.degrees(drawer ? 180 : 0)).foregroundStyle(muted).accessibilityHidden(true)

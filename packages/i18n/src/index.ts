@@ -165,6 +165,11 @@ export const en = {
   pushToTalkHint:
     "Hold Space while the app is focused and you are outside a text field or interactive control.",
   speaking: "Speaking",
+  microphoneMuted: "Microphone muted",
+  voiceSounds: "Call sounds",
+  microphoneOnJoin: "Turn on microphone when joining",
+  channelActions: "Channel actions",
+  categoryActions: "Category actions",
   participantVolume: "Volume",
   audioDevices: "Audio devices",
   audioSettings: "Audio settings",
@@ -382,6 +387,11 @@ export const pl: Record<keyof typeof en, string> = {
   pushToTalkHint:
     "Przytrzymaj spację w aktywnym oknie poza polem tekstowym lub elementem sterującym.",
   speaking: "Mówi",
+  microphoneMuted: "Mikrofon wyciszony",
+  voiceSounds: "Dźwięki rozmowy",
+  microphoneOnJoin: "Włącz mikrofon po dołączeniu",
+  channelActions: "Akcje kanału",
+  categoryActions: "Akcje kategorii",
   participantVolume: "Głośność",
   audioDevices: "Urządzenia audio",
   audioSettings: "Ustawienia audio",

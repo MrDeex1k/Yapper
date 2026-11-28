@@ -8,6 +8,7 @@ import {
   type FormEvent,
 } from "react";
 import { createRoot } from "react-dom/client";
+import { Menu } from "@base-ui/react/menu";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   RouterProvider,
@@ -21,6 +22,8 @@ import {
   ChevronDown,
   Hash,
   LogOut,
+  MicOff,
+  MoreHorizontal,
   Send,
   Server,
   Settings,
@@ -391,6 +394,7 @@ function EntryFields({
   );
 }
 
+type CatalogTarget = { category?: string; channel?: string };
 type ConversationPanel = "admission" | "catalog" | "moderation";
 
 function Conversation({
@@ -443,6 +447,7 @@ function Conversation({
   const conversation = useConversation(channelId, refreshCommunity);
   const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
   const [error, setError] = useState<unknown>(null);
+  const [catalogTarget, setCatalogTarget] = useState<CatalogTarget>({});
   const [panel, setPanel] = useState<ConversationPanel | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
   const [channelsOpen, setChannelsOpen] = useState(false);
@@ -465,9 +470,15 @@ function Conversation({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [channelsOpen, closeChannels]);
+  function openCatalog(target: CatalogTarget) {
+    closeChannels();
+    setCatalogTarget(target);
+    setPanel("catalog");
+  }
   function togglePanel(next: ConversationPanel) {
     closeChannels();
     setModerationTarget((target) => ({ ...target, id: "" }));
+    if (next === "catalog") setCatalogTarget({});
     setPanel((visible) => (visible === next ? null : next));
   }
   function closePanel() {
@@ -528,6 +539,7 @@ function Conversation({
         onClose={closeChannels}
         panel={panel}
         onPanel={togglePanel}
+        onCatalog={openCatalog}
         kicked={conversation.status === "kicked"}
       />
       <WorkspaceProfile
@@ -541,6 +553,7 @@ function Conversation({
         <QueryClientProvider client={queryClient}>
           <ConversationPanels
             panel={panel}
+            catalogTarget={catalogTarget}
             user={user}
             openAdmission={state.openAdmission}
             locale={locale}
@@ -605,9 +618,7 @@ function ConnectionStatus({
   const t = messages[locale];
   return (
     <div className="connection-bar" data-state={conversation.status}>
-      <span
-        className={conversation.status === "connected" ? "status-dot" : "status-dot status-warning"}
-      />
+      <span className="status-dot" aria-hidden="true" />
       <output>{t[conversation.status]}</output>
       {conversation.status === "kicked" && (
         <Button size="sm" variant="outline" onClick={conversation.reconnect}>
@@ -620,6 +631,7 @@ function ConnectionStatus({
 
 function ConversationPanels({
   panel,
+  catalogTarget,
   user,
   locale,
   openAdmission,
@@ -630,6 +642,7 @@ function ConversationPanels({
   memberRevision,
 }: {
   panel: ConversationPanel | null;
+  catalogTarget: CatalogTarget;
   user: CurrentUser;
   locale: Locale;
   openAdmission: boolean;
@@ -662,7 +675,15 @@ function ConversationPanels({
     );
   if (panel === "catalog")
     return (
-      <CatalogPanel catalog={user} locale={locale} onChanged={onCatalogChange} onClose={onClose} />
+      <CatalogPanel
+        key={catalogTarget.category ?? catalogTarget.channel ?? ""}
+        initialCategory={catalogTarget.category}
+        initialChannel={catalogTarget.channel}
+        catalog={user}
+        locale={locale}
+        onChanged={onCatalogChange}
+        onClose={onClose}
+      />
     );
   return null;
 }
@@ -753,6 +774,7 @@ function ConversationSidebar({
   panel,
   kicked,
   onPanel,
+  onCatalog,
 }: {
   sidebarRef: React.Ref<HTMLElement>;
   user: CurrentUser;
@@ -765,10 +787,12 @@ function ConversationSidebar({
   panel: ConversationPanel | null;
   kicked: boolean;
   onPanel: (panel: ConversationPanel) => void;
+  onCatalog: (target: CatalogTarget) => void;
 }) {
   const t = messages[locale];
   const toolsRef = useRef<HTMLDetailsElement>(null);
   const owner = user.participant.role === "owner";
+  const showCatalogActions = owner && panel !== "catalog";
   function openTool(next: ConversationPanel) {
     if (toolsRef.current) toolsRef.current.open = false;
     onPanel(next);
@@ -778,66 +802,10 @@ function ConversationSidebar({
       <div className="sidebar-header">
         <Brand />
         <strong>{state.name}</strong>
-      </div>
-      <div className="sidebar-scroll">
-        {(["text", "voice"] as const).map((kind) => {
-          const label = kind === "text" ? t.textChannels : t.voiceChannels;
-          return (
-            <Fragment key={kind}>
-              <p className="section-label">{label}</p>
-              <nav className="channel-list" aria-label={label}>
-                {groupedChannels(user, kind).map((group) => (
-                  <Fragment key={group.id}>
-                    {group.name && <span className="channel-category">{group.name}</span>}
-                    {group.channels.map((item) => (
-                      <Fragment key={item.id}>
-                        <Button
-                          variant="ghost"
-                          className="channel-button"
-                          aria-current={
-                            kind === "text" && item.id === channelId ? "page" : undefined
-                          }
-                          aria-pressed={kind === "voice" ? item.id === voice.channel : undefined}
-                          onClick={() => {
-                            if (kind === "text") onChannel(item.id);
-                            else {
-                              onClose();
-                              void voice.join(item.id);
-                            }
-                          }}
-                          disabled={kind === "voice" && kicked}
-                          title={kind === "voice" ? t.joinVoice : undefined}
-                        >
-                          {kind === "text" ? <Hash size={16} /> : <Volume2 size={16} />}
-                          <span className="channel-name">{item.name}</span>
-                          {item.archived && <small>{t.archived}</small>}
-                        </Button>
-                        {kind === "voice" && item.id === voice.channel && (
-                          <ul className="channel-people">
-                            {voice.participants.map((person) => (
-                              <li key={person.identity} data-speaking={person.speaking}>
-                                <span className="status-dot" aria-hidden="true" />
-                                <span title={person.name}>{person.name}</span>
-                                {person.speaking && <span className="sr-only">{t.speaking}</span>}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </Fragment>
-                    ))}
-                  </Fragment>
-                ))}
-              </nav>
-            </Fragment>
-          );
-        })}
-      </div>
-      {isStaff(user.participant) && (
-        <div className="sidebar-bottom">
+        {isStaff(user.participant) && (
           <details ref={toolsRef} className="server-tools">
-            <summary id="server-tools-toggle">
+            <summary id="server-tools-toggle" aria-label={t.serverTools} title={t.serverTools}>
               <Settings size={16} aria-hidden="true" />
-              {t.serverTools}
             </summary>
             <div className="server-tools-options">
               {owner && (
@@ -870,9 +838,127 @@ function ConversationSidebar({
               </Button>
             </div>
           </details>
-        </div>
-      )}
+        )}
+      </div>
+      <div className="sidebar-scroll">
+        {(["text", "voice"] as const).map((kind) => {
+          const label = kind === "text" ? t.textChannels : t.voiceChannels;
+          return (
+            <Fragment key={kind}>
+              <p className="section-label">{label}</p>
+              <nav className="channel-list" aria-label={label}>
+                {groupedChannels(user, kind).map((group) => (
+                  <Fragment key={group.id}>
+                    {group.name && (
+                      <CatalogRow
+                        menuLabel={showCatalogActions ? t.categoryActions : undefined}
+                        actionLabel={t.manageChannels}
+                        onEdit={() => onCatalog({ category: group.id })}
+                      >
+                        <span className="channel-category">{group.name}</span>
+                      </CatalogRow>
+                    )}
+                    {group.channels.map((item) => (
+                      <Fragment key={item.id}>
+                        <CatalogRow
+                          menuLabel={showCatalogActions ? t.channelActions : undefined}
+                          actionLabel={t.manageChannels}
+                          onEdit={() => onCatalog({ channel: item.id })}
+                        >
+                          <Button
+                            variant="ghost"
+                            className="channel-button"
+                            aria-current={
+                              kind === "text" && item.id === channelId ? "page" : undefined
+                            }
+                            aria-pressed={kind === "voice" ? item.id === voice.channel : undefined}
+                            onClick={() => {
+                              if (kind === "text") onChannel(item.id);
+                              else {
+                                onClose();
+                                void voice.join(item.id);
+                              }
+                            }}
+                            disabled={kind === "voice" && kicked}
+                            title={kind === "voice" ? t.joinVoice : undefined}
+                          >
+                            {kind === "text" ? <Hash size={16} /> : <Volume2 size={16} />}
+                            <span className="channel-name">{item.name}</span>
+                            {item.archived && <small>{t.archived}</small>}
+                          </Button>
+                        </CatalogRow>
+                        {kind === "voice" && item.id === voice.channel && (
+                          <ul className="channel-people">
+                            {voice.participants.map((person) => (
+                              <li
+                                key={person.identity}
+                                data-speaking={person.speaking && !person.muted}
+                                data-muted={person.muted}
+                              >
+                                <span className="status-dot" aria-hidden="true" />
+                                <span title={person.name}>{person.name}</span>
+                                {person.muted ? (
+                                  <MicOff size={13} aria-label={t.microphoneMuted} />
+                                ) : person.speaking ? (
+                                  <span className="sr-only">{t.speaking}</span>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </Fragment>
+                    ))}
+                  </Fragment>
+                ))}
+              </nav>
+            </Fragment>
+          );
+        })}
+      </div>
     </aside>
+  );
+}
+
+function CatalogRow({
+  children,
+  menuLabel,
+  actionLabel,
+  onEdit,
+}: {
+  children: React.ReactNode;
+  menuLabel?: string;
+  actionLabel: string;
+  onEdit: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div
+      className="catalog-row"
+      onContextMenu={
+        menuLabel
+          ? (event) => {
+              event.preventDefault();
+              setOpen(true);
+            }
+          : undefined
+      }
+    >
+      {children}
+      {menuLabel && (
+        <Menu.Root open={open} onOpenChange={setOpen}>
+          <Menu.Trigger render={<Button size="icon" variant="ghost" />} aria-label={menuLabel}>
+            <MoreHorizontal size={15} aria-hidden="true" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner sideOffset={4} align="end" className="catalog-menu-position">
+              <Menu.Popup className="catalog-menu">
+                <Menu.Item onClick={onEdit}>{actionLabel}</Menu.Item>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+    </div>
   );
 }
 
