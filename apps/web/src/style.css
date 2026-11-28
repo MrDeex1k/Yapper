@@ -359,7 +359,6 @@ h1 {
   cursor: pointer;
 }
 .catalog-menu [data-highlighted] {
-  outline: none;
   background: var(--selected);
 }
 .channel-list .channel-button {

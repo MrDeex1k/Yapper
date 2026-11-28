@@ -163,8 +163,19 @@ test("validates channel changes, protects drafts and retries a failed save", asy
 
 test("opens the specific channel editor from its context menu", async ({ page }) => {
   await openOwner(page);
+  const trigger = page
+    .getByRole("navigation", { name: en.textChannels })
+    .getByRole("button", { name: en.channelActions })
+    .first();
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  const menuItem = page.getByRole("menuitem", { name: en.manageChannels });
+  await expect(menuItem).toBeFocused();
+  await expect(menuItem).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Escape");
+
   await page.getByRole("button", { name: "general", exact: true }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: en.manageChannels }).click();
+  await menuItem.click();
   const panel = page.getByRole("region", { name: en.manageChannels });
   const name = panel.locator("#channel-editor").getByLabel(en.channelName);
   await expect(name).toHaveValue("general");

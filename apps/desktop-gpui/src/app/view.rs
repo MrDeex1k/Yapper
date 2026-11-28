@@ -955,7 +955,7 @@ impl Yapper {
                         if call.commands.send(Command::Deafen(next)).is_ok() {
                             call.deafened = next;
                             if next {
-                                call.microphone_intent.send_replace(false);
+                                call.set_microphone_intent(false);
                                 app.microphone_mode.release_key();
                             }
                             cx.notify();

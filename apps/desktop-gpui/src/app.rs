@@ -110,7 +110,8 @@ struct Yapper {
 struct Call {
     channel_id: String,
     commands: mpsc::UnboundedSender<Command>,
-    microphone_intent: watch::Sender<bool>,
+    microphone_intent: watch::Sender<Option<voice::ConnectionGeneration>>,
+    connection: voice::ConnectionGeneration,
     name: String,
     peers: Vec<Peer>,
     microphones: Vec<RecordingDeviceInfo>,
@@ -372,7 +373,7 @@ impl Yapper {
             return;
         }
         let (commands, receive) = mpsc::unbounded_channel();
-        let (microphone_intent, desired_microphone) = watch::channel(false);
+        let (microphone_intent, desired_microphone) = watch::channel(None);
         let (send, mut events) = mpsc::unbounded_channel();
         self.error = None;
         self.channels_open = false;
@@ -381,6 +382,7 @@ impl Yapper {
             name,
             commands,
             microphone_intent,
+            connection: voice::ConnectionGeneration::default(),
             peers: Vec::new(),
             microphones: Vec::new(),
             outputs: Vec::new(),
@@ -437,13 +439,18 @@ impl Yapper {
             return;
         };
         match event {
-            Event::Connected { can_publish, peers } => {
+            Event::Connected {
+                connection,
+                can_publish,
+                peers,
+            } => {
+                call.connection = connection;
                 if call.state == CallState::Joining
                     && can_publish
                     && self.preferences.microphone_on_join
                     && !self.microphone_mode.is_push_to_talk()
                 {
-                    call.microphone_intent.send_replace(true);
+                    call.set_microphone_intent(true);
                 }
                 if call.state != CallState::Leaving {
                     call.state = CallState::Connected;
@@ -459,7 +466,7 @@ impl Yapper {
             Event::CanPublish(allowed) => {
                 call.can_publish = allowed;
                 if !allowed {
-                    call.microphone_intent.send_replace(false);
+                    call.set_microphone_intent(false);
                     self.microphone_mode.release_key();
                 }
             }
@@ -472,12 +479,12 @@ impl Yapper {
                     call.state = CallState::Reconnecting;
                 }
                 call.microphone_active = false;
-                call.microphone_intent.send_replace(false);
+                call.set_microphone_intent(false);
                 self.microphone_mode.release_key();
             }
             Event::Failed(error) => {
                 if matches!(error, Failure::Microphone) {
-                    call.microphone_intent.send_replace(false);
+                    call.set_microphone_intent(false);
                     self.microphone_mode.release_key();
                 }
                 self.error = Some(error);
@@ -525,9 +532,14 @@ impl Yapper {
 }
 
 impl Call {
+    fn set_microphone_intent(&self, enabled: bool) {
+        self.microphone_intent
+            .send_replace(enabled.then_some(self.connection));
+    }
+
     fn leave(&mut self) {
         self.state = CallState::Leaving;
-        self.microphone_intent.send_replace(false);
+        self.set_microphone_intent(false);
         let _ = self.commands.send(Command::Leave);
     }
 }
