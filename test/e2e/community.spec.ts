@@ -362,13 +362,23 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
 
     // AUTH limits username sign-ins for the shared loopback address.
     if (browserName !== "chromium") return;
+    const [grantResponse] = await Promise.all([
+      guest.waitForResponse(apiResponse("POST", "/api/v1/voice/grant", 201)),
+      guest.getByRole("button", { name: "Lounge", exact: true }).click(),
+    ]);
+    const { identity } = (await grantResponse.json()) as { identity: string };
+    await expect(guest.getByRole("button", { name: en.unmute })).toBeEnabled({ timeout: 20_000 });
+    await drawer.click();
     await signIn.click();
     await dialog.getByLabel(en.username, { exact: true }).fill(username);
     await dialog.getByLabel(en.password, { exact: true }).fill(password);
-    await Promise.all([
+    const [, leave] = await Promise.all([
       guest.waitForResponse(apiResponse("POST", "/api/auth/sign-in/username", 200)),
+      guest.waitForResponse(apiResponse("POST", "/api/v1/voice/leave", 200)),
       dialog.getByRole("button", { name: en.signIn, exact: true }).click(),
     ]);
+    expect(leave.request().postDataJSON()).toEqual({ identity });
+    expect(leave.request().headers().authorization).toBeUndefined();
     await expect(dialog).toBeHidden();
     await drawer.click();
     await expect(guest.locator("#workspace-profile")).toContainText(en.moderator);
@@ -384,6 +394,24 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     await guest.reload();
     await drawer.click();
     await expect(guest.locator("#workspace-profile")).toContainText(nickname);
+
+    await panel.getByRole("combobox", { name: en.chooseParticipant }).selectOption({
+      label: `${username} (${en.moderator})`,
+    });
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          /\/api\/v1\/participants\/[^/]+\/moderate$/.test(new URL(response.url()).pathname) &&
+          response.ok(),
+      ),
+      panel.getByRole("button", { name: en.revokeModerator }).click(),
+    ]);
+    await panel.getByLabel(en.username, { exact: true }).fill(username);
+    await panel.getByLabel(en.password, { exact: true }).fill(password);
+    await panel.getByRole("button", { name: en.create, exact: true }).click();
+    const result = panel.getByRole("status").filter({ hasText: en.moderatorAccountVerified });
+    await expect(result).toContainText(`${username} · ${en.participant}`);
   } finally {
     await context.close();
   }

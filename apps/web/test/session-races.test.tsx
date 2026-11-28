@@ -174,7 +174,13 @@ let readChangesOverride:
   | ((channel: string, revision: number) => Promise<{ changes: typeof changes }>)
   | undefined;
 let changes: { id: string; revision: number; message: typeof sample | null }[] = [];
-const { restoreAccount, login, request: requestFromServer } = await import("../src/api");
+const {
+  restoreAccount,
+  login,
+  logout,
+  bindVoiceRequest,
+  request: requestFromServer,
+} = await import("../src/api");
 const readMembers = mock(async (): Promise<MemberPage> => ({ members: [], next: "" }));
 const readAudit = mock(async () => ({ events: [] }));
 const readTimeline = mock(async (channel: string) => ({
@@ -182,6 +188,7 @@ const readTimeline = mock(async (channel: string) => ({
   before: 0,
   revision: 1,
 }));
+let useRealVoiceRequests = false;
 mock.module("../src/api", () => ({
   api: {
     ticket: async () => ({ ticket: "ticket" }),
@@ -195,31 +202,32 @@ mock.module("../src/api", () => ({
     },
   },
   APIError: TestAPIError,
-  request: async (
-    path: string,
-    input: { channelId?: string; identity?: string; resumeIdentity?: string },
-  ) => {
-    if (path.endsWith("grant")) {
-      const identity = `guest:${input.channelId}:${++grantNumber}`;
-      voiceRequests.push(
-        `grant:${identity}${input.resumeIdentity ? `/resume:${input.resumeIdentity}` : ""}`,
-      );
-      if (input.resumeIdentity && failNextResume) {
-        failNextResume = false;
-        throw new TestAPIError(503);
-      }
-      return {
-        identity,
-        channelId: input.channelId,
-        token: "test",
-        url: "ws://localhost",
-        canPublish,
-      };
-    }
-    voiceRequests.push(`leave:${input.identity}`);
-    return { left: true };
-  },
+  bindVoiceRequest: () => (useRealVoiceRequests ? bindVoiceRequest() : fakeVoiceRequest),
 }));
+async function fakeVoiceRequest(
+  path: string,
+  input: { channelId?: string; identity?: string; resumeIdentity?: string },
+) {
+  if (path.endsWith("grant")) {
+    const identity = `guest:${input.channelId}:${++grantNumber}`;
+    voiceRequests.push(
+      `grant:${identity}${input.resumeIdentity ? `/resume:${input.resumeIdentity}` : ""}`,
+    );
+    if (input.resumeIdentity && failNextResume) {
+      failNextResume = false;
+      throw new TestAPIError(503);
+    }
+    return {
+      identity,
+      channelId: input.channelId,
+      token: "test",
+      url: "ws://localhost",
+      canPublish,
+    };
+  }
+  voiceRequests.push(`leave:${input.identity}`);
+  return { left: true };
+}
 const refreshCommunity = async () => {};
 const { useConversation } = await import("../src/use-conversation");
 const { useVoice } = await import("../src/use-voice");
@@ -304,6 +312,57 @@ test("a failed staff sign-in keeps guest requests on the guest session", async (
   } finally {
     membership.resolve(Response.json({}, { status: 503 }));
     await signIn.catch(() => undefined);
+    fetchMock.mockRestore();
+  }
+});
+
+test("a guest voice grant arriving during staff sign-in is released as the guest", async () => {
+  const grantRequested = Promise.withResolvers<void>();
+  const grant = Promise.withResolvers<Response>();
+  const leaves: { identity: string; authorization: string | null }[] = [];
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (path, init) => {
+    if (path === "/api/auth/token") return Response.json({ token: "staff-token" });
+    if (path === "/api/v1/me")
+      return Response.json({ participant: { id: "staff" }, account: true });
+    if (path === "/api/v1/voice/grant") {
+      grantRequested.resolve();
+      return grant.promise;
+    }
+    if (path === "/api/v1/voice/leave") {
+      leaves.push({
+        identity: JSON.parse(String(init?.body)).identity,
+        authorization: new Headers(init?.headers).get("Authorization"),
+      });
+    }
+    return Response.json({});
+  });
+  const lateGrant = {
+    identity: "guest:late",
+    channelId: "voice",
+    token: "voice-token",
+    url: "ws://localhost",
+    canPublish: true,
+  };
+  useRealVoiceRequests = true;
+  const controller = createVoiceController(() => {});
+  const joining = controller.join("voice");
+  try {
+    await grantRequested.promise;
+    await login("moderator", "password");
+    controller.dispose();
+    grant.resolve(Response.json(lateGrant));
+    await joining;
+    expect(leaves).toEqual([{ identity: lateGrant.identity, authorization: null }]);
+    await requestFromServer("/api/v1/me");
+    expect(fetchMock.mock.calls.at(-1)?.[1]?.headers).toMatchObject({
+      Authorization: "Bearer staff-token",
+    });
+  } finally {
+    controller.dispose();
+    grant.resolve(Response.json(lateGrant));
+    await joining;
+    await logout();
+    useRealVoiceRequests = false;
     fetchMock.mockRestore();
   }
 });

@@ -632,6 +632,12 @@ export interface components {
       action: "kick" | "ban" | "unban" | "mute" | "unmute" | "grant_moderator" | "revoke_moderator";
       blockIp?: boolean;
     };
+    ModeratorProvisioned: {
+      saved: boolean;
+      /** @enum {string} */
+      role: "owner" | "moderator" | "participant";
+      banned: boolean;
+    };
     ModerationSaved: {
       saved: boolean;
     };
@@ -1633,13 +1639,13 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success. */
+      /** @description Current community role and ban state after provisioning. */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["ModerationSaved"];
+          "application/json": components["schemas"]["ModeratorProvisioned"];
         };
       };
       /** @description Authorization, moderation, or origin check failed. */

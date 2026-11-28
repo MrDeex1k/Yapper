@@ -19,9 +19,10 @@ import type {
   ModerationAction,
   ModerationAudit,
   ModeratorInput,
+  ModeratorProvisioned,
 } from "@yapper/api";
-let token: string | null = null;
-let refreshedAt = 0;
+type AccountSession = { token: string; refreshedAt: number };
+let account: AccountSession | null = null;
 export class APIError extends Error {
   constructor(
     public code: string,
@@ -67,12 +68,12 @@ async function readAccountToken() {
   });
   return body.token;
 }
-async function refreshAccount() {
+async function refreshAccount(session: AccountSession) {
   try {
-    token = await readAccountToken();
-    refreshedAt = Date.now();
+    const token = await readAccountToken();
+    if (account === session) Object.assign(session, { token, refreshedAt: Date.now() });
   } catch (error) {
-    if (error instanceof APIError) token = null;
+    if (account === session && error instanceof APIError) account = null;
     throw error;
   }
 }
@@ -81,8 +82,10 @@ export async function restoreAccount() {
     if (!response.ok) throw new APIError("service_unavailable", response.status);
     return response.json() as Promise<unknown>;
   });
-  if (session) await refreshAccount();
-  else token = null;
+  if (session) {
+    const token = await readAccountToken();
+    account ??= { token, refreshedAt: Date.now() };
+  } else account = null;
 }
 export async function request<T>(
   path: string,
@@ -90,8 +93,26 @@ export async function request<T>(
   signal?: AbortSignal,
   method = body === undefined ? "GET" : "POST",
 ): Promise<T> {
-  if (token && Date.now() - refreshedAt > 240000) await refreshAccount();
-  return requestWithToken<T>(path, body, signal, method, token);
+  return requestWithSession<T>(account, path, body, signal, method);
+}
+
+export function bindVoiceRequest(): <T>(path: string, body: unknown) => Promise<T> {
+  // A controller may release a late grant after the workspace has switched accounts.
+  const session = account;
+  return (path, body) => requestWithSession(session, path, body, undefined, "POST");
+}
+
+async function requestWithSession<T>(
+  session: AccountSession | null,
+  path: string,
+  body: unknown,
+  signal: AbortSignal | undefined,
+  method: string,
+): Promise<T> {
+  if (session && session === account && Date.now() - session.refreshedAt > 240000) {
+    await refreshAccount(session);
+  }
+  return requestWithToken(path, body, signal, method, session?.token ?? null);
 }
 function requestWithToken<T>(
   path: string,
@@ -140,12 +161,11 @@ export async function login(username: string, password: string): Promise<Current
       "GET",
       nextToken,
     );
-    token = nextToken;
-    refreshedAt = Date.now();
+    account = { token: nextToken, refreshedAt: Date.now() };
     return user;
   } catch (error) {
     // Keep the guest session usable if AUTH succeeds but membership cannot load.
-    token = null;
+    account = null;
     await logout().catch(() => undefined);
     throw error;
   }
@@ -163,7 +183,7 @@ export async function logout() {
     },
     10000,
   );
-  token = null;
+  account = null;
 }
 export const api = {
   state: () => request<CommunityState>("/api/v1/state"),
@@ -225,7 +245,8 @@ export const api = {
   },
   audit: (signal?: AbortSignal) =>
     request<ModerationAudit>("/api/v1/moderation/audit", undefined, signal),
-  provisionModerator: (body: ModeratorInput) => request("/api/v1/moderators", body),
+  provisionModerator: (body: ModeratorInput) =>
+    request<ModeratorProvisioned>("/api/v1/moderators", body),
   moderate: (id: string, body: ModerationAction) =>
     request(`/api/v1/participants/${id}/moderate`, body),
 };

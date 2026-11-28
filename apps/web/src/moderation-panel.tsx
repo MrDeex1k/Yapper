@@ -6,6 +6,7 @@ import type {
   MemberPage,
   ModerationAction,
   ModerationAudit,
+  ModeratorProvisioned,
   Participant,
 } from "@yapper/api";
 import { APIError, api } from "./api";
@@ -258,7 +259,9 @@ function ModeratorForm({
   onSubmit: (submit: () => Promise<unknown>, onError: (error: unknown) => void) => Promise<void>;
 }) {
   const t = messages[locale];
-  const [createdUsername, setCreatedUsername] = useState("");
+  const [verified, setVerified] = useState<(ModeratorProvisioned & { username: string }) | null>(
+    null,
+  );
   const [error, setError] = useState<unknown>(null);
   const passwordInvalid = error instanceof APIError && error.code === "invalid_moderator_password";
   const usernameConflict = error instanceof APIError && error.status === 409;
@@ -274,7 +277,7 @@ function ModeratorForm({
     const username = String(data.get("username"));
     const password = String(data.get("password"));
     const length = Array.from(password).length;
-    setCreatedUsername("");
+    setVerified(null);
     setError(null);
     if (length < 12 || length > 128) {
       setError(new APIError("invalid_moderator_password", 400));
@@ -283,9 +286,9 @@ function ModeratorForm({
       return;
     }
     void onSubmit(async () => {
-      await api.provisionModerator({ username, password });
+      const account = await api.provisionModerator({ username, password });
       form.reset();
-      setCreatedUsername(username);
+      setVerified({ ...account, username });
     }, setError);
   }
   return (
@@ -336,9 +339,14 @@ function ModeratorForm({
           </p>
         )}
       </form>
-      {createdUsername && (
+      {verified && (
         <output>
-          {t.moderatorAccountReady} <strong>{createdUsername}</strong>
+          {verified.role === "moderator" && !verified.banned
+            ? t.moderatorAccountReady
+            : t.moderatorAccountVerified}{" "}
+          <strong>{verified.username}</strong>
+          {verified.role && ` · ${t[verified.role]}`}
+          {verified.banned && ` · ${t.banned}`}
         </output>
       )}
       <p>{t.moderatorCredentialsNotice}</p>

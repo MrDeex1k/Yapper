@@ -135,7 +135,7 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if text.Kind != "text" {
 		text, voice = voice, text
 	}
-	if err := s.ProvisionModerator(ctx, owner.ID, "staff", func(context.Context) (string, error) {
+	if _, err := s.ProvisionModerator(ctx, owner.ID, "staff", func(context.Context) (string, error) {
 		return "moderator-subject", nil
 	}); err != nil {
 		t.Fatal(err)

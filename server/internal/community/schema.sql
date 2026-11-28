@@ -109,3 +109,4 @@ CREATE INDEX IF NOT EXISTS messages_live_age ON messages(created_at,channel_id) 
 ALTER TABLE installation ADD COLUMN IF NOT EXISTS message_retention_days integer NOT NULL DEFAULT 0
  CHECK(message_retention_days BETWEEN 0 AND 36500);
 ALTER TABLE moderation_audit ADD COLUMN IF NOT EXISTS message_id uuid REFERENCES messages(id);
+CREATE INDEX IF NOT EXISTS moderation_audit_message ON moderation_audit(message_id) WHERE message_id IS NOT NULL;

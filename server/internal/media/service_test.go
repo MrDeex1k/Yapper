@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livekit/protocol/livekit"
+	lksdk "github.com/livekit/server-sdk-go/v2"
 	"github.com/twitchtv/twirp"
 	"google.golang.org/protobuf/proto"
 )
@@ -591,14 +593,20 @@ func TestSelfHostedReplayGate(t *testing.T) {
 		if err := store.SaveChannel(ctx, owner.ID, "", "voice to delete", "voice", ""); err != nil {
 			t.Fatal(err)
 		}
+		if err := store.SaveChannel(ctx, owner.ID, "", "replacement after deletion", "voice", ""); err != nil {
+			t.Fatal(err)
+		}
 		channels, err := store.Channels(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		var replacementChannel string
 		for _, candidate := range channels {
-			if candidate.Name == "voice to delete" {
+			switch candidate.Name {
+			case "voice to delete":
 				channel = candidate.ID
-				break
+			case "replacement after deletion":
+				replacementChannel = candidate.ID
 			}
 		}
 		removed := grantFor(true)
@@ -610,8 +618,46 @@ func TestSelfHostedReplayGate(t *testing.T) {
 		if _, err := service.Grant(ctx, speaker, channel, "", "", ""); !errors.Is(err, community.ErrDenied) {
 			t.Fatalf("deleted channel admitted a grant: %v", err)
 		}
+		deletedChannel := channel
+		var failRemovals atomic.Bool
+		failRemovals.Store(true)
+		livekitProxy := httputil.NewSingleHostReverseProxy(service.target)
+		roomService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if failRemovals.Load() && strings.HasSuffix(r.URL.Path, "/RemoveParticipant") {
+				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			livekitProxy.ServeHTTP(w, r)
+		}))
+		defer roomService.Close()
+		originalRoom := service.room
+		service.room = lksdk.NewRoomServiceClient(roomService.URL, service.key, service.secret)
+		defer func() { service.room = originalRoom }()
+		service.FinishPendingRemovals(ctx, pending)
+		if _, err := service.Grant(ctx, speaker, replacementChannel, "", "", ""); err == nil || errors.Is(err, community.ErrDenied) {
+			t.Fatalf("join in another channel should wait for old cleanup: %v", err)
+		}
+		queued, err := store.PendingVoiceRemovals(ctx)
+		if err != nil || len(queued) != 1 || queued[0].Identity != removed.Identity {
+			t.Fatalf("cleanup lost after RoomService failure: %+v, %v", queued, err)
+		}
+
+		failRemovals.Store(false)
 		service.reconcileOnce(ctx)
-		requireRemoved(t, ctx, service, channel, removed.Identity)
+		requireRemoved(t, ctx, service, deletedChannel, removed.Identity)
+		channel = replacementChannel
+		replacement := grantFor(true)
+		join(replacement, true)
+		service.reconcileOnce(ctx)
+		if queued, err := store.PendingVoiceRemovals(ctx); err != nil || len(queued) != 0 {
+			t.Fatalf("cleanup after retry: %+v, %v", queued, err)
+		}
+		if m, err := store.VoiceSession(ctx, replacement.Identity); err != nil || m.ChannelID != replacementChannel {
+			t.Fatalf("cleanup changed the replacement grant: %+v, %v", m, err)
+		}
+		if _, err := service.room.GetParticipant(ctx, &livekit.RoomParticipantIdentity{Room: channel, Identity: replacement.Identity}); err != nil {
+			t.Fatal("cleanup removed the replacement participant", err)
+		}
 	})
 	t.Log("Real LiveKit accepts a revoked token directly; Yapper ingress rejects it and closes the previous connection.")
 }

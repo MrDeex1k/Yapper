@@ -4,6 +4,7 @@ import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel as EventQueue
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -230,6 +231,61 @@ class MobileClientTest {
             assertEquals(3, reads)
             assertEquals(true, client.state.channel?.archived)
         } finally { client.dispose() }
+    }
+
+    @Test
+    fun deletedChannelsResetHistoryAndSelectAnAvailableTextChannel() = runTest {
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        val backend = Fixture()
+        val general = """{"id":"general","name":"general","kind":"text"}"""
+        val alternate = """{"id":"alternate","name":"alternate","kind":"text"}"""
+        val lobby = """{"id":"lobby","name":"lobby","kind":"voice"}"""
+        var channels = "$general,$alternate,$lobby"
+        val timelines = mutableListOf<String>()
+        backend.onEvents = { notify ->
+            notify(Event(1, "ready"))
+            for (event in events) notify(event)
+        }
+        backend.intercept = { path ->
+            when {
+                path == "/api/v1/me" -> Reply(MEMBERSHIP.replace(general, channels))
+                "/timeline?" in path -> {
+                    timelines += path
+                    val channel = path.substringBefore("/timeline").substringAfterLast('/')
+                    val message = """{"id":"$channel-message","authorId":"user-1","nickname":"Friend","channelId":"$channel","requestId":"request","sequence":5,"body":"$channel history","createdAt":"2026-01-01T00:00:00Z","revision":5}"""
+                    Reply("""{"messages":[$message],"before":${if (channel == "general") 5 else 0},"revision":5}""")
+                }
+                else -> null
+            }
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals("general history", client.state.messages?.single()?.body)
+            assertTrue(client.state.hasOlder)
+
+            channels = "$alternate,$lobby"
+            events.send(Event(1, "catalog.changed"))
+            runCurrent()
+            assertEquals("alternate", client.state.channel?.id)
+            assertEquals("alternate history", client.state.messages?.single()?.body)
+            assertFalse(client.state.hasOlder)
+
+            channels = lobby
+            events.send(Event(1, "catalog.changed"))
+            runCurrent()
+            assertNull(client.state.channel)
+            assertNull(client.state.messages)
+            assertFalse(client.state.hasOlder)
+            client.send("No channel") { error("Unexpected send acknowledgement") }
+            runCurrent()
+            assertTrue(backend.sends.isEmpty())
+            assertEquals(listOf("/api/v1/channels/general/timeline?before=0", "/api/v1/channels/alternate/timeline?before=0"), timelines)
+        } finally {
+            events.close()
+            client.dispose()
+        }
     }
 
     @Test

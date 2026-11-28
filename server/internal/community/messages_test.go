@@ -28,7 +28,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ProvisionModerator(ctx, owner.ID, "moderator", func(context.Context) (string, error) {
+	if _, err := s.ProvisionModerator(ctx, owner.ID, "moderator", func(context.Context) (string, error) {
 		return "moderator-message-test", nil
 	}); err != nil {
 		t.Fatal(err)

@@ -1260,11 +1260,11 @@
         "operationId": "provisionModerator",
         "responses": {
           "200": {
-            "description": "Success.",
+            "description": "Current community role and ban state after provisioning.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ModerationSaved"
+                  "$ref": "#/components/schemas/ModeratorProvisioned"
                 }
               }
             }
@@ -2227,6 +2227,15 @@
           }
         },
         "required": ["action"]
+      },
+      "ModeratorProvisioned": {
+        "type": "object",
+        "required": ["saved", "role", "banned"],
+        "properties": {
+          "saved": { "type": "boolean" },
+          "role": { "type": "string", "enum": ["owner", "moderator", "participant"] },
+          "banned": { "type": "boolean" }
+        }
       },
       "ModerationSaved": {
         "type": "object",

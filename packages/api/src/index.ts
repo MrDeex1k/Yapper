@@ -20,6 +20,7 @@ export type Member = components["schemas"]["Member"];
 export type MemberPage = components["schemas"]["MemberPage"];
 export type ModerationAction = components["schemas"]["ModerationAction"];
 export type ModeratorInput = components["schemas"]["ModeratorInput"];
+export type ModeratorProvisioned = components["schemas"]["ModeratorProvisioned"];
 export type ModerationAudit = components["schemas"]["ModerationAudit"];
 export type VoiceGrant = components["schemas"]["VoiceGrant"];
 export type HistoryPage = components["schemas"]["HistoryPage"];

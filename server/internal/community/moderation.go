@@ -115,8 +115,9 @@ func (s *Store) Audit(ctx context.Context, actor string) ([]AuditEvent, error) {
 
 // ProvisionModerator retries an already-created AUTH account without restoring an
 // existing community binding's privileges. Explicit role changes use Moderate.
-func (s *Store) ProvisionModerator(ctx context.Context, actor, username string, provision func(context.Context) (string, error)) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+func (s *Store) ProvisionModerator(ctx context.Context, actor, username string, provision func(context.Context) (string, error)) (ModeratorAccount, error) {
+	var result ModeratorAccount
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := owner(ctx, tx, actor); err != nil {
 			return err
 		}
@@ -127,11 +128,22 @@ func (s *Store) ProvisionModerator(ctx context.Context, actor, username string, 
 		id := uuid.New().String()
 		tag, err := tx.Exec(ctx, `INSERT INTO participants(id,nickname,role,auth_subject)
 			VALUES($1,$2,'moderator',$3) ON CONFLICT(auth_subject) DO NOTHING`, id, username, subject)
-		if err != nil || tag.RowsAffected() == 0 {
+		if err != nil {
 			return err
 		}
+		if tag.RowsAffected() == 0 {
+			return tx.QueryRow(ctx, "SELECT role,banned FROM participants WHERE auth_subject=$1 FOR SHARE", subject).
+				Scan(&result.Role, &result.Banned)
+		}
+		result.Role = "moderator"
 		return recordModeration(ctx, tx, actor, id, "provision_moderator", false)
 	})
+	return result, err
+}
+
+type ModeratorAccount struct {
+	Role   string `json:"role"`
+	Banned bool   `json:"banned"`
 }
 
 func recordModeration(ctx context.Context, tx pgx.Tx, actor, target, action string, blocked bool) error {

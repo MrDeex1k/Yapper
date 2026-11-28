@@ -173,11 +173,12 @@ class MobileClient internal constructor(
 
     private suspend fun activate() {
         val member = wire.decodeFromString<Membership>(request("/api/v1/me"))
-        val channel = member.channels.firstOrNull { it.kind == "text" && !it.archived }
-            ?: member.channels.firstOrNull { it.kind == "text" }
-        set(state.copy(membership = member, channel = channel))
+        set(state.copy(membership = member, channel = member.defaultTextChannel()))
         startEvents()
     }
+
+    private fun Membership.defaultTextChannel() = channels.firstOrNull { it.kind == "text" && !it.archived }
+        ?: channels.firstOrNull { it.kind == "text" }
 
     private fun startEvents() {
         socket?.cancel()
@@ -199,7 +200,9 @@ class MobileClient internal constructor(
                                         syncMember()
                                         updates.trySend(Unit)
                                     }
-                                    "catalog.changed", "members.changed" -> syncMember()
+                                    "catalog.changed", "members.changed" -> {
+                                        if (syncMember()) updates.trySend(Unit)
+                                    }
                                     "message.created", "messages.changed" -> {
                                         val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull
                                         if (channelId == null || channelId == state.channel?.id) updates.trySend(Unit)
@@ -243,14 +246,23 @@ class MobileClient internal constructor(
         startEvents()
     }
 
-    private suspend fun syncMember() {
-        val authenticated = session ?: return
-        authenticated.membershipLock.withLock {
-            if (session !== authenticated) return
+    private suspend fun syncMember(): Boolean {
+        val authenticated = session ?: return false
+        return authenticated.membershipLock.withLock {
+            if (session !== authenticated) return@withLock false
             val next = wire.decodeFromString<Membership>(request("/api/v1/me", authenticated = authenticated))
-            if (session !== authenticated) return
-            val channel = next.channels.find { it.id == state.channel?.id }
-            set(state.copy(membership = next, channel = channel ?: state.channel))
+            if (session !== authenticated) return@withLock false
+            val selected = state.channel?.id
+            val channel = next.channels.find { it.id == selected && it.kind == "text" } ?: next.defaultTextChannel()
+            val changed = channel?.id != selected
+            if (changed) {
+                before = 0
+                revision = null
+                set(state.copy(membership = next, channel = channel, messages = null, hasOlder = false))
+            } else {
+                set(state.copy(membership = next, channel = channel))
+            }
+            changed
         }
     }
 
@@ -358,7 +370,7 @@ class MobileClient internal constructor(
                 val open = wire.decodeFromString<AdmissionSetting>(reply).openAdmission
                 set(state.copy(installation = state.installation?.copy(openAdmission = open)))
             }
-            syncMember()
+            if (syncMember()) syncChat()
         }
     }
 

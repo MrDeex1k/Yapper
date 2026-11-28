@@ -41,7 +41,7 @@ Only owners may change admission or manage invitations. `POST /api/v1/admission`
 
 ## Membership and moderation
 
-- `POST /api/v1/moderators` provisions a local username/password account for the owner. A retry with the existing credentials preserves its community ID and current role. A conflicting username is 409. Public signup stays disabled.
+- `POST /api/v1/moderators` provisions a local username/password account for the owner and returns `saved`, the effective `role` and `banned`. A retry with the existing credentials preserves the community ID, role and ban state. A conflicting username is 409. Public signup stays disabled.
 - Staff can read `GET /api/v1/participants` in UUID-ordered pages of 50 via `after`, or look up a single member via `target`. The newest 100 audit records are at `GET /api/v1/moderation/audit`. These responses contain identity or action metadata without network addresses or credentials.
 - `POST /api/v1/participants/{id}/moderate` supports kick, ban, unban, forced mute/unmute and moderator grant/revocation. Only the owner can change roles, and the target needs an existing account. The existing `/ban` endpoint still performs an identity ban.
 - Ban with `blockIp: true` also blocks guest traffic observed at the target's last verified IP. An unban releases that identity's associated IP blocks. Other bans on the same address still apply. Signed-in accounts continue to use their identity permissions.

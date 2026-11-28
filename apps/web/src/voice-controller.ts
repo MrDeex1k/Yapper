@@ -8,7 +8,7 @@ import {
   type RemoteAudioTrack,
 } from "livekit-client";
 import type { VoiceGrant } from "@yapper/api";
-import { APIError, request } from "./api";
+import { APIError, bindVoiceRequest } from "./api";
 import { createVoiceSounds } from "./voice-sounds";
 import { createMicrophone, type MicrophoneError } from "./voice-microphone";
 
@@ -123,6 +123,7 @@ function savePreference(key: string, enabled: boolean) {
 }
 
 export function createVoiceController(onState: (next: VoiceState) => void) {
+  const request = bindVoiceRequest();
   let state = {
     ...initialVoiceState,
     microphoneOnJoin: storedPreference("yapper.microphone-on-join") === "true",
