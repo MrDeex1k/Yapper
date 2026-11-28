@@ -34,15 +34,20 @@ pub(crate) async fn run(
     shortcuts: &mut Shortcuts,
     joined: Joined,
 ) -> io::Result<bool> {
-    let mut work = Workspace::start(joined.session, joined.membership);
+    let session = joined.session;
+    let mut work = Workspace::start(session.clone(), joined.membership);
     let mut model = App {
         name: joined.name,
         storage: joined.storage,
         cursor: *work.selected.borrow(),
         ..App::default()
     };
-    let result = interact(terminal, input, language, shortcuts, &mut model, &mut work).await;
+    let result = interact(
+        terminal, input, language, shortcuts, &mut model, &mut work, &session,
+    )
+    .await;
     work.close().await;
+    session.sign_out().await;
     result
 }
 
@@ -53,6 +58,7 @@ async fn interact(
     shortcuts: &mut Shortcuts,
     model: &mut App,
     work: &mut Workspace,
+    session: &crate::api::Session,
 ) -> io::Result<bool> {
     let mut snapshot_open = true;
     let mut voice_open = true;
@@ -60,6 +66,15 @@ async fn interact(
         let snapshot = work.snapshot.borrow_and_update().clone();
         let voice = work.voice.borrow_and_update().clone();
         let selected = *work.selected.borrow();
+        let selected = if selected.is_some_and(|id| {
+            !channel_entries(&snapshot)
+                .any(|entry| entry.id == id && matches!(entry.kind, Kind::Text))
+        }) {
+            work.selected.send_replace(None);
+            None
+        } else {
+            selected
+        };
         model.update(&snapshot);
         terminal
             .draw(|frame| model.draw(frame, &snapshot, &voice, *language, shortcuts, selected))?;
@@ -77,6 +92,13 @@ async fn interact(
                     Some(Shortcut::Quit) => return Ok(false),
                     Some(Shortcut::Microphone) => voice.microphone(),
                     Some(Shortcut::Leave) => voice.leave(),
+                    Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
+                        match crate::staff::manage(terminal, input, *language, session, &snapshot.membership, &work.voice, model.cursor).await? {
+                            Some(true) => { let _ = work.actions.try_send(Action::Refresh); }
+                            Some(false) => {}
+                            None => return Ok(false),
+                        }
+                    }
                     action => model.key(key, action, &snapshot, work),
                 },
                 Some(Event::Paste(text)) => model.paste(&text, &snapshot, work),
@@ -280,7 +302,12 @@ impl App {
         selected: Option<Uuid>,
     ) {
         let wide = frame.area().width >= WIDE_TERMINAL;
-        let lines = shortcut_view::footer(shortcuts, lang, frame.area());
+        let lines = shortcut_view::footer(
+            shortcuts,
+            lang,
+            frame.area(),
+            snapshot.membership.participant.staff(),
+        );
         let notice = snapshot
             .notice
             .map(|notice| lang.error(notice))
@@ -418,12 +445,15 @@ impl App {
         ])
         .areas(area);
         let history_data = &snapshot.history;
-        if selected != history_data.channel && !matches!(snapshot.link, Link::Removed(_)) {
+        if selected.is_some()
+            && selected != history_data.channel
+            && !matches!(snapshot.link, Link::Removed(_))
+        {
             frame.render_widget(Paragraph::new(lang.label(Label::LoadingHistory)), title);
             return;
         }
-        let channel =
-            channel_entries(snapshot).find(|entry| Some(entry.id) == history_data.channel);
+        let channel = channel_entries(snapshot)
+            .find(|entry| Some(entry.id) == selected && selected == history_data.channel);
         let Some(channel) = channel else {
             frame.render_widget(Paragraph::new(lang.label(Label::SelectChannel)), title);
             return;
@@ -558,26 +588,34 @@ mod tests {
         let mut snapshot = Snapshot {
             membership: Arc::new(Membership {
                 participant: Participant {
+                    id: Uuid::nil(),
                     nickname: "guest".into(),
+                    role: "participant".into(),
+                    mic_muted: false,
+                    banned: false,
                 },
+                categories: Vec::new(),
                 channels: vec![
                     Channel {
                         id: shown,
                         name: "first".into(),
                         kind: Kind::Text,
                         archived: false,
+                        category_id: String::new(),
                     },
                     Channel {
                         id: other,
                         name: "other".into(),
                         kind: Kind::Text,
                         archived: false,
+                        category_id: String::new(),
                     },
                     Channel {
                         id: archived,
                         name: "archive".into(),
                         kind: Kind::Text,
                         archived: true,
+                        category_id: String::new(),
                     },
                 ],
             }),

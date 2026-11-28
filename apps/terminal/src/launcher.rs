@@ -31,11 +31,27 @@ pub(crate) async fn launch(
     language: &mut Language,
     shortcuts: &mut Shortcuts,
     address: String,
+    staff: bool,
 ) -> io::Result<Option<Joined>> {
     let mut model = Launcher {
         address: Field::with_text(address),
+        staff,
         ..Launcher::default()
     };
+    let result = interact(terminal, input, language, shortcuts, &mut model).await;
+    if !matches!(result, Ok(Some(_))) {
+        model.close().await;
+    }
+    result
+}
+
+async fn interact(
+    terminal: &mut DefaultTerminal,
+    input: &mut Input,
+    language: &mut Language,
+    shortcuts: &mut Shortcuts,
+    model: &mut Launcher,
+) -> io::Result<Option<Joined>> {
     loop {
         terminal.draw(|frame| model.draw(frame, *language, shortcuts))?;
         tokio::select! {
@@ -47,7 +63,7 @@ pub(crate) async fn launch(
                     }
                 }
                 Some(Event::Key(key)) if key.code == KeyCode::F(1) => language.switch(),
-                Some(event) if model.job.is_none() => model.input(event),
+                Some(event) if model.job.is_none() => model.input(event).await,
                 _ => {}
             },
             result = async {
@@ -71,8 +87,12 @@ pub(crate) async fn launch(
                             if matches!(error, Error::Denied | Error::Blocked) {
                                 model.server = Some((session.server.clone(), installation));
                                 model.pending = None;
-                                // Re-admission uses the rejected cookie so Go can still enforce bans.
-                                model.previous = Some(session);
+                                if session.is_account() {
+                                    session.sign_out().await;
+                                } else {
+                                    // Re-admission uses the rejected cookie so Go can still enforce bans.
+                                    model.previous = Some(session);
+                                }
                             } else {
                                 model.pending = Some((session, installation, storage));
                             }
@@ -83,9 +103,6 @@ pub(crate) async fn launch(
             },
         }
     }
-    if let Some(job) = model.job {
-        job.abort();
-    }
     Ok(None)
 }
 
@@ -93,6 +110,8 @@ pub(crate) async fn launch(
 struct Launcher {
     address: Field,
     nickname: Field,
+    password: Field,
+    staff: bool,
     invite: Field,
     invite_focused: bool,
     temporary: bool,
@@ -118,14 +137,36 @@ enum Outcome {
 }
 
 impl Launcher {
-    fn input(&mut self, event: Event) {
+    async fn close(&mut self) {
+        if let Some(job) = self.job.take() {
+            // An initial staff sign-in can produce a session while the launcher is closing.
+            if self.staff && self.server.is_some() && self.pending.is_none() {
+                if let Ok(Ok(Outcome::Membership { session, .. })) = job.await {
+                    session.sign_out().await;
+                }
+            } else {
+                job.abort();
+            }
+        }
+        self.discard_pending().await;
+    }
+
+    async fn discard_pending(&mut self) {
+        if let Some((session, _, _)) = self.pending.take() {
+            session.sign_out().await;
+        }
+    }
+
+    async fn input(&mut self, event: Event) {
         match event {
             Event::Key(key) => match key.code {
                 KeyCode::Enter => self.submit(),
-                KeyCode::Tab | KeyCode::BackTab if self.needs_invite() => {
+                KeyCode::Tab | KeyCode::BackTab
+                    if self.needs_invite() || self.staff && self.server.is_some() =>
+                {
                     self.invite_focused = !self.invite_focused
                 }
-                KeyCode::F(3) if self.server.is_some() && self.pending.is_none() => {
+                KeyCode::F(3) if !self.staff && self.server.is_some() && self.pending.is_none() => {
                     self.temporary = !self.temporary;
                     if self.temporary && self.notice == Some(Error::Vault) {
                         self.notice = None;
@@ -133,12 +174,13 @@ impl Launcher {
                 }
                 KeyCode::Esc => {
                     self.server = None;
-                    self.pending = None;
+                    self.discard_pending().await;
                     self.previous = None;
                     self.notice = None;
                     self.temporary = false;
                     self.invite_focused = false;
                     self.invite = Field::default();
+                    self.password = Field::default();
                 }
                 _ if self.pending.is_none() => {
                     let (field, limit) = self.active_field();
@@ -157,6 +199,8 @@ impl Launcher {
     fn active_field(&mut self) -> (&mut Field, usize) {
         if self.server.is_none() {
             (&mut self.address, 512)
+        } else if self.invite_focused && self.staff {
+            (&mut self.password, 128)
         } else if self.invite_focused {
             (&mut self.invite, 128)
         } else {
@@ -165,9 +209,11 @@ impl Launcher {
     }
 
     fn needs_invite(&self) -> bool {
-        self.server
-            .as_ref()
-            .is_some_and(|(_, installation)| !installation.open_admission)
+        !self.staff
+            && self
+                .server
+                .as_ref()
+                .is_some_and(|(_, installation)| !installation.open_admission)
     }
 
     fn submit(&mut self) {
@@ -186,7 +232,18 @@ impl Launcher {
             let previous = self.previous.clone();
             let nickname = self.nickname.text.clone();
             let invitation = self.invite.text.clone();
-            let storage = if self.temporary {
+            if self.staff {
+                let username = nickname.trim().to_owned();
+                let password = std::mem::take(&mut self.password.text);
+                self.password = Field::default();
+                self.job = Some(tokio::spawn(async move {
+                    let session = server.sign_in(username, password).await?;
+                    Ok(finish(session, installation, Storage::Temporary).await)
+                }));
+                self.notice = None;
+                return;
+            }
+            let storage = if self.temporary || self.staff {
                 Storage::Temporary
             } else {
                 Storage::Remember
@@ -198,9 +255,17 @@ impl Launcher {
                 Ok(finish(session, installation, storage).await)
             }));
         } else {
+            let staff = self.staff;
             let address = self.address.text.clone();
             self.job = Some(tokio::spawn(async move {
                 let (server, installation) = Server::connect(&address).await?;
+                if staff {
+                    return Ok(Outcome::Form {
+                        server,
+                        installation,
+                        notice: None,
+                    });
+                }
                 let notice = match server.restore().await {
                     Ok(Some(session)) => {
                         return Ok(finish(session, installation, Storage::Remember).await);
@@ -226,16 +291,18 @@ impl Launcher {
         if self.job.is_none() {
             let submit = if !editing {
                 Label::RetryConnection
+            } else if self.server.is_some() && self.staff {
+                Label::StaffSignIn
             } else if self.server.is_some() {
                 Label::Join
             } else {
                 Label::Connect
             };
             entries.push(("Enter".to_owned(), lang.label(submit)));
-            if editing && self.needs_invite() {
+            if editing && (self.needs_invite() || self.staff && self.server.is_some()) {
                 entries.push(("Tab".to_owned(), lang.label(Label::NextField)));
             }
-            if editing && self.server.is_some() {
+            if editing && !self.staff && self.server.is_some() {
                 entries.push(("F3".to_owned(), lang.label(Label::SessionMode)));
             }
         }
@@ -279,12 +346,25 @@ impl Launcher {
             draw_field(
                 frame,
                 first,
-                lang.label(Label::Nickname),
+                lang.label(if self.staff {
+                    Label::Username
+                } else {
+                    Label::Nickname
+                }),
                 &self.nickname,
                 self.invite_focused || !editing,
                 false,
             );
-            if self.needs_invite() {
+            if self.staff {
+                draw_field(
+                    frame,
+                    second,
+                    lang.label(Label::Password),
+                    &self.password,
+                    !self.invite_focused || !editing,
+                    true,
+                );
+            } else if self.needs_invite() {
                 draw_field(
                     frame,
                     second,
@@ -294,7 +374,7 @@ impl Launcher {
                     true,
                 );
             }
-            let storage = if self.temporary {
+            let storage = if self.temporary || self.staff {
                 Storage::Temporary
             } else {
                 Storage::Remember

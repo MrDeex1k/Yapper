@@ -144,3 +144,78 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 		t.Fatalf("banned account retry: %+v %v", account, err)
 	}
 }
+
+func TestVoiceRemovalIsScopedAndRoleDirectoryIsOwnerOnly(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	if err := s.SetOpenAdmission(ctx, owner.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	guest, key, err := s.Guest(ctx, "duplicate", "", netip.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProvisionModerator(ctx, owner.ID, "duplicate", func(context.Context) (string, error) {
+		return "staff-for-voice-removal", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mod, err := s.AccountIdentity(ctx, "staff-for-voice-removal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := MemberFilter{RoleCandidates: true, Search: "dup", Role: "moderator"}
+	if _, err := s.Members(ctx, mod.ID, filter); !errors.Is(err, ErrDenied) {
+		t.Fatalf("moderator queried role candidates: %v", err)
+	}
+	if page, err := s.Members(ctx, owner.ID, filter); err != nil || len(page.Members) != 1 || page.Members[0].ID != mod.ID {
+		t.Fatalf("role candidates: %+v, %v", page, err)
+	}
+	if err := s.SaveChannel(ctx, mod.ID, "", "Second voice", "voice", ""); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := s.Catalog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rooms []string
+	for _, channel := range catalog.Channels {
+		if channel.Kind == "voice" {
+			rooms = append(rooms, channel.ID)
+		}
+	}
+	if len(rooms) != 2 {
+		t.Fatalf("voice rooms: %v", rooms)
+	}
+	clean := func(context.Context, MediaSession) error { return nil }
+	original, err := s.StartVoice(ctx, guest, rooms[0], "", "", "", netip.Addr{}, clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.RemoveFromVoice(ctx, mod.ID, guest.ID, rooms[0], original.Identity)
+	if err != nil || len(removed) != 1 || removed[0].Identity != original.Identity {
+		t.Fatalf("removed grants: %+v, %v", removed, err)
+	}
+	if _, err := s.VoiceSession(ctx, original.Identity); !errors.Is(err, ErrDenied) {
+		t.Fatalf("removed grant was still valid: %v", err)
+	}
+	if current, err := s.GuestIdentity(ctx, key, netip.Addr{}); err != nil || current.KickGeneration != guest.KickGeneration {
+		t.Fatalf("voice removal changed the chat session: %+v, %v", current, err)
+	}
+	next, err := s.StartVoice(ctx, guest, rooms[1], "", "", "", netip.Addr{}, clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := s.RemoveFromVoice(ctx, mod.ID, guest.ID, rooms[0], original.Identity); err != nil || len(removed) != 0 {
+		t.Fatalf("stale removal: %+v, %v", removed, err)
+	}
+	if _, err := s.VoiceSession(ctx, next.Identity); err != nil {
+		t.Fatalf("replacement grant was removed: %v", err)
+	}
+	if _, err := s.Moderate(ctx, owner.ID, mod.ID, RevokeModerator, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveChannel(ctx, mod.ID, "", "Denied", "voice", ""); !errors.Is(err, ErrDenied) {
+		t.Fatalf("demoted moderator retained catalog access: %v", err)
+	}
+}

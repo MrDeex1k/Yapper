@@ -64,9 +64,9 @@ Target branch: `feat/stage-2-community`. See the [work sequence](stage-2-plan.md
 
 ### Channel and moderator administration follow-up
 
-Web is the first rollout for permanent channel deletion, explicit archive confirmation, and moderator provisioning and sign-in. The [v1 catalog contract](contracts.md#channel-catalog) supports installed clients without a protocol version change. The Electron development shell uses the Web renderer.
+The first follow-up added permanent channel deletion, explicit archive confirmation, and moderator provisioning and sign-in to Web and the shared Electron renderer. The shared Android and iOS/iPadOS client clears the deleted channel's history and switches to an available text channel when one exists. See the [v1 catalog contract](contracts.md#channel-catalog) and [verification results](evidence/stage-2-channels.md#administration-review-fixes).
 
-The native rollout still needs owner confirmation and deletion in macOS, Android and iOS/iPadOS staff views, and owner catalog and moderator provisioning surfaces for Windows/Linux GPUI. Verify staff sign-in from an existing guest session and refreshed channel state in each client. The terminal client's current scope excludes staff administration. Adding those controls there requires extending its product scope.
+The [contextual server management follow-up](contextual-server-management-plan.md) implements channel management, including permanent deletion for owners, moderation of the selected voice session, and an owner-only role directory in Web, Electron, macOS, Android, iOS/iPadOS, Windows/Linux GPUI, and the terminal. See the [verification record](validation.md#contextual-server-management) for completed and outstanding platform checks.
 
 ## Stage 3 — Operational reliability and capacity
 
@@ -141,7 +141,7 @@ Guest admission, chat, muted voice joins, and tablet layouts were exercised on A
 
 ## Stage 8 — Rust terminal client
 
-**Status: client implemented, with platform and physical audio acceptance open.** The Rust/Ratatui client targets macOS, Linux, and Windows. Users can read and send plain-text messages in accessible text channels and join or leave voice channels for two-way audio. The terminal client does not offer message editing, message deletion, or moderation.
+**Status: client implemented, with platform and physical audio acceptance open.** The Rust/Ratatui client targets macOS, Linux, and Windows. Users can read and send plain-text messages in accessible text channels and join or leave voice channels for two-way audio. The terminal client also supports staff channel and voice actions and owner role management. Message editing and message deletion remain outside its scope.
 
 See the [terminal build instructions](../apps/terminal/README.md), [Stage 8 plan](stage-8-terminal-plan.md), and [verification record](evidence/stage-8-terminal.md).
 

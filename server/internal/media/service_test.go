@@ -581,6 +581,21 @@ func TestSelfHostedReplayGate(t *testing.T) {
 		apply(community.Unmute)
 		restored := grantFor(true)
 		join(restored, true)
+		removedFromVoice, err := store.RemoveFromVoice(ctx, owner.ID, speaker.ID, channel, restored.Identity)
+		if err != nil || len(removedFromVoice) != 1 {
+			t.Fatalf("remove from voice: %+v, %v", removedFromVoice, err)
+		}
+		service.FinishPendingRemovals(ctx, removedFromVoice)
+		requireRemoved(t, ctx, service, channel, restored.Identity)
+		if _, err := service.Grant(ctx, speaker, channel, "", "", restored.Identity); !errors.Is(err, community.ErrDenied) {
+			t.Fatalf("a removed grant authorized automatic recovery: %v", err)
+		}
+		previous := restored
+		restored = grantFor(true)
+		join(restored, true)
+		if stale, err := store.RemoveFromVoice(ctx, owner.ID, speaker.ID, channel, previous.Identity); err != nil || len(stale) != 0 {
+			t.Fatalf("stale voice removal affected the new session: %+v, %v", stale, err)
+		}
 		archived, err := store.ArchiveChannel(ctx, owner.ID, channel)
 		if err != nil {
 			t.Fatal(err)

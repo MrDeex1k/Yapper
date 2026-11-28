@@ -19,13 +19,14 @@ pub(crate) enum Shortcut {
     Older,
     Leave,
     Refresh,
+    Staff,
     Language,
     Server,
     Quit,
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Focus,
         Self::Open,
         Self::ScrollUp,
@@ -34,6 +35,7 @@ impl Shortcut {
         Self::Older,
         Self::Leave,
         Self::Refresh,
+        Self::Staff,
         Self::Language,
         Self::Server,
         Self::Quit,
@@ -49,6 +51,7 @@ impl Shortcut {
             Self::Older => Binding::Function(6),
             Self::Leave => Binding::Function(7),
             Self::Refresh => Binding::Function(8),
+            Self::Staff => Binding::ShiftF9,
             Self::Language => Binding::Function(1),
             Self::Server => Binding::Function(4),
             Self::Quit => Binding::Ctrl('c'),
@@ -64,6 +67,7 @@ pub(crate) enum Binding {
     PageUp,
     PageDown,
     Function(u8),
+    ShiftF9,
     Ctrl(char),
     Alt(char),
 }
@@ -76,6 +80,7 @@ impl Binding {
             (KeyCode::Enter, KeyModifiers::NONE) => Some(Self::Enter),
             (KeyCode::PageUp, KeyModifiers::NONE) => Some(Self::PageUp),
             (KeyCode::PageDown, KeyModifiers::NONE) => Some(Self::PageDown),
+            (KeyCode::F(9), KeyModifiers::SHIFT) => Some(Self::ShiftF9),
             (KeyCode::F(number), KeyModifiers::NONE) => Some(Self::Function(number)),
             (KeyCode::Char(ch), KeyModifiers::CONTROL) => Some(Self::Ctrl(ch.to_ascii_lowercase())),
             (KeyCode::Char(ch), KeyModifiers::ALT) => Some(Self::Alt(ch.to_ascii_lowercase())),
@@ -86,6 +91,7 @@ impl Binding {
     fn allowed_for(self, action: Shortcut) -> bool {
         match self {
             Self::Function(number) => (1..=12).contains(&number) && number != 2,
+            Self::ShiftF9 => action == Shortcut::Staff,
             Self::Ctrl('c') => action == Shortcut::Quit,
             // Many terminals emit the same byte for these combinations and editing keys.
             Self::Ctrl(ch) => ch.is_ascii_lowercase() && !matches!(ch, 'h' | 'i' | 'j' | 'm' | 'u'),
@@ -103,6 +109,7 @@ impl fmt::Display for Binding {
             Self::PageUp => formatter.write_str("PgUp"),
             Self::PageDown => formatter.write_str("PgDn"),
             Self::Function(number) => write!(formatter, "F{number}"),
+            Self::ShiftF9 => formatter.write_str("Shift+F9"),
             Self::Ctrl(ch) => write!(formatter, "Ctrl+{}", ch.to_ascii_uppercase()),
             Self::Alt(ch) => write!(formatter, "Alt+{}", ch.to_ascii_uppercase()),
         }

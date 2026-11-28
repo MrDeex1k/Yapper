@@ -48,7 +48,7 @@ Stage 2 validated a GPUI prototype and Stage 4 built the native client for Windo
 
 ## Terminal client direction
 
-The Rust/Ratatui client uses the v1 API, ticketed application events, and Go-gated LiveKit bearer signaling. It keeps guest credentials in an OS-backed store scoped by server origin. The platform and audio acceptance results are tracked in the [Stage 8 verification record](evidence/stage-8-terminal.md).
+The Rust/Ratatui client uses the v1 API, ticketed application events, and Go-gated LiveKit bearer signaling. It keeps guest credentials in an OS-backed store scoped by server origin. Staff sign in with a temporary Better Auth session and use the same Go authorization as the other clients. The platform and audio acceptance results are tracked in the [Stage 8 verification record](evidence/stage-8-terminal.md).
 
 ## Identity and authorization
 

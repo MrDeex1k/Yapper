@@ -35,6 +35,13 @@ pub(crate) struct Status {
     pub state: State,
     controls: Option<Controls>,
     generation: u64,
+    pub peers: Vec<Peer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Peer {
+    pub identity: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +98,7 @@ impl Call {
             }),
             state: State::Joining,
             generation: 0,
+            peers: Vec::new(),
         });
         let task = tokio::spawn(async move {
             let result = run(&session, channel, stopped, desired, &status).await;
@@ -195,6 +203,29 @@ async fn call(
     result.and(closed)
 }
 
+fn refresh_peers(room: &Room, status: &watch::Sender<Status>) {
+    let mut peers: Vec<_> = room
+        .remote_participants()
+        .values()
+        .map(|peer| Peer {
+            identity: peer.identity().to_string(),
+            name: peer.name(),
+        })
+        .collect();
+    peers.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.identity.cmp(&b.identity))
+    });
+    status.send_if_modified(|shown| {
+        if shown.peers == peers {
+            return false;
+        }
+        shown.peers = peers;
+        true
+    });
+}
+
 async fn use_room(
     room: &Room,
     mut events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
@@ -208,6 +239,7 @@ async fn use_room(
     let mut connected = true;
     let mut pending_enable = false;
     set_state(status, muted_state(can_publish));
+    refresh_peers(room, status);
 
     let result = loop {
         tokio::select! {
@@ -246,7 +278,7 @@ async fn use_room(
                     });
                 }
                 Some(RoomEvent::Disconnected { .. }) | None => break Err(Error::Voice),
-                _ => {}
+                _ => refresh_peers(room, status)
             },
             change = desired.changed() => {
                 if change.is_err() {
@@ -517,6 +549,7 @@ mod tests {
                 microphone,
             }),
             generation: 7,
+            peers: Vec::new(),
         };
         let (replacement_stop, replacement_stopped) = watch::channel(false);
         let (replacement_mic, replacement_intent) = watch::channel(MicrophoneIntent::Mute);
@@ -528,6 +561,7 @@ mod tests {
                 microphone: replacement_mic,
             }),
             generation: 0,
+            peers: Vec::new(),
         };
 
         shown.microphone();

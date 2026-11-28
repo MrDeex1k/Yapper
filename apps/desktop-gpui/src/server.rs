@@ -22,6 +22,7 @@ pub enum Failure {
     Data,
     Voice,
     Microphone,
+    VoiceTargetGone,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +38,10 @@ pub struct Participant {
     pub id: String,
     pub nickname: String,
     pub role: String,
+    #[serde(default)]
+    pub banned: bool,
+    #[serde(default, rename = "micMuted")]
+    pub mic_muted: bool,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -74,6 +79,12 @@ pub struct Message {
     pub revision: i64,
     pub nickname: String,
     pub body: String,
+}
+
+#[derive(Deserialize)]
+pub struct MemberPage {
+    pub members: Vec<Participant>,
+    pub next: String,
 }
 
 #[derive(Deserialize)]
@@ -336,6 +347,34 @@ impl Session {
             .json()
             .await
             .map_err(|_| Failure::Data)
+    }
+
+    pub fn origin(&self) -> String {
+        self.server.origin()
+    }
+
+    pub async fn staff_members(&self, path: &str) -> Result<MemberPage, Failure> {
+        self.request(Method::GET, path, None).await
+    }
+
+    pub async fn staff_mutation(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<(), Failure> {
+        let response = self.send(method, path, Some(body)).await?;
+        if path.ends_with("/remove-from-voice") {
+            #[derive(Deserialize)]
+            struct Removal {
+                removed: bool,
+            }
+            let outcome: Removal = response.json().await.map_err(|_| Failure::Data)?;
+            if !outcome.removed {
+                return Err(Failure::VoiceTargetGone);
+            }
+        }
+        Ok(())
     }
 
     pub async fn membership(&self) -> Result<Membership, Failure> {

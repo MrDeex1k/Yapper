@@ -167,6 +167,7 @@ struct Workspace: View {
                 .foregroundStyle(muted).padding(.leading, 10).padding(.top, 4)
             ForEach(channels, id: \.id) { channel in
                 let active = channel.id == state.channel?.id || channel.id == state.voice?.channel.id
+                HStack(spacing: 4) {
                 Button {
                     if voice { model.joinVoice(channel) }
                     else { model.client.select(channel: channel) }
@@ -189,6 +190,8 @@ struct Workspace: View {
                 .buttonStyle(.plain)
                 .disabled(state.busy || state.connectionProblem != nil)
                 .accessibilityAddTraits(active ? .isSelected : [])
+                ChannelStaffButton(channel: channel)
+                }
             }
         }
     }

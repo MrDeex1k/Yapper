@@ -1230,6 +1230,30 @@
         },
         "parameters": [
           {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["roles"]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["participant", "moderator"]
+            }
+          },
+          {
             "name": "after",
             "in": "query",
             "required": false,
@@ -1300,6 +1324,88 @@
             }
           }
         },
+        "security": [
+          {
+            "accountJWT": []
+          }
+        ]
+      }
+    },
+    "/api/v1/participants/{id}/remove-from-voice": {
+      "post": {
+        "operationId": "removeMemberFromVoice",
+        "responses": {
+          "200": {
+            "description": "Whether the selected voice grant was removed or was already absent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["saved", "removed"],
+                  "properties": {
+                    "saved": {
+                      "type": "boolean"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization, moderation, or origin check failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["channelId", "mediaIdentity"],
+                "properties": {
+                  "channelId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "mediaIdentity": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "security": [
           {
             "accountJWT": []
@@ -2279,7 +2385,8 @@
               "grant_moderator",
               "revoke_moderator",
               "provision_moderator",
-              "delete_message"
+              "delete_message",
+              "remove_from_voice"
             ]
           },
           "actorId": {

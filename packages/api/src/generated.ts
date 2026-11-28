@@ -356,6 +356,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/participants/{id}/remove-from-voice": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["removeMemberFromVoice"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/participants/{id}/moderate": {
     parameters: {
       query?: never;
@@ -657,7 +673,8 @@ export interface components {
         | "grant_moderator"
         | "revoke_moderator"
         | "provision_moderator"
-        | "delete_message";
+        | "delete_message"
+        | "remove_from_voice";
       /** Format: uuid */
       actorId: string;
       /** Format: uuid */
@@ -1588,6 +1605,9 @@ export interface operations {
   listMembers: {
     parameters: {
       query?: {
+        view?: "roles";
+        q?: string;
+        role?: "participant" | "moderator";
         after?: string;
         target?: string;
       };
@@ -1646,6 +1666,57 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ModeratorProvisioned"];
+        };
+      };
+      /** @description Authorization, moderation, or origin check failed. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  removeMemberFromVoice: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** Format: uuid */
+          channelId: string;
+          mediaIdentity: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Whether the selected voice grant was removed or was already absent. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            saved: boolean;
+            removed: boolean;
+          };
         };
       };
       /** @description Authorization, moderation, or origin check failed. */

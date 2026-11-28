@@ -32,6 +32,7 @@ mod chat_view;
 mod events;
 mod preferences;
 mod push_to_talk;
+mod staff;
 mod view;
 
 pub fn run() -> gpui::Result<()> {
@@ -85,6 +86,10 @@ struct Yapper {
     nickname: Entity<InputState>,
     invitation: Entity<InputState>,
     message_input: Entity<InputState>,
+    staff_search: Entity<InputState>,
+    roles: Option<staff::Roles>,
+    staff_revision: u64,
+    voice_actions_request: u64,
     workspace_focus: FocusHandle,
     installation: Option<(Server, Installation)>,
     admission: Option<Admission>,
@@ -163,6 +168,14 @@ impl Yapper {
             },
         )
         .detach();
+        let staff_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(language.copy().search_roles));
+        cx.subscribe_in(&staff_search, window, |app, _, event, _, cx| {
+            if matches!(event, InputEvent::Focus) {
+                app.release_push_to_talk(cx);
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |app, window, cx| {
             if !window.is_window_active() {
                 app.release_push_to_talk(cx);
@@ -179,6 +192,10 @@ impl Yapper {
             nickname,
             invitation,
             message_input,
+            staff_search,
+            roles: None,
+            staff_revision: 0,
+            voice_actions_request: 0,
             workspace_focus: cx.focus_handle(),
             installation: None,
             admission: None,
@@ -513,6 +530,7 @@ impl Yapper {
 
     fn clear_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.admission = None;
+        self.roles = None;
         self.pending_admission = None;
         self.catalog_task = None;
         self.event_task = None;

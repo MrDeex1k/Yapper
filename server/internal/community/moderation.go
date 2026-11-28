@@ -70,19 +70,31 @@ func staff(ctx context.Context, tx pgx.Tx, id string) (string, error) {
 	return role, err
 }
 
-func (s *Store) Members(ctx context.Context, actor, after, target string) (MemberPage, error) {
+type MemberFilter struct {
+	After, Target, Search, Role string
+	RoleCandidates              bool
+}
+
+func (s *Store) Members(ctx context.Context, actor string, filter MemberFilter) (MemberPage, error) {
 	const pageSize = 50
 	var result MemberPage
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := staff(ctx, tx, actor); err != nil {
+		role, err := staff(ctx, tx, actor)
+		if err != nil {
 			return err
+		}
+		if filter.RoleCandidates && role != "owner" {
+			return ErrDenied
 		}
 		rows, err := tx.Query(ctx, `SELECT p.id::text,p.nickname,p.role,p.banned,p.mic_muted,
 			p.auth_subject IS NOT NULL,p.last_ip IS NOT NULL,
 			EXISTS(SELECT FROM ip_blocks b WHERE b.participant_id=p.id)
 			FROM participants p WHERE (NULLIF($1,'') IS NULL OR p.id>NULLIF($1,'')::uuid)
 			AND (NULLIF($2,'') IS NULL OR p.id=NULLIF($2,'')::uuid)
-			ORDER BY p.id LIMIT $3`, after, target, pageSize+1)
+			AND (NOT $3::boolean OR (p.auth_subject IS NOT NULL AND p.role IN ('participant','moderator') AND NOT p.banned))
+			AND ($4::text='' OR strpos(lower(p.nickname), lower($4))>0 OR strpos(p.id::text,lower($4))>0)
+			AND ($5::text='' OR p.role=$5)
+			ORDER BY p.id LIMIT $6`, filter.After, filter.Target, filter.RoleCandidates, filter.Search, filter.Role, pageSize+1)
 		if err != nil {
 			return err
 		}
@@ -244,6 +256,44 @@ func (s *Store) Moderate(ctx context.Context, actor, target string, action Moder
 		return recordModeration(ctx, tx, actor, target, string(action), blockIP)
 	})
 	return revoked, err
+}
+
+// RemoveFromVoice revokes only the media identity selected by the moderator.
+func (s *Store) RemoveFromVoice(ctx context.Context, actor, target, channel, identity string) ([]MediaSession, error) {
+	if actor == target {
+		return nil, ErrDenied
+	}
+	var removed []MediaSession
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		role, err := staff(ctx, tx, actor)
+		if err != nil {
+			return err
+		}
+		var eligible string
+		err = tx.QueryRow(ctx, `SELECT id::text FROM participants
+			WHERE id=$1 AND NOT banned AND role!='owner' AND ($2='owner' OR role='participant') FOR UPDATE`, target, role).Scan(&eligible)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrDenied
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `WITH removed AS (
+			DELETE FROM media_sessions WHERE participant_id=$1 AND channel_id=$2 AND identity=$3 AND NOT revoked
+			RETURNING participant_id,identity,channel_id
+		) INSERT INTO media_removals(participant_id,identity,channel_id)
+		SELECT participant_id,identity,channel_id FROM removed ON CONFLICT(identity) DO NOTHING
+		RETURNING participant_id::text,identity,channel_id::text`, eligible, channel, identity)
+		if err != nil {
+			return err
+		}
+		removed, err = collectChannelSessions(rows)
+		if err != nil || len(removed) == 0 {
+			return err
+		}
+		return recordModeration(ctx, tx, actor, target, "remove_from_voice", false)
+	})
+	return removed, err
 }
 
 // Guest address writes share a transaction lock with changes to the IP block list.

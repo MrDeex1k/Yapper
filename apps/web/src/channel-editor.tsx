@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type RefObject,
+} from "react";
 import { useForm, type FieldErrors, type UseFormRegister } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertDialog, Button, Input } from "@yapper/ui";
@@ -9,27 +16,31 @@ import { channelForm, type ChannelForm } from "./channel-form";
 import { errorText } from "./errors";
 
 const emptyChannel: ChannelForm = { name: "", kind: "text", categoryId: "" };
-type ChannelAction = "archive" | "delete";
+export type ChannelAction = "archive" | "delete";
 
 export function ChannelEditor({
   catalog,
-  initialChannel,
+  canDelete,
   locale,
   busy,
   change,
 }: {
   catalog: Pick<CurrentUser, "categories" | "channels">;
-  initialChannel?: string;
+  canDelete: boolean;
   locale: Locale;
   busy: boolean;
   change: (action: () => Promise<unknown>, onError?: (error: unknown) => void) => Promise<boolean>;
 }) {
   const t = messages[locale];
-  const [channelId, setChannelId] = useState(initialChannel ?? "");
+  const [channelId, setChannelId] = useState("");
   const [pendingChannelId, setPendingChannelId] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<ChannelAction | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
-  const channelPicker = useRef<HTMLSelectElement>(null);
+  const list = useRef<HTMLElement>(null);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const dialogTrigger = useRef<HTMLButtonElement>(null);
+  const needsFocus = useRef(false);
+  const [showDetails, setShowDetails] = useState(false);
   const {
     register,
     handleSubmit,
@@ -45,12 +56,40 @@ export function ChannelEditor({
   const lostChannel = Boolean(channelId && !channel);
   useEffect(() => {
     if (!isDirty && channel) {
-      reset({ name: channel.name, kind: channel.kind, categoryId: channel.categoryId });
+      reset(
+        { name: channel.name, kind: channel.kind, categoryId: channel.categoryId },
+        { keepFieldsRef: true },
+      );
     }
   }, [channel, isDirty, reset]);
   useEffect(() => {
-    if (lostChannel) reset(emptyChannel);
+    if (lostChannel) reset(emptyChannel, { keepFieldsRef: true });
   }, [lostChannel, reset]);
+  function listTarget() {
+    return (
+      list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]:not(:disabled)') ??
+      list.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") ??
+      null
+    );
+  }
+
+  useLayoutEffect(() => {
+    if (!needsFocus.current || locked) return;
+    needsFocus.current = false;
+    if (showDetails) {
+      if (!list.current?.getClientRects().length) detailHeading.current?.focus();
+    } else {
+      listTarget()?.focus();
+    }
+  }, [showDetails, channelId, locked]);
+
+  function returnFocus() {
+    if (needsFocus.current) return false;
+    const trigger = dialogTrigger.current;
+    if (trigger?.getClientRects().length && !trigger.disabled) return trigger;
+    return list.current?.getClientRects().length ? listTarget() : detailHeading.current;
+  }
+
   const siblings = channel
     ? catalog.channels.filter(
         (item) => item.kind === channel.kind && item.categoryId === channel.categoryId,
@@ -63,7 +102,9 @@ export function ChannelEditor({
     setChannelId(next?.id ?? "");
     setPendingChannelId(null);
     setPendingAction(null);
-    reset(next ? { name: next.name, kind: next.kind, categoryId: next.categoryId } : emptyChannel);
+    reset(next ? { name: next.name, kind: next.kind, categoryId: next.categoryId } : emptyChannel, {
+      keepFieldsRef: true,
+    });
   }
 
   const saveChannel = handleSubmit(({ kind, ...input }) =>
@@ -74,16 +115,17 @@ export function ChannelEditor({
           ...(dirtyFields.name ? { name: input.name } : {}),
           ...(dirtyFields.categoryId ? { categoryId: input.categoryId } : {}),
         });
-        reset({ ...input, kind });
+        reset({ ...input, kind }, { keepFieldsRef: true });
       } else {
         await api.createChannel({ ...input, kind });
-        reset(emptyChannel);
+        reset(emptyChannel, { keepFieldsRef: true });
       }
       setPendingAction(null);
     }),
   );
 
-  function confirmAction(action: ChannelAction) {
+  function confirmAction(action: ChannelAction, trigger: HTMLButtonElement) {
+    dialogTrigger.current = trigger;
     setActionError(null);
     setPendingAction(action);
   }
@@ -92,94 +134,87 @@ export function ChannelEditor({
     const action = deleting ? api.deleteChannel : api.archiveChannel;
     setActionError(null);
     if (await change(() => action(id), setActionError)) {
-      if (deleting) selectChannel("");
-      else setPendingAction(null);
+      if (deleting) {
+        needsFocus.current = true;
+        selectChannel(catalog.channels.find((item) => item.id !== id)?.id ?? "");
+        setShowDetails(false);
+      } else setPendingAction(null);
     }
   }
 
   return (
-    <div>
-      <label>
-        {t.channel}
-        <select
-          ref={channelPicker}
-          value={channel?.id ?? ""}
-          onChange={(event) => {
-            const id = event.target.value;
-            if (isDirty) setPendingChannelId(id);
-            else selectChannel(id);
+    <div className="channel-manager" data-details={showDetails}>
+      <ChannelList
+        catalog={catalog}
+        locale={locale}
+        locked={locked}
+        channelId={channel?.id ?? ""}
+        listRef={list}
+        onSelect={(id, trigger) => {
+          if (isDirty && id !== channelId) {
+            dialogTrigger.current = trigger;
+            setPendingChannelId(id);
+            return;
+          }
+          if (id !== channelId) selectChannel(id);
+          needsFocus.current = !showDetails;
+          setShowDetails(true);
+        }}
+      />
+      <div className="channel-manager-detail">
+        <Button
+          className="channel-manager-back"
+          variant="ghost"
+          onClick={() => {
+            needsFocus.current = true;
+            setShowDetails(false);
           }}
-          disabled={locked}
         >
-          <option value="">{t.newChannel}</option>
-          {catalog.channels.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-              {item.archived ? ` (${t.archived})` : ""}
-            </option>
-          ))}
-        </select>
-      </label>
-      <form id="channel-editor" noValidate onSubmit={(event) => void saveChannel(event)}>
-        <ChannelFields
-          categories={catalog.categories}
-          locale={locale}
-          isNew={!channel}
-          locked={busy}
-          register={register}
-          errors={errors}
-        />
-        <div className="panel-actions">
-          <Button type="submit" disabled={locked || Boolean(channel && !isDirty)}>
-            {channel ? t.save : t.create}
-          </Button>
-          {channel && (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={locked || channelIndex === 0}
-                onClick={() => void change(() => api.moveChannel(channel.id, -1))}
-              >
-                {t.moveUp}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={locked || channelIndex === siblings.length - 1}
-                onClick={() => void change(() => api.moveChannel(channel.id, 1))}
-              >
-                {t.moveDown}
-              </Button>
-              {!channel.archived && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={locked}
-                  onClick={() => confirmAction("archive")}
-                >
-                  {t.archiveChannel}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={locked}
-                onClick={() => confirmAction("delete")}
-              >
-                {t.deleteChannel}
-              </Button>
-            </>
-          )}
-        </div>
-      </form>
+          {t.back}
+        </Button>
+        <h3 ref={detailHeading} tabIndex={-1}>
+          {channel?.name ?? t.newChannel}
+        </h3>
+        {channel && (
+          <p className="section-label">
+            {channel.kind === "text" ? t.textChannels : t.voiceChannels}
+          </p>
+        )}
+        <form id="channel-editor" noValidate onSubmit={(event) => void saveChannel(event)}>
+          <ChannelFields
+            categories={catalog.categories}
+            locale={locale}
+            isNew={!channel}
+            locked={busy}
+            register={register}
+            errors={errors}
+          />
+          <div className="panel-actions">
+            <Button type="submit" disabled={locked || Boolean(channel && !isDirty)}>
+              {channel ? t.save : t.create}
+            </Button>
+            {channel && (
+              <ChannelEditActions
+                previous={channelIndex > 0}
+                next={channelIndex < siblings.length - 1}
+                channel={channel}
+                canDelete={canDelete}
+                locked={locked}
+                locale={locale}
+                onAction={confirmAction}
+                onMove={(direction) => void change(() => api.moveChannel(channel.id, direction))}
+              />
+            )}
+          </div>
+        </form>
+      </div>
       <ChannelActionDialog
         channel={channel}
-        action={pendingAction}
+        action={pendingAction === "delete" && !canDelete ? null : pendingAction}
         locale={locale}
         locked={locked}
         error={actionError}
-        returnFocus={channelPicker}
+        returnFocus={returnFocus}
         onClose={() => setPendingAction(null)}
         onConfirm={(id) => void applyAction(id)}
       />
@@ -191,7 +226,7 @@ export function ChannelEditor({
       >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="voice-sheet-backdrop" />
-          <AlertDialog.Popup className="channel-confirm-dialog" finalFocus={channelPicker}>
+          <AlertDialog.Popup className="channel-confirm-dialog" finalFocus={returnFocus}>
             <AlertDialog.Title>{t.discardChannelChanges}</AlertDialog.Title>
             <AlertDialog.Description>{t.discardChannelChangesDescription}</AlertDialog.Description>
             <div className="panel-actions">
@@ -202,7 +237,10 @@ export function ChannelEditor({
                 type="button"
                 variant="destructive"
                 onClick={() => {
-                  if (pendingChannelId !== null) selectChannel(pendingChannelId);
+                  if (pendingChannelId === null) return;
+                  needsFocus.current = !showDetails;
+                  selectChannel(pendingChannelId);
+                  setShowDetails(true);
                 }}
               >
                 {t.discardChannelEdits}
@@ -215,7 +253,126 @@ export function ChannelEditor({
   );
 }
 
-function ChannelActionDialog({
+function ChannelEditActions({
+  previous,
+  next,
+  channel,
+  canDelete,
+  locked,
+  locale,
+  onAction,
+  onMove,
+}: {
+  previous: boolean;
+  next: boolean;
+  channel: Channel;
+  canDelete: boolean;
+  locked: boolean;
+  locale: Locale;
+  onAction: (action: ChannelAction, trigger: HTMLButtonElement) => void;
+  onMove: (direction: -1 | 1) => void;
+}) {
+  const t = messages[locale];
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={locked || !previous}
+        onClick={() => onMove(-1)}
+      >
+        {t.moveUp}
+      </Button>
+      <Button type="button" variant="outline" disabled={locked || !next} onClick={() => onMove(1)}>
+        {t.moveDown}
+      </Button>
+      {!channel.archived && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={locked}
+          onClick={(event) => onAction("archive", event.currentTarget)}
+        >
+          {t.archiveChannel}
+        </Button>
+      )}
+      {canDelete && (
+        <Button
+          type="button"
+          variant="destructive"
+          disabled={locked}
+          onClick={(event) => onAction("delete", event.currentTarget)}
+        >
+          {t.deleteChannel}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function ChannelList({
+  catalog,
+  locale,
+  locked,
+  channelId,
+  listRef,
+  onSelect,
+}: {
+  catalog: Pick<CurrentUser, "categories" | "channels">;
+  locale: Locale;
+  locked: boolean;
+  channelId: string;
+  listRef: RefObject<HTMLElement | null>;
+  onSelect: (id: string, trigger: HTMLButtonElement) => void;
+}) {
+  const t = messages[locale];
+  return (
+    <nav ref={listRef} className="channel-manager-list" aria-label={t.channels}>
+      <Button
+        variant="outline"
+        disabled={locked}
+        onClick={(event) => onSelect("", event.currentTarget)}
+      >
+        {t.newChannel}
+      </Button>
+      {(["text", "voice", "archived"] as const).map((section) => {
+        const channels = catalog.channels.filter((item) =>
+          section === "archived" ? item.archived : !item.archived && item.kind === section,
+        );
+        if (!channels.length) return null;
+        return (
+          <div key={section}>
+            <p className="section-label">
+              {section === "archived"
+                ? t.archived
+                : section === "text"
+                  ? t.textChannels
+                  : t.voiceChannels}
+            </p>
+            {channels.map((item) => (
+              <Button
+                key={item.id}
+                variant="ghost"
+                aria-pressed={channelId === item.id}
+                disabled={locked}
+                onClick={(event) => onSelect(item.id, event.currentTarget)}
+              >
+                <span>{item.name}</span>
+                {item.categoryId && (
+                  <small>
+                    {catalog.categories.find((category) => category.id === item.categoryId)?.name}
+                  </small>
+                )}
+              </Button>
+            ))}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
+export function ChannelActionDialog({
   channel,
   action,
   locale,
@@ -230,7 +387,7 @@ function ChannelActionDialog({
   locale: Locale;
   locked: boolean;
   error: unknown;
-  returnFocus: RefObject<HTMLSelectElement | null>;
+  returnFocus?: ComponentProps<typeof AlertDialog.Popup>["finalFocus"];
   onClose: () => void;
   onConfirm: (id: string) => void;
 }) {

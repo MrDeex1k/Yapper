@@ -16,11 +16,17 @@ import androidx.compose.ui.unit.sp
 import yapper.StaffOption
 import yapper.StaffPage
 import yapper.applyStaff
-import yapper.staffPage
+import yapper.filteredStaffPage
+import yapper.channelStaffActions
+import yapper.voiceStaffActions
+import yapper.Channel
 import yapper.staffSections
 
 internal class StaffPanelState {
     var section by mutableStateOf("")
+    var channel by mutableStateOf<Channel?>(null)
+    var search by mutableStateOf("")
+    var role by mutableStateOf("")
     var cursor by mutableStateOf("")
     var page by mutableStateOf<StaffPage?>(null)
     var form by mutableStateOf<StaffActionForm?>(null)
@@ -38,20 +44,36 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
     val section = panel.section
     val cursor = panel.cursor
     val busy = model.state.busy
-    LaunchedEffect(panel, section, cursor, panel.page == null, busy) {
+    val channel = panel.channel
+    val search = panel.search
+    val filterRole = panel.role
+    LaunchedEffect(panel, section, cursor, search, filterRole, panel.page == null, busy) {
         if (section.isNotEmpty() && !busy && panel.page == null) {
-            model.client.staffPage(section, cursor, model.locale) {
-                if (model.staffPanel === panel && panel.section == section && panel.cursor == cursor) panel.page = it
+            model.client.filteredStaffPage(section, cursor, search, filterRole, model.locale) {
+                if (model.staffPanel === panel && panel.section == section && panel.cursor == cursor && panel.search == search && panel.role == filterRole) panel.page = it
             }
         }
     }
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 510.dp), contentPadding = PaddingValues(16.dp)) {
         item {
-            Text(copy(if (section.isEmpty()) "preferences" else section), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(channel?.name ?: copy(if (section.isEmpty()) "preferences" else section), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             if (section.isNotEmpty()) TextButton(onClick = { panel.section = ""; panel.cursor = ""; panel.page = null }) { Text(copy("back")) }
+            if (section == "membersAndRoles") {
+                Field(copy("searchRoles"), search, { panel.search = it.take(64); panel.cursor = ""; panel.page = null })
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("" to "allRoles", "participant" to "participant", "moderator" to "moderator").forEach { (key, label) ->
+                        FilterChip(selected = filterRole == key, onClick = { panel.role = key; panel.cursor = ""; panel.page = null }, label = { Text(copy(label)) })
+                    }
+                }
+            }
             panel.error?.let { Text(copy(it), color = Danger) }
         }
-        if (section.isEmpty()) {
+        if (channel != null) {
+            val current = model.state.membership?.channels?.firstOrNull { it.id == channel.id }
+            if (current != null) items(model.client.channelStaffActions(current, model.locale)) { action ->
+                TextButton(onClick = { panel.form = StaffActionForm(action) }, enabled = !busy) { Text(action.label) }
+            }
+        } else if (section.isEmpty()) {
             items(staffSections(role)) { item ->
                 TextButton(onClick = { panel.section = item; panel.page = null; panel.error = null }) { Text(copy(item)) }
             }
@@ -96,6 +118,10 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
                         Field(copy(field.label), inputs[index], { inputs[index] = it },
                             password = field.kind == "password",
                             keyboard = if (field.kind == "number") KeyboardType.Number else KeyboardType.Text)
+                    }
+                    if (action.key in setOf("archiveChannel", "deleteChannel")) {
+                        Text(model.state.membership?.channels?.firstOrNull { it.id == action.subject }?.name.orEmpty())
+                        Text(copy(if (action.key == "deleteChannel") "deleteChannelWarning" else "archiveChannelWarning"))
                     }
                     if (action.key == "moveCategory") {
                         TextButton(enabled = !busy, onClick = { submit(listOf("")) }) { Text(copy("uncategorized")) }

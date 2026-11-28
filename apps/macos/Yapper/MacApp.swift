@@ -77,6 +77,7 @@ struct DesktopWorkspace: View {
     let member: Membership
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var staff = false
+    @State private var voiceStaffTarget: VoiceStaffTarget?
     @State private var audio = false
     @AppStorage("foregroundPushToTalk") private var pushToTalk = false
     @FocusState private var composerFocused: Bool
@@ -172,10 +173,11 @@ struct DesktopWorkspace: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .sheet(item: $voiceStaffTarget) { StaffSettings(voiceTarget: $0).yapperFont(.body).frame(minWidth: 490, minHeight: 420) }
         .sheet(isPresented: $staff) { StaffSettings().yapperFont(.body).frame(minWidth: 490, minHeight: 420) }
         .sheet(isPresented: $audio) { DesktopAudioSettings(pushToTalk: $pushToTalk).yapperFont(.body).frame(minWidth: 410, minHeight: 290) }
         .background(PushToTalkKey(enabled: pushToTalk && state.voice?.connected == true && state.voice?.canPublish == true
-                                  && state.voice?.deafened == false && !composerFocused && !audio && !staff,
+                                  && state.voice?.deafened == false && !composerFocused && !audio && !staff && voiceStaffTarget == nil,
                                   setHeld: model.setPushToTalkHeld))
     }
 
@@ -191,6 +193,7 @@ struct DesktopWorkspace: View {
                 }
                 ForEach(group, id: \.id) { channel in
                     let active = state.channel?.id == channel.id || state.voice?.channel.id == channel.id
+                    HStack(spacing: 4) {
                     Button {
                         composerFocused = false
                         if voice { model.joinVoice(channel) } else { model.client.select(channel: channel) }
@@ -205,11 +208,17 @@ struct DesktopWorkspace: View {
                     .buttonStyle(.plain).background(active ? selectedSurface : .clear, in: .rect(cornerRadius: 7))
                     .accessibilityAddTraits(active ? .isSelected : [])
                     .disabled(state.busy || state.connectionProblem != nil)
+                    ChannelStaffButton(channel: channel)
+                    }
                     if voice, let call = state.voice, call.channel.id == channel.id {
                         ForEach(call.peers, id: \.id) { peer in
                             HStack {
                                 Circle().fill(peer.microphoneMuted ? danger : peer.speaking ? .green : muted).frame(width: 6, height: 6)
                                 Text(peer.name).lineLimit(1)
+                                if !peer.local {
+                                    Spacer()
+                                    VoiceStaffButton(target: VoiceStaffTarget(identity: peer.mediaIdentity, channel: channel.id, name: peer.name)) { voiceStaffTarget = $0 }
+                                }
                             }.yapperFont(.caption).padding(.leading, 30)
                                 .accessibilityValue(peer.microphoneMuted ? t("micMuted") : peer.speaking ? t("speaking") : "")
                         }

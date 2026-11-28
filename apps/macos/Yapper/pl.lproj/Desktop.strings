@@ -65,7 +65,7 @@
 "join" = "Dołącz do rozmowy";
 "joinAction" = "Dołącz do serwera";
 "joinVoice" = "Dołącz głosowo";
-"kick" = "Rozłącz uczestnika";
+"kick" = "Rozłącz z serwerem";
 "kicked" = "Moderator Cię rozłączył.";
 "language" = "Język";
 "leaveVoice" = "Opuść rozmowę";
@@ -151,3 +151,16 @@
 "systemDefault" = "Domyślne systemowe";
 "messageTextSize" = "Rozmiar tekstu wiadomości";
 "defaultTextSize" = "Domyślny";
+"rename" = "Zmień nazwę";
+"channelActions" = "Akcje kanału";
+"participantActions" = "Akcje uczestnika";
+"removeFromVoice" = "Usuń z kanału głosowego";
+"voiceTargetGone" = "Uczestnik opuścił już tę sesję głosową.";
+"deleteChannel" = "Usuń trwale";
+"deleteChannelWarning" = "To trwale usuwa kanał i zapisane w nim wiadomości.";
+"archiveChannelWarning" = "To kończy aktywne rozmowy głosowe lub ustawia historię tekstową w trybie tylko do odczytu.";
+"forcedMuteScope" = "Ograniczenie mikrofonu obowiązuje na całym serwerze.";
+"membersAndRoles" = "Uczestnicy i role";
+"searchRoles" = "Szukaj kont uprawnionych do zmiany roli";
+"allRoles" = "Wszystkie role";
+"audit:remove_from_voice" = "Usunięto z kanału głosowego";

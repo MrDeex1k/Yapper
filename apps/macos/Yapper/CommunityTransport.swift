@@ -41,7 +41,9 @@ final class CommunityTransport: NSObject, URLSessionTaskDelegate {
 
     func exchange(_ origin: String, _ path: String, body: [String: Any]? = nil, method: String? = nil,
                   cookie: String? = nil, bearer: String? = nil) async throws -> (Data, HTTPURLResponse) {
-        guard path.hasPrefix("/api/"), !path.contains(".."), let url = URL(string: origin + path) else {
+        guard let resource = URLComponents(string: path), resource.path.hasPrefix("/api/"),
+              !resource.path.contains(".."), resource.fragment == nil,
+              let url = URL(string: origin + path) else {
             throw ServiceError("invalid_request")
         }
         var request = URLRequest(url: url)

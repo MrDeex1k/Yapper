@@ -16,14 +16,57 @@ struct StaffResult { var value: String?; var error: String? }
 
 func staffSectionsForRole(_ role: String) -> [String] {
     switch role {
-    case "owner": return ["admissionSettings", "manageChannels", "participants", "moderationLog"]
-    case "moderator": return ["participants", "moderationLog"]
+    case "owner": return ["admissionSettings", "manageChannels", "membersAndRoles", "participants", "moderationLog"]
+    case "moderator": return ["manageChannels", "participants", "moderationLog"]
     default: return []
     }
 }
 
 extension CommunityClient {
+    func channelStaffActions(channel: Channel, locale: String) -> [StaffOption] {
+        guard let member = state.membership, ["owner", "moderator"].contains(member.participant.role) else { return [] }
+        func option(_ label: String, _ key: String, _ fields: [StaffField] = []) -> StaffOption {
+            StaffOption(label: appleText(locale, label), key: key, subject: channel.id, fields: fields)
+        }
+        let siblings = member.channels.filter { $0.kind == channel.kind && $0.categoryId == channel.categoryId }
+        guard let index = siblings.firstIndex(where: { $0.id == channel.id }) else { return [] }
+        var items = [option("rename", "saveChannel", [StaffField(label: "channelName", value: channel.name)]),
+                     option("moveCategory", "moveCategory")]
+        if index > 0 { items.append(option("moveUp", "channelUp")) }
+        if index + 1 < siblings.count { items.append(option("moveDown", "channelDown")) }
+        if !channel.archived { items.append(option("archiveChannel", "archiveChannel")) }
+        if member.participant.role == "owner" { items.append(option("deleteChannel", "deleteChannel")) }
+        return items
+    }
+
+    func voiceStaffActions(identity: String, channel: String, locale: String, completion: @escaping (StaffPage) -> Void) {
+        let id = String(identity.split(separator: ":").first ?? "")
+        guard let actor = state.membership?.participant, ["owner", "moderator"].contains(actor.role), id != actor.id else {
+            completion(StaffPage(items: [])); return
+        }
+        action { [self] in
+            struct Person: Decodable { let nickname, role: String; let banned, micMuted: Bool }
+            struct Page: Decodable { let members: [Person] }
+            do {
+                let data = try await request("/api/v1/participants?target=" + pathSegment(id))
+                guard let person = try JSONDecoder().decode(Page.self, from: data).members.first,
+                      !person.banned, person.role != "owner", actor.role == "owner" || person.role == "participant" else {
+                    completion(StaffPage(items: [])); return
+                }
+                let mute = StaffOption(label: appleText(locale, person.micMuted ? "unmuteMember" : "muteMember"),
+                                       key: person.micMuted ? "mod:unmute" : "mod:mute", subject: id)
+                let remove = StaffOption(label: appleText(locale, "removeFromVoice"), key: "removeFromVoice", subject: id,
+                    fields: [StaffField(label: "", value: channel, kind: "hidden"), StaffField(label: "", value: identity, kind: "hidden")])
+                completion(StaffPage(items: [StaffItem(title: person.nickname, detail: "", actions: [mute, remove])]))
+            } catch { completion(StaffPage(items: [], error: (error as? ServiceError)?.code ?? "network_error")) }
+        }
+    }
+
     func staffPage(section: String, cursor: String, locale: String, completion: @escaping (StaffPage) -> Void) {
+        filteredStaffPage(section: section, cursor: cursor, search: "", role: "", locale: locale, completion: completion)
+    }
+
+    func filteredStaffPage(section: String, cursor: String, search: String, role: String, locale: String, completion: @escaping (StaffPage) -> Void) {
         guard let member = state.membership, staffSectionsForRole(member.participant.role).contains(section) else {
             completion(StaffPage(items: [], error: "access_denied")); return
         }
@@ -42,10 +85,7 @@ extension CommunityClient {
                     option("moveUp", "categoryUp", group.id), option("moveDown", "categoryDown", group.id)])
             }
             items += member.channels.map { channel in
-                var actions = [option("edit", "saveChannel", channel.id, [StaffField(label: "channelName", value: channel.name)]),
-                               option("moveCategory", "moveCategory", channel.id), option("moveUp", "channelUp", channel.id),
-                               option("moveDown", "channelDown", channel.id)]
-                if !channel.archived { actions.append(option("archiveChannel", "archiveChannel", channel.id)) }
+                let actions = channelStaffActions(channel: channel, locale: locale)
                 let detail = [t(channel.kind == "text" ? "textChannels" : "voiceChannels"),
                               member.categories.first { $0.id == channel.categoryId }?.name, channel.archived ? t("archived") : nil]
                     .compactMap { $0 }.joined(separator: " · ")
@@ -74,12 +114,24 @@ extension CommunityClient {
                     items += try JSONDecoder().decode(Catalog.self, from: data).invitations.map {
                         StaffItem(title: t("invitation"), detail: $0.createdAt, actions: $0.revoked ? [] : [option("revoke", "revokeInvite", $0.id)])
                     }
-                case "participants":
+                case "participants", "membersAndRoles":
                     struct Person: Decodable { let id, nickname, role: String; let banned, canBlockIp, ipBlocked, micMuted, registered: Bool }
                     struct Page: Decodable { let members: [Person]; let next: String? }
-                    let data = try await request("/api/v1/participants" + (cursor.isEmpty ? "" : "?after=" + pathSegment(cursor)))
+                    var query = URLComponents()
+                    query.queryItems = [URLQueryItem(name: "after", value: cursor)]
+                    if section == "membersAndRoles" {
+                        query.queryItems?.append(contentsOf: [URLQueryItem(name: "view", value: "roles"),
+                            URLQueryItem(name: "q", value: search), URLQueryItem(name: "role", value: role)])
+                    }
+                    let data = try await request("/api/v1/participants?" + (query.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B"))
                     let page = try JSONDecoder().decode(Page.self, from: data)
                     for person in page.members {
+                        if section == "membersAndRoles" {
+                            let mod = person.role == "moderator"
+                            items.append(StaffItem(title: person.nickname, detail: t(person.role) + " · " + person.id,
+                                actions: [option(mod ? "revokeModerator" : "grantModerator", mod ? "mod:revoke_moderator" : "mod:grant_moderator", person.id)]))
+                            continue
+                        }
                         var actions: [StaffOption] = []
                         let owner = member.participant.role == "owner"
                         if person.id != member.participant.id && person.role != "owner" && (owner || person.role == "participant") {
@@ -87,10 +139,7 @@ extension CommunityClient {
                                        option(person.banned ? "unban" : "ban", person.banned ? "mod:unban" : "mod:ban", person.id),
                                        option(person.micMuted ? "unmuteMember" : "muteMember", person.micMuted ? "mod:unmute" : "mod:mute", person.id)]
                             if person.canBlockIp && !person.ipBlocked { actions.append(option("banIp", "mod:banIp", person.id)) }
-                            if owner && person.registered {
-                                actions.append(option(person.role == "moderator" ? "revokeModerator" : "grantModerator",
-                                                      person.role == "moderator" ? "mod:revoke_moderator" : "mod:grant_moderator", person.id))
-                            }
+
                         }
                         items.append(StaffItem(title: person.nickname, detail: t(person.role), actions: actions))
                     }
@@ -136,6 +185,11 @@ extension CommunityClient {
         case "saveChannel", "moveCategory": method = "PATCH"; path = "channels/" + id; body[option.key == "moveCategory" ? "categoryId" : "name"] = value
         case "channelUp", "channelDown": path = "channels/\(id)/move"; body["direction"] = option.key == "channelUp" ? -1 : 1
         case "archiveChannel": path = "channels/\(id)/archive"
+        case "deleteChannel": path = "channels/\(id)/delete"
+        case "removeFromVoice":
+            guard option.fields.count == 2 else { completion(StaffResult(error: "invalid_request")); return }
+            path = "participants/\(id)/remove-from-voice"
+            body = ["channelId": option.fields[0].value, "mediaIdentity": option.fields[1].value]
         default:
             guard option.key.hasPrefix("mod:") else { completion(StaffResult(error: "invalid_request")); return }
             path = "participants/\(id)/moderate"
@@ -148,8 +202,10 @@ extension CommunityClient {
                 let data = try await request("/api/v1/" + path, body: body, method: method)
                 struct Invitation: Decodable { let token: String }
                 let token = option.key == "invite" ? try JSONDecoder().decode(Invitation.self, from: data).token : nil
+                struct Removal: Decodable { let removed: Bool }
+                let removal = option.key == "removeFromVoice" ? try JSONDecoder().decode(Removal.self, from: data) : nil
                 if path == "admission" { setAdmission(option.key == "open") }
-                completion(StaffResult(value: token))
+                completion(StaffResult(value: token, error: removal?.removed == false ? "voiceTargetGone" : nil))
             } catch { completion(StaffResult(error: (error as? ServiceError)?.code ?? "network_error")); return }
             try await refreshMembership()
         }

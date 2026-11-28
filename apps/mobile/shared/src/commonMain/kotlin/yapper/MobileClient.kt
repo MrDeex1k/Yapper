@@ -350,7 +350,8 @@ class MobileClient internal constructor(
             completion(null, "access_denied")
             return@action
         }
-        require(path.startsWith("/api/v1/") && "://" !in path && ".." !in path)
+        val resource = path.substringBefore('?')
+        require(resource.startsWith("/api/v1/") && "://" !in resource && ".." !in resource)
         val reply = try {
             val body = request(path, payload?.let(wire::parseToJsonElement), HttpMethod.parse(method))
             if (refreshAdmission) {

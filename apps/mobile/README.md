@@ -23,4 +23,10 @@ Enter the community's trusted HTTPS origin. The server needs the native bearer s
 
 Debug builds also accept HTTP on loopback for an isolated smoke server. To reach a loopback server from the Android emulator, forward its port with `adb reverse tcp:<port> tcp:<port>` and use the same `127.0.0.1` origin as the server. Voice testing also requires reachable LiveKit ICE ports. Release builds accept trusted HTTPS only. Use a disposable database and guest accounts for development tests.
 
+## Staff actions
+
+Sign in with an owner or moderator account. Open the ellipsis beside a channel in the sidebar or channel drawer to manage that channel. Use the ellipsis beside a participant in the current voice room to mute, lift forced mute, or remove them from that room when your role permits it.
+
+Open the server's settings menu and choose **Community settings** on Android or **Settings** on iOS/iPadOS. **Manage channels** includes the full catalog, including archived channels. Only owners can permanently delete channels and open **Members and roles** to search by nickname or participant UUID and grant or revoke moderator access.
+
 See the [mobile plan](../../docs/stage-6-mobile-plan.md), [verification record](../../docs/evidence/stage-6-mobile.md), and [server contract](../../docs/contracts.md).

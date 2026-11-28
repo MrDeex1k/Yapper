@@ -8,7 +8,6 @@ import {
   type FormEvent,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { Menu } from "@base-ui/react/menu";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   RouterProvider,
@@ -23,7 +22,6 @@ import {
   Hash,
   LogOut,
   MicOff,
-  MoreHorizontal,
   Send,
   Server,
   Settings,
@@ -41,6 +39,13 @@ import { CatalogPanel, groupedChannels } from "./catalog-panel";
 import { ModerationPanel, isStaff } from "./moderation-panel";
 import { MessageHistory } from "./message-history";
 import { AdmissionPanel } from "./admission-panel";
+import {
+  CategoryRowMenu,
+  ChannelRowMenu,
+  RolesPanel,
+  MemberMenu,
+  type ModerationNotice,
+} from "./server-actions";
 import { AccountFields, StaffSignIn } from "./staff-sign-in";
 import brandIcon from "./assets/yapper-icon.jpg";
 import "./style.css";
@@ -365,8 +370,7 @@ function EntryFields({ state, locale }: { state: CommunityState; locale: Locale 
   );
 }
 
-type CatalogTarget = { category?: string; channel?: string };
-type ConversationPanel = "admission" | "catalog" | "moderation";
+type ConversationPanel = "admission" | "catalog" | "moderation" | "roles";
 
 function Conversation({
   user: initialUser,
@@ -420,8 +424,8 @@ function Conversation({
   const conversation = useConversation(channelId, refreshCommunity);
   const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
   const [error, setError] = useState<unknown>(null);
-  const [catalogTarget, setCatalogTarget] = useState<CatalogTarget>({});
   const [panel, setPanel] = useState<ConversationPanel | null>(null);
+  const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
   const [channelsOpen, setChannelsOpen] = useState(false);
   const channelToggle = useRef<HTMLButtonElement>(null);
@@ -443,15 +447,9 @@ function Conversation({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [channelsOpen, closeChannels]);
-  function openCatalog(target: CatalogTarget) {
-    closeChannels();
-    setCatalogTarget(target);
-    setPanel("catalog");
-  }
   function togglePanel(next: ConversationPanel) {
     closeChannels();
     setModerationTarget((target) => ({ ...target, id: "" }));
-    if (next === "catalog") setCatalogTarget({});
     setPanel((visible) => (visible === next ? null : next));
   }
   function closePanel() {
@@ -465,6 +463,10 @@ function Conversation({
   function moderate(target: string) {
     setModerationTarget((previous) => ({ id: target, request: previous.request + 1 }));
     setPanel("moderation");
+  }
+  function updateModerationNotice(notice: ModerationNotice | null) {
+    if (notice === null) setError(null);
+    setModerationNotice(notice);
   }
   function switchChannel(nextChannelId: string) {
     closeChannels();
@@ -512,7 +514,9 @@ function Conversation({
         onClose={closeChannels}
         panel={panel}
         onPanel={togglePanel}
-        onCatalog={openCatalog}
+        onChanged={refreshCommunity}
+        onError={setError}
+        onModerationNotice={updateModerationNotice}
         kicked={conversation.status === "kicked"}
       />
       <WorkspaceProfile
@@ -527,7 +531,6 @@ function Conversation({
         <QueryClientProvider client={queryClient}>
           <ConversationPanels
             panel={panel}
-            catalogTarget={catalogTarget}
             user={user}
             openAdmission={state.openAdmission}
             locale={locale}
@@ -552,8 +555,11 @@ function Conversation({
           user={user}
           locale={locale}
           onModerate={moderate}
+          onModerationError={setError}
+          onModerationNotice={updateModerationNotice}
         />
         <div className="composer-area">
+          <output className="composer-hint">{moderationNotice && t[moderationNotice]}</output>
           {(error ?? conversation.error) !== null && (
             <p role="alert" className="error-message">
               {errorText(error ?? conversation.error, locale)}
@@ -605,7 +611,6 @@ function ConnectionStatus({
 
 function ConversationPanels({
   panel,
-  catalogTarget,
   user,
   locale,
   openAdmission,
@@ -616,7 +621,6 @@ function ConversationPanels({
   memberRevision,
 }: {
   panel: ConversationPanel | null;
-  catalogTarget: CatalogTarget;
   user: CurrentUser;
   locale: Locale;
   openAdmission: boolean;
@@ -637,8 +641,18 @@ function ConversationPanels({
       />
     );
   }
-  if (user.participant.role !== "owner") return null;
-  if (panel === "admission")
+  const owner = user.participant.role === "owner";
+  if (panel === "roles" && owner) {
+    return (
+      <RolesPanel
+        actorId={user.participant.id}
+        revision={memberRevision}
+        locale={locale}
+        onClose={onClose}
+      />
+    );
+  }
+  if (panel === "admission" && owner)
     return (
       <AdmissionPanel
         openAdmission={openAdmission}
@@ -647,13 +661,11 @@ function ConversationPanels({
         onClose={onClose}
       />
     );
-  if (panel === "catalog")
+  if (panel === "catalog" && isStaff(user.participant))
     return (
       <CatalogPanel
-        key={catalogTarget.category ?? catalogTarget.channel ?? ""}
-        initialCategory={catalogTarget.category}
-        initialChannel={catalogTarget.channel}
         catalog={user}
+        canDelete={owner}
         locale={locale}
         onChanged={onCatalogChange}
         onClose={onClose}
@@ -736,6 +748,14 @@ function MessageComposer({
     </>
   );
 }
+function openRowActions(event: React.MouseEvent<HTMLElement>) {
+  const trigger = event.currentTarget.querySelector<HTMLButtonElement>(".row-actions-trigger");
+  if (!trigger) return;
+  event.preventDefault();
+  trigger.focus();
+  trigger.click();
+}
+
 function ConversationSidebar({
   sidebarRef,
   user,
@@ -748,7 +768,9 @@ function ConversationSidebar({
   panel,
   kicked,
   onPanel,
-  onCatalog,
+  onChanged,
+  onError,
+  onModerationNotice,
 }: {
   sidebarRef: React.Ref<HTMLElement>;
   user: CurrentUser;
@@ -761,12 +783,14 @@ function ConversationSidebar({
   panel: ConversationPanel | null;
   kicked: boolean;
   onPanel: (panel: ConversationPanel) => void;
-  onCatalog: (target: CatalogTarget) => void;
+  onChanged: () => Promise<void>;
+  onError: (error: unknown) => void;
+  onModerationNotice: (notice: ModerationNotice | null) => void;
 }) {
   const t = messages[locale];
   const toolsRef = useRef<HTMLDetailsElement>(null);
   const owner = user.participant.role === "owner";
-  const showCatalogActions = owner && panel !== "catalog";
+  const showCatalogActions = isStaff(user.participant);
   function openTool(next: ConversationPanel) {
     if (toolsRef.current) toolsRef.current.open = false;
     onPanel(next);
@@ -795,13 +819,21 @@ function ConversationSidebar({
                   <Button
                     variant="ghost"
                     size="sm"
-                    aria-pressed={panel === "catalog"}
-                    onClick={() => openTool("catalog")}
+                    aria-pressed={panel === "roles"}
+                    onClick={() => openTool("roles")}
                   >
-                    {t.manageChannels}
+                    {t.membersAndRoles}
                   </Button>
                 </>
               )}
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={panel === "catalog"}
+                onClick={() => openTool("catalog")}
+              >
+                {t.manageChannels}
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"
@@ -824,20 +856,27 @@ function ConversationSidebar({
                 {groupedChannels(user, kind).map((group) => (
                   <Fragment key={group.id}>
                     {group.name && (
-                      <CatalogRow
-                        menuLabel={showCatalogActions ? t.categoryActions : undefined}
-                        actionLabel={t.manageChannels}
-                        onEdit={() => onCatalog({ category: group.id })}
+                      <div
+                        className="catalog-row"
+                        onContextMenu={showCatalogActions ? openRowActions : undefined}
                       >
                         <span className="channel-category">{group.name}</span>
-                      </CatalogRow>
+                        {showCatalogActions && (
+                          <CategoryRowMenu
+                            group={group}
+                            categories={user.categories}
+                            locale={locale}
+                            onChanged={onChanged}
+                            onError={onError}
+                          />
+                        )}
+                      </div>
                     )}
                     {group.channels.map((item) => (
                       <Fragment key={item.id}>
-                        <CatalogRow
-                          menuLabel={showCatalogActions ? t.channelActions : undefined}
-                          actionLabel={t.manageChannels}
-                          onEdit={() => onCatalog({ channel: item.id })}
+                        <div
+                          className="catalog-row"
+                          onContextMenu={showCatalogActions ? openRowActions : undefined}
                         >
                           <Button
                             variant="ghost"
@@ -860,7 +899,16 @@ function ConversationSidebar({
                             <span className="channel-name">{item.name}</span>
                             {item.archived && <small>{t.archived}</small>}
                           </Button>
-                        </CatalogRow>
+                          {showCatalogActions && (
+                            <ChannelRowMenu
+                              channel={item}
+                              catalog={user}
+                              locale={locale}
+                              onChanged={onChanged}
+                              onError={onError}
+                            />
+                          )}
+                        </div>
                         {kind === "voice" && item.id === voice.channel && (
                           <ul className="channel-people">
                             {voice.participants.map((person) => (
@@ -876,6 +924,15 @@ function ConversationSidebar({
                                 ) : person.speaking ? (
                                   <span className="sr-only">{t.speaking}</span>
                                 ) : null}
+                                <MemberMenu
+                                  actor={user.participant}
+                                  identity={person.identity}
+                                  channelId={item.id}
+                                  name={person.name}
+                                  locale={locale}
+                                  onError={onError}
+                                  onNotice={onModerationNotice}
+                                />
                               </li>
                             ))}
                           </ul>
@@ -890,49 +947,6 @@ function ConversationSidebar({
         })}
       </div>
     </aside>
-  );
-}
-
-function CatalogRow({
-  children,
-  menuLabel,
-  actionLabel,
-  onEdit,
-}: {
-  children: React.ReactNode;
-  menuLabel?: string;
-  actionLabel: string;
-  onEdit: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div
-      className="catalog-row"
-      onContextMenu={
-        menuLabel
-          ? (event) => {
-              event.preventDefault();
-              setOpen(true);
-            }
-          : undefined
-      }
-    >
-      {children}
-      {menuLabel && (
-        <Menu.Root open={open} onOpenChange={setOpen}>
-          <Menu.Trigger render={<Button size="icon" variant="ghost" />} aria-label={menuLabel}>
-            <MoreHorizontal size={15} aria-hidden="true" />
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner sideOffset={4} align="end" className="catalog-menu-position">
-              <Menu.Popup className="catalog-menu">
-                <Menu.Item onClick={onEdit}>{actionLabel}</Menu.Item>
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.Root>
-      )}
-    </div>
   );
 }
 

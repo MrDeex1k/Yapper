@@ -25,15 +25,17 @@ The initial acceptance workload is 100 stored participant identities/accounts, 3
 
 The first release has three fixed roles:
 
-| Role        | Capabilities                                                                                               |
-| ----------- | ---------------------------------------------------------------------------------------------------------- |
-| Owner       | Installation configuration, channel/category management, invitations, moderator assignment, and moderation |
-| Moderator   | Kick, ban, force microphone mute, and delete messages                                                      |
-| Participant | Read accessible history, send/edit/delete own messages, and join permitted voice channels                  |
+| Role        | Capabilities                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| Owner       | Installation configuration, channel/category management, invitations, moderator assignment, and moderation          |
+| Moderator   | Organize and archive channels, disconnect from voice or the server, ban, force microphone mute, and delete messages |
+| Participant | Read accessible history, send/edit/delete own messages, and join permitted voice channels                           |
 
-Owners and moderators use local Better Auth accounts. Guests do not acquire privileged roles solely through a nickname or a browser preference. Moderation actions are available in the client; installation management is available in its administration area.
+Owners and moderators use local Better Auth accounts. Guests do not acquire privileged roles solely through a nickname or a browser preference. Moderation actions are available in the client. Installation management is available in its administration area. The owner can search eligible registered accounts to assign or revoke the moderator role. Removing someone from voice preserves their text session and allows a manual rejoin.
 
-Owners can archive or permanently delete text and voice channels. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion removes the channel and its stored messages from the live installation. Older backups retain their original data until they expire under the installation's backup policy.
+Owners and moderators can archive text and voice channels. Permanent deletion is reserved for owners. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion removes the channel and its stored messages from the live installation. Older backups retain their original data until they expire under the installation's backup policy.
+
+Owners can initiate permanent deletion in Web, Electron, Android, iOS/iPadOS, macOS, Windows/Linux GPUI, and the terminal. The [validation record](validation.md#contextual-server-management) tracks platform acceptance of these controls.
 
 A one-time setup token obtained on the host authorizes creation of the first owner. The initial login uses a username and password without mandatory SMTP. Owner recovery is a host-side operation. Custom roles and per-channel permission matrices are deferred.
 
@@ -74,7 +76,7 @@ The first private release supports macOS through Web. Record supported OS/browse
 
 The repository includes native Android, iPhone, iPad, and macOS clients in development. Android uses Jetpack Compose. iPhone and iPad use SwiftUI, with client logic shared with Android through Kotlin Multiplatform. macOS uses SwiftUI and a Swift client. Physical-device and distribution acceptance are tracked in [Validation](validation.md#native-mobile-acceptance). Stabilization is deferred.
 
-The [Stage 8 Rust/Ratatui terminal client](../apps/terminal/README.md) targets macOS, Linux, and Windows. Its scope is reading and sending plain-text channel messages and joining or leaving voice channels. Message editing, message deletion, and moderation are outside the terminal client's scope.
+The [Stage 8 Rust/Ratatui terminal client](../apps/terminal/README.md) targets macOS, Linux, and Windows. It supports plain-text chat and voice. Staff can manage channels and moderate their current voice room after signing in with `--staff`. Owners can also manage moderator roles. Message editing and message deletion are outside the terminal client's scope.
 
 ## Privacy and distribution
 

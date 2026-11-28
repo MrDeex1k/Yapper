@@ -232,17 +232,31 @@ export const api = {
   members: ({
     after,
     target,
+    roles,
+    query,
+    role,
     signal,
   }: {
     after?: string;
     target?: string;
+    roles?: boolean;
+    query?: string;
+    role?: string;
     signal?: AbortSignal;
   }) => {
     const params = new URLSearchParams();
     if (after) params.set("after", after);
     if (target) params.set("target", target);
+    if (roles) params.set("view", "roles");
+    if (query) params.set("q", query);
+    if (role) params.set("role", role);
     return request<MemberPage>(`/api/v1/participants?${params}`, undefined, signal);
   },
+  removeFromVoice: (id: string, channelId: string, mediaIdentity: string) =>
+    request<{ removed: boolean }>(`/api/v1/participants/${id}/remove-from-voice`, {
+      channelId,
+      mediaIdentity,
+    }),
   audit: (signal?: AbortSignal) =>
     request<ModerationAudit>("/api/v1/moderation/audit", undefined, signal),
   provisionModerator: (body: ModeratorInput) =>
