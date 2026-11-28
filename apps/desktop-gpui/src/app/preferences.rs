@@ -15,6 +15,8 @@ pub(super) struct Preferences {
     #[serde(default)]
     pub(super) message_size: Option<u8>,
     #[serde(default)]
+    pub(super) microphone_on_join: bool,
+    #[serde(default)]
     pub(super) servers: Vec<SavedServer>,
 }
 

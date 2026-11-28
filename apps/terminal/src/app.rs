@@ -313,16 +313,37 @@ impl App {
             _ => lang.voice(voice.state).to_owned(),
         };
         let link = lang.link(snapshot.link);
+        let link_color = match snapshot.link {
+            Link::Online => Color::Green,
+            Link::Connecting | Link::Offline => Color::Yellow,
+            Link::Removed(_) => Color::Red,
+        };
+        let voice_color = match voice.state {
+            voice::State::MicrophoneOn => Color::Green,
+            voice::State::Muted | voice::State::Listening | voice::State::Failed(_) => Color::Red,
+            voice::State::Joining | voice::State::Reconnecting | voice::State::Leaving => {
+                Color::Yellow
+            }
+            voice::State::Idle => Color::Gray,
+        };
+        let mut presence = vec![
+            Span::raw(format!(" {nickname}  ")),
+            Span::styled("● ", Style::default().fg(link_color)),
+            Span::raw(link),
+        ];
+        let call = vec![
+            Span::styled("● ", Style::default().fg(voice_color)),
+            Span::raw(voice_label),
+        ];
         let heading_lines = if wide {
-            vec![
-                brand,
-                Line::from(format!(" {nickname} · {link}  |  {voice_label}")),
-            ]
+            presence.push(Span::raw("  |  "));
+            presence.extend(call);
+            vec![brand, Line::from(presence)]
         } else {
             vec![
                 brand,
-                Line::from(format!(" {nickname} · {link}")),
-                Line::from(format!(" {voice_label}")),
+                Line::from(presence),
+                Line::from([vec![Span::raw(" ")], call].concat()),
             ]
         };
         frame.render_widget(Paragraph::new(heading_lines), heading);

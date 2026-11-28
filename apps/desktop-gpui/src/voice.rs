@@ -17,11 +17,29 @@ pub struct Peer {
     pub identity: String,
     pub name: String,
     pub speaking: bool,
+    pub microphone_muted: bool,
     pub local: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConnectionGeneration(u64);
+
+impl ConnectionGeneration {
+    fn advance(&mut self) {
+        self.0 += 1;
+    }
+
+    fn requests_capture(self, intent: Option<Self>) -> bool {
+        intent == Some(self)
+    }
+}
+
 pub enum Event {
-    Connected { can_publish: bool, peers: Vec<Peer> },
+    Connected {
+        connection: ConnectionGeneration,
+        can_publish: bool,
+        peers: Vec<Peer>,
+    },
     Peers(Vec<Peer>),
     Devices(Vec<RecordingDeviceInfo>, Vec<PlayoutDeviceInfo>),
     CanPublish(bool),
@@ -158,7 +176,7 @@ pub async fn run(
     session: Session,
     channel: String,
     commands: mpsc::UnboundedReceiver<Command>,
-    mut desired_microphone: watch::Receiver<bool>,
+    mut desired_microphone: watch::Receiver<Option<ConnectionGeneration>>,
     events: mpsc::UnboundedSender<Event>,
 ) {
     let mut controls = VoiceCommands::new(commands);
@@ -180,6 +198,7 @@ pub async fn run(
         Ok(())
     } else {
         let mut retries = 0;
+        let mut connection = ConnectionGeneration::default();
         loop {
             if session.validate_grant(&grant, &channel).is_err() {
                 break Err(Failure::Data);
@@ -190,6 +209,7 @@ pub async fn run(
                 grant.can_publish,
                 &mut controls,
                 &mut desired_microphone,
+                &mut connection,
                 &events,
             ))
             .await;
@@ -235,7 +255,8 @@ async fn call(
     token: &str,
     mut can_publish: bool,
     controls: &mut VoiceCommands,
-    desired_microphone: &mut watch::Receiver<bool>,
+    desired_microphone: &mut watch::Receiver<Option<ConnectionGeneration>>,
+    connection: &mut ConnectionGeneration,
     events: &mpsc::UnboundedSender<Event>,
 ) -> Result<(), Failure> {
     if controls.drain().is_break() {
@@ -261,17 +282,21 @@ async fn call(
     let mut microphone: Option<LocalAudioTrack> = None;
     let mut enabled = false;
     let mut connected = true;
+    connection.advance();
     desired_microphone.borrow_and_update();
     controls.playback.apply(&room);
     controls.apply_devices(&audio, events);
     publish_devices(&audio, events);
     let _ = events.send(Event::Connected {
+        connection: *connection,
         can_publish,
         peers: peers(&room),
     });
 
     let result = loop {
         tokio::select! {
+            // Invalidate stale intent before applying it when a room event is already queued.
+            biased;
             command = controls.receiver.recv() => match command {
                 Some(Command::Leave) | None => break Ok(()),
                 Some(Command::RefreshDevices) => publish_devices(&audio, events),
@@ -299,39 +324,10 @@ async fn call(
                     controls.playback.apply(&room);
                 }
             },
-            changed = desired_microphone.changed() => {
-                if changed.is_err() {
-                    break Ok(());
-                }
-                let wanted = MicrophoneState {
-                    requested: *desired_microphone.borrow_and_update(),
-                    connected,
-                    can_publish,
-                    deafened: controls.playback.deafened,
-                }
-                .allows_publication();
-                if wanted && microphone.is_none() {
-                    let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
-                    // Publishing can outlast a space-bar press. Start muted and reread intent.
-                    track.mute();
-                    let options = TrackPublishOptions { source: TrackSource::Microphone, ..Default::default() };
-                    if room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await.is_err() {
-                        let _ = events.send(Event::Failed(Failure::Microphone));
-                        continue;
-                    }
-                    microphone = Some(track);
-                }
-                let next = wanted && *desired_microphone.borrow() && desired_microphone.has_changed().is_ok();
-                if let Some(track) = &microphone {
-                    if next { track.unmute(); } else { track.mute(); }
-                }
-                if next != enabled {
-                    enabled = next;
-                    let _ = events.send(Event::MicrophoneActiveChanged(enabled));
-                }
-            },
             event = room_events.recv() => match event {
-                Some(RoomEvent::ParticipantConnected(_) | RoomEvent::ParticipantDisconnected(_) | RoomEvent::ActiveSpeakersChanged { .. }) => {
+                Some(RoomEvent::ParticipantConnected(_) | RoomEvent::ParticipantDisconnected(_) | RoomEvent::ActiveSpeakersChanged { .. }
+                    | RoomEvent::TrackMuted { .. } | RoomEvent::TrackUnmuted { .. }
+                    | RoomEvent::TrackPublished { .. } | RoomEvent::TrackUnpublished { .. }) => {
                     let _ = events.send(Event::Peers(peers(&room)));
                 }
                 Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(track), participant, .. }) => {
@@ -352,6 +348,7 @@ async fn call(
                     let _ = events.send(Event::CanPublish(can_publish));
                 }
                 Some(RoomEvent::Reconnecting) => {
+                    connection.advance();
                     connected = false;
                     enabled = false;
                     if let Some(track) = &microphone {
@@ -362,10 +359,49 @@ async fn call(
                 Some(RoomEvent::Reconnected) => {
                     connected = true;
                     controls.playback.apply(&room);
-                    let _ = events.send(Event::Connected { can_publish, peers: peers(&room) });
+                    let _ = events.send(Event::Connected {
+                        connection: *connection,
+                        can_publish,
+                        peers: peers(&room),
+                    });
                 }
                 Some(RoomEvent::Disconnected { .. }) | None => break Err(Failure::Voice),
                 _ => {}
+            },
+            changed = desired_microphone.changed() => {
+                if changed.is_err() {
+                    break Ok(());
+                }
+                let wanted = MicrophoneState {
+                    requested: connection.requests_capture(*desired_microphone.borrow_and_update()),
+                    connected: connected && room.connection_state() == ConnectionState::Connected,
+                    can_publish,
+                    deafened: controls.playback.deafened,
+                }
+                .allows_publication();
+                if wanted && microphone.is_none() {
+                    let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
+                    track.mute();
+                    let options = TrackPublishOptions { source: TrackSource::Microphone, ..Default::default() };
+                    if room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await.is_err() {
+                        let _ = events.send(Event::Failed(Failure::Microphone));
+                        continue;
+                    }
+                    microphone = Some(track);
+                    // Recheck intent and process room events queued while publishing the muted track.
+                    desired_microphone.mark_changed();
+                    continue;
+                }
+                let next = wanted
+                    && connection.requests_capture(*desired_microphone.borrow())
+                    && desired_microphone.has_changed().is_ok();
+                if let Some(track) = &microphone {
+                    if next { track.unmute(); } else { track.mute(); }
+                }
+                if next != enabled {
+                    enabled = next;
+                    let _ = events.send(Event::MicrophoneActiveChanged(enabled));
+                }
             },
         }
     };
@@ -389,13 +425,23 @@ fn peers(room: &Room) -> Vec<Peer> {
         identity: local.identity().to_string(),
         name: local.name(),
         speaking: local.is_speaking(),
+        microphone_muted: !local
+            .track_publications()
+            .values()
+            .any(|track| track.source() == TrackSource::Microphone && !track.is_muted()),
         local: true,
     }];
-    names.extend(room.remote_participants().values().map(|peer| Peer {
-        identity: peer.identity().to_string(),
-        name: peer.name(),
-        speaking: peer.is_speaking(),
-        local: false,
+    names.extend(room.remote_participants().values().map(|peer| {
+        Peer {
+            identity: peer.identity().to_string(),
+            name: peer.name(),
+            speaking: peer.is_speaking(),
+            microphone_muted: !peer
+                .track_publications()
+                .values()
+                .any(|track| track.source() == TrackSource::Microphone && !track.is_muted()),
+            local: false,
+        }
     }));
     names[1..].sort_by(|left, right| left.name.cmp(&right.name));
     names
@@ -405,6 +451,27 @@ fn peers(room: &Room) -> Vec<Peer> {
 mod tests {
     use super::*;
     use crate::{server::Server, signaling};
+
+    #[tokio::test]
+    async fn delayed_microphone_intent_is_rejected_after_reconnection() {
+        let (intent, mut desired) = watch::channel(None);
+        let mut connection = ConnectionGeneration::default();
+        connection.advance();
+        let initial_connection = connection;
+
+        // The room reconnects before the UI handles the initial Connected event.
+        connection.advance();
+        intent.send_replace(Some(initial_connection));
+        desired.changed().await.unwrap();
+        assert!(!connection.requests_capture(*desired.borrow_and_update()));
+
+        intent.send_replace(Some(connection));
+        desired.changed().await.unwrap();
+        assert!(connection.requests_capture(*desired.borrow_and_update()));
+
+        connection.advance();
+        assert!(!connection.requests_capture(*desired.borrow()));
+    }
 
     #[tokio::test]
     async fn reconnection_keeps_playback_and_device_commands_while_waiting() {

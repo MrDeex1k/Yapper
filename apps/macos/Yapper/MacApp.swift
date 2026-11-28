@@ -140,7 +140,7 @@ struct DesktopWorkspace: View {
                     HStack(spacing: 14) {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(state.connected ? muted : state.connectionProblem == nil ? .secondary : danger)
+                                .fill(state.connected ? .green : state.connectionProblem == nil ? .yellow : danger)
                                 .frame(width: 6, height: 6)
                             Text(t(state.connected ? "connected" : state.connectionProblem == nil ? "connecting" : "disconnected"))
                                 .yapperFont(.callout).foregroundStyle(muted)
@@ -208,10 +208,10 @@ struct DesktopWorkspace: View {
                     if voice, let call = state.voice, call.channel.id == channel.id {
                         ForEach(call.peers, id: \.id) { peer in
                             HStack {
-                                Circle().fill(peer.speaking ? accent : muted).frame(width: 6, height: 6)
+                                Circle().fill(peer.microphoneMuted ? danger : peer.speaking ? .green : muted).frame(width: 6, height: 6)
                                 Text(peer.name).lineLimit(1)
                             }.yapperFont(.caption).padding(.leading, 30)
-                                .accessibilityValue(peer.speaking ? t("speaking") : "")
+                                .accessibilityValue(peer.microphoneMuted ? t("micMuted") : peer.speaking ? t("speaking") : "")
                         }
                     }
                 }
@@ -298,6 +298,8 @@ private struct DesktopAudioSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(model.text("audioSettings")).yapperFont(.title2.bold())
+            Toggle(model.text("microphoneOnJoin"), isOn: $model.microphoneOnJoin)
+                .disabled(pushToTalk)
             if model.state.voice?.canPublish == true {
                 Toggle(model.text("pushToTalk"), isOn: $pushToTalk)
                     .toggleStyle(.switch)

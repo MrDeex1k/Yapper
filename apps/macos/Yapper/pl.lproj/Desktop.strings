@@ -81,6 +81,7 @@
 "message_conflict" = "Wiadomość została zmieniona. Otwórz ją ponownie przed edycją.";
 "message_gone" = "Ta wiadomość została usunięta lub wygasła.";
 "micActive" = "Mikrofon aktywny";
+"microphoneOnJoin" = "Włącz mikrofon po dołączeniu";
 "micMuted" = "Mikrofon wyciszony";
 "micOff" = "Włącz mikrofon";
 "micOn" = "Wycisz mikrofon";

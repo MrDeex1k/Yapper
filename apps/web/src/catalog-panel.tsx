@@ -23,17 +23,21 @@ export function groupedChannels(catalog: Catalog, kind: Channel["kind"]) {
 
 export function CatalogPanel({
   catalog,
+  initialCategory,
+  initialChannel,
   locale,
   onChanged,
   onClose,
 }: {
   catalog: Catalog;
+  initialCategory?: string;
+  initialChannel?: string;
   locale: Locale;
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
   const t = messages[locale];
-  const [categoryId, setCategoryId] = useState("");
+  const [categoryId, setCategoryId] = useState(initialCategory ?? "");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -157,7 +161,13 @@ export function CatalogPanel({
             </div>
           </form>
         </div>
-        <ChannelEditor catalog={catalog} locale={locale} busy={locked} change={change} />
+        <ChannelEditor
+          initialChannel={initialChannel}
+          catalog={catalog}
+          locale={locale}
+          busy={locked}
+          change={change}
+        />
       </div>
       {error !== null && (
         <p className="error-message" role="alert">

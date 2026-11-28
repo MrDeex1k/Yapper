@@ -1,6 +1,8 @@
 package pl.yapper.mobile
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -83,6 +85,13 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
     var locale by mutableStateOf(store.readSetting("locale") ?: Locale.getDefault().language.takeIf { it == "pl" } ?: "en")
         private set
     var localError by mutableStateOf<String?>(null)
+    var microphoneOnJoin by mutableStateOf(store.readSetting("microphone-on-join") == "true")
+        private set
+
+    fun changeMicrophoneOnJoin(enabled: Boolean) {
+        microphoneOnJoin = enabled
+        store.saveSetting("microphone-on-join", enabled.toString())
+    }
     internal var staffPanel by mutableStateOf<StaffPanelState?>(null)
         private set
     internal var messageEdit by mutableStateOf<MessageEdit?>(null)
@@ -181,7 +190,13 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
             try {
                 session.connect(next.url, next.token)
                 wasConnected = true
-                if (room === session) updateVoice(session, next)
+                if (room === session) {
+                    updateVoice(session, next)
+                    if (!recovery && microphoneOnJoin && canUseMicrophone() &&
+                        getApplication<Application>().checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ) setMicrophone(true)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -283,11 +298,11 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         val remote = session.remoteParticipants.values.mapNotNull { participant ->
             val identity = participant.identity?.value ?: return@mapNotNull null
             val id = identity.substringBefore(':')
-            VoicePeer(id, participant.name ?: id, identity in speaking)
+            VoicePeer(id, participant.name ?: id, identity in speaking, microphoneMuted = !participant.isMicrophoneEnabled)
         }.sortedBy { it.name }
         val me = state.membership?.participant
         val peers = if (me == null || session.state != Room.State.CONNECTED) remote else
-            listOf(VoicePeer(me.id, me.nickname, currentGrant.identity in speaking, local = true)) + remote
+            listOf(VoicePeer(me.id, me.nickname, currentGrant.identity in speaking, local = true, microphoneMuted = !session.localParticipant.isMicrophoneEnabled)) + remote
         client.voiceUpdate(currentGrant.identity, session.state == Room.State.CONNECTED,
             session.localParticipant.isMicrophoneEnabled, deafened, peers)
     }

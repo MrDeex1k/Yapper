@@ -9,6 +9,7 @@ import {
 } from "livekit-client";
 import type { VoiceGrant } from "@yapper/api";
 import { APIError, request } from "./api";
+import { createVoiceSounds } from "./voice-sounds";
 import { createMicrophone, type MicrophoneError } from "./voice-microphone";
 
 export type AudioDeviceKind = "audioinput" | "audiooutput";
@@ -25,6 +26,7 @@ type VoiceParticipant = {
   identity: string;
   name: string;
   speaking: boolean;
+  muted: boolean;
   local: boolean;
   volume: number;
 };
@@ -36,6 +38,8 @@ type VoiceState = {
   canPublish: boolean;
   deafened: boolean;
   pushToTalk: boolean;
+  microphoneOnJoin: boolean;
+  voiceSounds: boolean;
   error: VoiceError | false;
   audioBlocked: boolean;
   participants: VoiceParticipant[];
@@ -78,6 +82,8 @@ export const initialVoiceState: VoiceState = {
   canPublish: false,
   deafened: false,
   pushToTalk: false,
+  microphoneOnJoin: false,
+  voiceSounds: true,
   error: false,
   audioBlocked: false,
   participants: [],
@@ -100,8 +106,29 @@ function participantIdFromMediaIdentity(mediaIdentity: string) {
   return mediaIdentity.split(":", 1)[0] ?? mediaIdentity;
 }
 
+function storedPreference(key: string) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function savePreference(key: string, enabled: boolean) {
+  try {
+    window.localStorage.setItem(key, String(enabled));
+  } catch {
+    // Keep the current session usable if storage is unavailable.
+  }
+}
+
 export function createVoiceController(onState: (next: VoiceState) => void) {
-  let state = initialVoiceState;
+  let state = {
+    ...initialVoiceState,
+    microphoneOnJoin: storedPreference("yapper.microphone-on-join") === "true",
+    voiceSounds: storedPreference("yapper.voice-sounds") !== "false",
+  };
+  const sounds = createVoiceSounds();
   let active: LiveSession | null = null;
   let generation = 0;
   let operations = Promise.resolve();
@@ -211,7 +238,10 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       room,
       (muted) => {
         if (!isCurrentSession(session)) return;
+        if (state.muted !== muted && state.voiceSounds && !state.pushToTalk)
+          sounds.play(muted ? "mute" : "unmute");
         publish({ muted });
+        updateParticipants(session);
         if (!muted && state.devices.every((device) => !device.label)) void refreshDevices();
       },
       (error) => {
@@ -239,6 +269,16 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       session.joined = true;
       publish({ status: "connected" });
       updateParticipants(session);
+      if (!resumeIdentity) {
+        if (state.voiceSounds) sounds.play("join");
+        continuous =
+          state.microphoneOnJoin &&
+          !state.pushToTalk &&
+          !state.deafened &&
+          grant.canPublish &&
+          !forcedMuted;
+        syncMic();
+      }
       void refreshDevices();
       void startAudio();
     } catch (e) {
@@ -289,6 +329,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
         identity: participant.identity,
         name: participant.name || participant.identity,
         speaking: participant.isSpeaking,
+        muted: local ? state.muted : !participant.isMicrophoneEnabled,
         local,
         volume: volumes.get(participantIdFromMediaIdentity(participant.identity)) ?? 1,
       };
@@ -310,6 +351,10 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       .on(RoomEvent.ParticipantConnected, update)
       .on(RoomEvent.ParticipantDisconnected, update)
       .on(RoomEvent.ActiveSpeakersChanged, update)
+      .on(RoomEvent.TrackMuted, update)
+      .on(RoomEvent.TrackUnmuted, update)
+      .on(RoomEvent.TrackPublished, update)
+      .on(RoomEvent.TrackUnpublished, update)
       .on(RoomEvent.TrackSubscribed, (track, _publication, participant) => {
         if (!isCurrentSession(session) || track.kind !== Track.Kind.Audio) return;
         const audio = track as RemoteAudioTrack;
@@ -423,12 +468,27 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
 
   return {
     join(channel: string) {
-      return state.channel === channel ? operations : select(channel);
+      if (state.channel === channel) return operations;
+      if (state.voiceSounds) sounds.prepare();
+      return select(channel);
     },
-    leave: () => select(null),
+    leave() {
+      if (state.status === "connected" && state.voiceSounds) sounds.play("leave");
+      return select(null);
+    },
+    setMicrophoneOnJoin(enabled: boolean) {
+      savePreference("yapper.microphone-on-join", enabled);
+      publish({ microphoneOnJoin: enabled });
+    },
+    setVoiceSounds(enabled: boolean) {
+      savePreference("yapper.voice-sounds", enabled);
+      if (enabled) sounds.prepare();
+      publish({ voiceSounds: enabled });
+    },
     dispose() {
       disposed = true;
       devices?.removeEventListener("devicechange", refreshDevices);
+      sounds.dispose();
       void select(null);
     },
     setForcedMuted(value: boolean) {

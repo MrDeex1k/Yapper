@@ -3,8 +3,8 @@ use super::{
     Call, CallState, Yapper,
     appearance::{
         ACCENT, BACKGROUND, COMPACT_WIDTH, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE,
-        MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, TEXT, brand, icon, outline_button,
-        status_dot, voice_button,
+        MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon,
+        outline_button, status_dot, voice_button,
     },
 };
 use crate::{
@@ -579,7 +579,19 @@ impl Yapper {
                                 .py(px(5.))
                                 .text_size(text_length(12.))
                                 .text_color(rgb(MUTED))
-                                .child(status_dot(if peer.speaking { ACCENT } else { MUTED }))
+                                .child(status_dot(
+                                    if if peer.local {
+                                        !call.microphone_active
+                                    } else {
+                                        peer.microphone_muted
+                                    } {
+                                        DANGER
+                                    } else if peer.speaking {
+                                        SUCCESS
+                                    } else {
+                                        MUTED
+                                    },
+                                ))
                                 .child(div().flex_1().truncate().child(peer.name.clone()))
                                 .when(!peer.local, |row| {
                                     row.child(
@@ -766,7 +778,11 @@ impl Yapper {
                         .gap(px(8.))
                         .text_size(text_length(12.))
                         .text_color(rgb(MUTED))
-                        .child(status_dot(MUTED))
+                        .child(status_dot(if self.events_connected {
+                            SUCCESS
+                        } else {
+                            0xe1_b6_7b
+                        }))
                         .child(if self.events_connected {
                             copy.connected
                         } else {
@@ -939,7 +955,7 @@ impl Yapper {
                         if call.commands.send(Command::Deafen(next)).is_ok() {
                             call.deafened = next;
                             if next {
-                                call.microphone_intent.send_replace(false);
+                                call.set_microphone_intent(false);
                                 app.microphone_mode.release_key();
                             }
                             cx.notify();
@@ -973,6 +989,7 @@ impl Yapper {
         let app = cx.entity().downgrade();
         let can_publish = call.can_publish;
         let push_to_talk = self.microphone_mode.is_push_to_talk();
+        let microphone_on_join = self.preferences.microphone_on_join;
         let microphones = call.microphones.clone();
         let outputs = call.outputs.clone();
         let commands = call.commands.clone();
@@ -997,6 +1014,21 @@ impl Yapper {
                     .on_click(move |_, window, cx| {
                         let _ = app.update(cx, |app, cx| app.toggle_push_to_talk(window, cx));
                     }),
+                );
+            }
+            if !push_to_talk {
+                let app = app.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(copy.microphone_on_join)
+                        .checked(microphone_on_join)
+                        .on_click(move |_, _, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.preferences.microphone_on_join =
+                                    !app.preferences.microphone_on_join;
+                                app.preferences.save();
+                                cx.notify();
+                            });
+                        }),
                 );
             }
             let refresh = commands.clone();

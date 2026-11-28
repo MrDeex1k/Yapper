@@ -86,7 +86,7 @@ data class VoiceGrant(
 }
 
 data class SavedServer(val origin: String, val name: String)
-data class VoicePeer(val id: String, val name: String, val speaking: Boolean, val local: Boolean = false)
+data class VoicePeer(val id: String, val name: String, val speaking: Boolean, val local: Boolean = false, val microphoneMuted: Boolean = false)
 
 data class VoiceState(
     val channel: Channel,

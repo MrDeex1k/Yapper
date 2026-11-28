@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -312,6 +313,14 @@ private fun Workspace(model: MobileModel) {
     if (audioPanel && audio != null) ModalBottomSheet(onDismissRequest = { audioPanel = false }, containerColor = Background) {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(18.dp)) {
             Text(copy("audioSettings"), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                value = model.microphoneOnJoin,
+                role = Role.Checkbox,
+                onValueChange = model::changeMicrophoneOnJoin,
+            ), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Checkbox(checked = model.microphoneOnJoin, onCheckedChange = null)
+                Text(copy("microphoneOnJoin"))
+            }
             if (model.audioDevices.isNotEmpty()) {
                 Text(copy("outputDevice"), color = Muted, modifier = Modifier.padding(top = 8.dp))
                 model.audioDevices.forEach { device ->
@@ -330,10 +339,22 @@ private fun Workspace(model: MobileModel) {
             }
             Text(copy("participants"), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
             audio.peers.forEach { peer ->
-                val speaking = copy("speaking")
-                Text(if (peer.local) "${peer.name} · ${copy("you")}" else peer.name,
-                    color = if (peer.speaking) Accent else Foreground,
-                    modifier = Modifier.semantics { if (peer.speaking) stateDescription = speaking })
+                val label = when {
+                    peer.microphoneMuted -> copy("micMuted")
+                    peer.speaking -> copy("speaking")
+                    else -> ""
+                }
+                val color = when {
+                    peer.microphoneMuted -> Danger
+                    peer.speaking -> Color(0xFF64DBA0)
+                    else -> Muted
+                }
+                Row(Modifier.semantics(mergeDescendants = true) {
+                    if (label.isNotEmpty()) stateDescription = label
+                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(7.dp).background(color, CircleShape))
+                    Text(if (peer.local) "${peer.name} · ${copy("you")}" else peer.name)
+                }
                 if (!peer.local) {
                     var level by remember(peer.id) { mutableFloatStateOf(model.volume(peer.id)) }
                     val volumeLabel = "${copy("volume")} · ${peer.name}"
@@ -355,6 +376,15 @@ private fun WorkspaceHeader(state: MobileState, expanded: Boolean, drawer: Boole
         if (state.channel != null) Glyph(R.drawable.yapper_hash, size = 17)
         Text(state.channel?.name ?: copy("channels"), Modifier.weight(1f),
             fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val status = state.connectionProblem ?: if (state.connected) "connected" else "connecting"
+        val statusLabel = copy(status)
+        val statusColor = when {
+            state.connectionProblem != null -> Danger
+            state.connected -> Color(0xFF64DBA0)
+            else -> Color(0xFFE1B67B)
+        }
+        Box(Modifier.size(7.dp).background(statusColor, CircleShape)
+            .semantics { contentDescription = statusLabel })
         if (!expanded) Glyph(R.drawable.yapper_chevron_down, size = 17, modifier = Modifier.rotate(if (drawer) 180f else 0f))
     }
 }

@@ -18,6 +18,7 @@
   --danger: #ffb4b9;
   --danger-surface: #48282d;
   --warning: #e1b67b;
+  --success: #64dba0;
   color: var(--text);
   background: var(--background);
 }
@@ -295,7 +296,14 @@ h1 {
 }
 .sidebar-header {
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.sidebar-header > :first-child {
+  grid-column: 1 / -1;
+}
+.sidebar-header {
   padding: 15px 18px 13px;
   border-bottom: 1px solid var(--line);
 }
@@ -319,6 +327,39 @@ h1 {
 .channel-list {
   display: grid;
   gap: 3px;
+}
+.catalog-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+.catalog-row > :first-child {
+  flex: 1;
+}
+.catalog-row > :last-child:not(:first-child) {
+  width: 28px;
+  height: 32px;
+  flex: none;
+}
+.catalog-menu-position {
+  z-index: 30;
+}
+.catalog-menu {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 3px;
+  color: var(--text);
+  font-size: 13px;
+}
+.catalog-menu [role="menuitem"] {
+  padding: 7px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.catalog-menu [data-highlighted] {
+  background: var(--selected);
 }
 .channel-list .channel-button {
   justify-content: flex-start;
@@ -387,20 +428,20 @@ h1 {
   background: var(--control-line);
 }
 .channel-people [data-speaking="true"],
-.voice-speaking {
+.voice-person[data-speaking="true"] {
   color: var(--text);
   font-weight: 650;
 }
 .channel-people [data-speaking="true"] .status-dot,
-.voice-speaking .status-dot {
-  background: var(--text);
+.voice-person[data-speaking="true"] .status-dot {
+  background: var(--success);
 }
-.sidebar-bottom {
-  padding: 0 12px;
-  border-top: 1px solid var(--line);
+.channel-people [data-muted="true"] .status-dot,
+.voice-person[data-muted="true"] .status-dot {
+  background: var(--danger);
 }
 .server-tools {
-  padding: 5px 0;
+  position: relative;
 }
 .server-tools summary {
   display: flex;
@@ -417,9 +458,16 @@ h1 {
   color: var(--text);
 }
 .server-tools-options {
+  position: absolute;
+  z-index: 20;
+  inset-inline-end: 0;
   display: grid;
+  min-width: 170px;
   gap: 3px;
-  padding-bottom: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
 }
 .server-tools-options .ui-button {
   justify-content: flex-start;
@@ -519,8 +567,16 @@ h1 {
   color: var(--muted);
   font-size: 11px;
 }
-.status-warning {
+.connection-bar[data-state="connected"] .status-dot {
+  background: var(--success);
+}
+.connection-bar[data-state="connecting"] .status-dot,
+.connection-bar[data-state="reconnecting"] .status-dot {
   background: var(--warning);
+}
+.connection-bar[data-state="disconnected"] .status-dot,
+.connection-bar[data-state="kicked"] .status-dot {
+  background: var(--danger);
 }
 
 .message-history {

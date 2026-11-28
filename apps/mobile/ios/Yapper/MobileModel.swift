@@ -57,6 +57,9 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     @Published private(set) var state: CommunityState
     @Published private(set) var language: String
     @Published var localError: String?
+    @Published var microphoneOnJoin = UserDefaults.standard.bool(forKey: "microphoneOnJoin") {
+        didSet { UserDefaults.standard.set(microphoneOnJoin, forKey: "microphoneOnJoin") }
+    }
 
     let client: CommunityClient
     private let store: SessionStore
@@ -116,6 +119,13 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
                 guard let self, self.room === session else { return }
                 self.established = true
                 self.refreshVoice(session)
+                if !recovery && self.microphoneOnJoin && self.canUseMicrophone {
+                    #if os(macOS)
+                    if !UserDefaults.standard.bool(forKey: "foregroundPushToTalk") { self.setMicrophone(true) }
+                    #else
+                    self.setMicrophone(true)
+                    #endif
+                }
             } catch {
                 if self?.room === session { self?.closeVoice(failed: true) }
             }
@@ -213,11 +223,11 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         let remote = session.remoteParticipants.values.compactMap { participant -> VoicePeer? in
             guard let identity = participant.identity?.stringValue else { return nil }
             let id = identity.components(separatedBy: ":").first ?? identity
-            return VoicePeer(id: id, name: participant.name ?? id, speaking: speaking.contains(identity), local: false)
+            return VoicePeer(id: id, name: participant.name ?? id, speaking: speaking.contains(identity), local: false, microphoneMuted: !participant.isMicrophoneEnabled())
         }.sorted { $0.name < $1.name }
         let peers: [VoicePeer]
         if let me = state.membership?.participant, session.connectionState == .connected {
-            peers = [VoicePeer(id: me.id, name: me.nickname, speaking: speaking.contains(grant.identity), local: true)] + remote
+            peers = [VoicePeer(id: me.id, name: me.nickname, speaking: speaking.contains(grant.identity), local: true, microphoneMuted: !session.localParticipant.isMicrophoneEnabled())] + remote
         } else {
             peers = remote
         }
@@ -274,6 +284,10 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     }
 
     nonisolated func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) {
+        Task { @MainActor in self.refreshVoice(room) }
+    }
+
+    nonisolated func room(_ room: Room, participant _: LiveKit.Participant, trackPublication _: TrackPublication, didUpdateIsMuted _: Bool) {
         Task { @MainActor in self.refreshVoice(room) }
     }
 
