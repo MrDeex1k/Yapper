@@ -34,6 +34,7 @@ func (a *CommunityAPI) members(w http.ResponseWriter, r *http.Request) {
 	if filter.After != "" && !validID(filter.After) || filter.Target != "" && !validID(filter.Target) ||
 		filter.Target != "" && (filter.After != "" || filter.RoleCandidates) ||
 		view != "" && !filter.RoleCandidates || len(filter.Search) > 256 ||
+		filter.Search != "" && !validText(filter.Search, 1, 256) ||
 		!filter.RoleCandidates && (filter.Search != "" || filter.Role != "") ||
 		filter.Role != "" && filter.Role != "participant" && filter.Role != "moderator" {
 		fail(w, 400, "invalid_request")

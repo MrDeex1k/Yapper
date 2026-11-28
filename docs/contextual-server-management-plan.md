@@ -36,7 +36,7 @@ Apply the same rules to the server menu, per-row menus, and HTTP endpoints. Chan
 
 1. **Server and contract.** Extend catalog authorization and add the voice-room removal action. Add owner-scoped eligibility and search to the directory with stable pagination and no credentials in the response. Update the product scope and versioned contract alongside their implementation.
 2. **Web and Electron renderer.** Ship channel row menus and the catalog panel, then participant row actions and the Roles view. Reuse the existing mutation handlers and translations for equivalent actions. Add EN/PL keys for new labels, confirmations, status, and errors.
-3. **Native parity.** Use the same contract in Android, iOS/iPadOS, macOS, and Windows/Linux GPUI as their staff administration entry points become available. Use each platform's menu and detail presentation. A terminal administration surface would require a separate product scope change.
+3. **Native parity.** Use the same contract in Android, iOS/iPadOS, macOS, and Windows/Linux GPUI as their staff administration entry points become available. Use each platform's menu and detail presentation. The terminal uses the shared contract through its keyboard administration menu and temporary staff sign-in. The implementation and outstanding platform checks are tracked in [Validation](validation.md#contextual-server-management).
 
 ## Acceptance checks
 
