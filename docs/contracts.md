@@ -39,6 +39,8 @@ Only owners may change admission or manage invitations. `POST /api/v1/admission`
 
 `catalog.changed` is a version 1 event with an empty payload. Refresh `/api/v1/me` on that event and on `ready` to cover changes while disconnected.
 
+After permanent deletion, the channel disappears from `/api/v1/me`. For a valid channel UUID and an authorized reader, the timeline and legacy history endpoints return `200` with an empty `messages` array. The change feed returns `200` with an empty `changes` array. The timeline also returns `before: 0` and `revision: 0`. Use the refreshed catalog to detect a deleted channel, clear any cached history for it, and select another text channel if one is available. Sending to a deleted channel returns `403 access_denied`.
+
 ## Membership and moderation
 
 - `POST /api/v1/moderators` provisions a local username/password account for the owner and returns `saved`, the effective `role` and `banned`. A retry with the existing credentials preserves the community ID, role and ban state. A conflicting username is 409. Public signup stays disabled.
@@ -55,7 +57,7 @@ The original `GET /channels/{id}/messages?after={sequence}` returns live message
 
 After the initial page, fetch `/channels/{id}/messages/changes?after={revision}` on `ready`, `message.created`, or `messages.changed` for that channel. The latter event contains only `channelId`. Each change carries the current message or a `null` tombstone. Consume batches of 100 until there are fewer and advance to the last revision. Read older pages and changes in sequence to prevent a stale page from resurrecting a deletion. The feed collapses multiple changes to the same message into its latest state.
 
-Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the last read revision. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and new sends. Edits preserve the message ID and creation sequence. An identical send retry after an edit returns the current message with the original ID. A retry after deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.
+Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the last read revision. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and sends. Edits preserve the message ID and creation sequence. In a writable channel, an identical send retry after an edit returns the current message with the original ID. A retry after message deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.
 
 The owner reads or sets `/message-retention` with `days` from 0 to 36500. Zero keeps messages indefinitely. The server erases expired bodies across all text channels in bounded batches from startup and once per minute. A change to the limit takes effect on the next pass. IDs, ordering data and retry keys are retained after erasure. Coordinated backups can still contain older content until the backup expires.
 

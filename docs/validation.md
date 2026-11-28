@@ -28,7 +28,7 @@ See the Stage 2 reports for [admission controls](evidence/stage-2-admission.md),
 | Guests        | Nickname admission creates stable per-server identity; reopening preserves it; clearing client data cannot recover it by nickname                                  |
 | Invitations   | Closed mode rejects uninvited admission; concurrent redemption respects use limits; expiry/revocation prevent new admission                                        |
 | Open mode     | Address and nickname admit a guest; switching to closed mode changes new-admission behavior                                                                        |
-| Channels      | Owners can manage and order channels and categories; IDs/history survive upgrades; changes reach connected clients; archival blocks sends/grants and revokes voice |
+| Channels      | Owners can manage and order channels and categories. Upgrades preserve IDs and history. Archival keeps text history readable, blocks new sends and grants, and revokes voice. Permanent deletion erases stored messages, updates connected clients, and retries incomplete voice cleanup. |
 | Roles         | Guests cannot administer; moderators cannot change installation ownership or assign privileged roles                                                               |
 | Moderation    | Kick, ban, message deletion, and forced mute apply to active WebSocket/media connections and reconnect attempts                                                    |
 | Media grants  | Removed users cannot regain publication by replaying an already-issued grant; actual self-hosted behavior is verified                                              |
@@ -37,6 +37,8 @@ See the Stage 2 reports for [admission controls](evidence/stage-2-admission.md),
 | Voice         | Mute/deafen, speaking state, supported device selection, participant volume, foreground push-to-talk, and switching channels work                                  |
 | Saved servers | Identities remain isolated; switching cannot leave two active voice conversations                                                                                  |
 | Languages     | EN/PL parity, locale persistence, translated errors, keyboard labels, and landing locale routes verified                                                           |
+
+The [channel administration verification](evidence/stage-2-channels.md#administration-review-fixes) records the owner-only deletion and connected Web checks, the Go and LiveKit cleanup retry, and the shared mobile regression tests for deletion of the open or last text channel. The [moderation verification](evidence/stage-2-moderation.md#staff-sign-in-from-the-web-guest-profile) records guest-to-staff sign-in and the effective role shown after provisioning. The [native rollout plan](implementation-plan.md#channel-and-moderator-administration-follow-up) tracks the remaining owner controls.
 
 ## Capacity gate
 
@@ -100,6 +102,8 @@ Stage 7 has Apple Silicon build, session restoration, chat, and muted voice-join
 ## Terminal client acceptance
 
 The [Stage 8 verification record](evidence/stage-8-terminal.md) tracks results against this matrix. Record the OS, architecture, terminal, credential store, audio devices, server revision, and client build for each macOS, Linux, and Windows run.
+
+The `1395299` development build passed a Windows 11 x64 runtime smoke test on 2026-11-26. Physical audio and clean-machine installation still need Windows acceptance evidence. The dependency refresh below covers a separate test run.
 
 | Area               | Required evidence                                                                                                                                                                                                                              |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

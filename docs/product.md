@@ -33,7 +33,9 @@ The first release has three fixed roles:
 
 Owners and moderators use local Better Auth accounts. Guests do not acquire privileged roles solely through a nickname or a browser preference. Moderation actions are available in the client; installation management is available in its administration area.
 
-Owners can archive or permanently delete text and voice channels. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion removes the channel and its stored messages from the live installation. Older backups retain their original data until they expire under the installation's backup policy.
+Owners can archive or permanently delete text and voice channels in Web. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion removes the channel and its stored messages from the live installation. Older backups retain their original data until they expire under the installation's backup policy.
+
+Web, Android, and iOS/iPadOS update the chat view when the selected channel is deleted. The [native administration rollout](implementation-plan.md#channel-and-moderator-administration-follow-up) tracks where owners will be able to initiate permanent deletion.
 
 A one-time setup token obtained on the host authorizes creation of the first owner. The initial login uses a username and password without mandatory SMTP. Owner recovery is a host-side operation. Custom roles and per-channel permission matrices are deferred.
 
