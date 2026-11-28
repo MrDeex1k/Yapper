@@ -21,6 +21,7 @@ mod field;
 mod launcher;
 mod shortcut_view;
 mod shortcuts;
+mod staff;
 mod voice;
 mod workspace;
 
@@ -88,6 +89,7 @@ async fn run(args: Arguments) -> io::Result<()> {
         &mut language,
         &mut shortcuts,
         address,
+        args.staff,
     )
     .await?
     {
@@ -156,6 +158,7 @@ async fn shutdown_signal() {
 struct Arguments {
     lang: Language,
     address: String,
+    staff: bool,
 }
 
 impl Arguments {
@@ -164,6 +167,7 @@ impl Arguments {
         let mut result = Self {
             lang: Language::English,
             address: String::new(),
+            staff: false,
         };
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -175,6 +179,7 @@ impl Arguments {
                     println!("yapper-terminal {}", env!("CARGO_PKG_VERSION"));
                     return Ok(None);
                 }
+                "--staff" => result.staff = true,
                 "--lang" => {
                     result.lang = match args.next().as_deref() {
                         Some("en") => Language::English,

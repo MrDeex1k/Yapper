@@ -20,10 +20,16 @@ use crate::{
 pub(crate) const SETTINGS_KEY: KeyCode = KeyCode::F(2);
 const KEY_STYLE: Style = Style::new().fg(Color::Cyan).bold();
 
-pub(crate) fn footer(shortcuts: &Shortcuts, lang: Language, area: Rect) -> Vec<Line<'static>> {
+pub(crate) fn footer(
+    shortcuts: &Shortcuts,
+    lang: Language,
+    area: Rect,
+    staff: bool,
+) -> Vec<Line<'static>> {
     let settings = ("F2".to_owned(), lang.label(Label::Shortcuts));
     let mut entries: Vec<_> = Shortcut::ALL
         .into_iter()
+        .filter(|action| staff || *action != Shortcut::Staff)
         .map(|action| (shortcuts.key(action).to_string(), lang.shortcut(action)))
         .collect();
     entries.push(settings.clone());

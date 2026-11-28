@@ -1,7 +1,8 @@
 use std::fmt;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use reqwest::header::{COOKIE, HeaderValue, ORIGIN, SET_COOKIE};
+use reqwest::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue, ORIGIN, SET_COOKIE};
 use reqwest::{Client, Method, Response, StatusCode, Url, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -50,14 +51,39 @@ pub(crate) struct Installation {
 pub(crate) struct Membership {
     pub participant: Participant,
     pub channels: Vec<Channel>,
+    #[serde(default)]
+    pub categories: Vec<Category>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Participant {
+    pub id: Uuid,
     pub nickname: String,
+    pub role: String,
+    #[serde(default, rename = "micMuted")]
+    pub mic_muted: bool,
+    #[serde(default)]
+    pub banned: bool,
+}
+impl Participant {
+    pub fn staff(&self) -> bool {
+        matches!(self.role.as_str(), "owner" | "moderator")
+    }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
+pub(crate) struct Category {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MemberPage {
+    pub members: Vec<Participant>,
+    pub next: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
     Text,
@@ -73,6 +99,8 @@ pub(crate) struct Channel {
     pub kind: Kind,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default, rename = "categoryId")]
+    pub category_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -124,7 +152,11 @@ pub(crate) struct Server {
 pub(crate) struct Session {
     pub server: Server,
     cookie: HeaderValue,
+    account: Option<Arc<Account>>,
 }
+
+#[derive(Debug, Default)]
+struct Account(tokio::sync::Mutex<Option<(Instant, HeaderValue)>>);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Storage {
@@ -244,6 +276,45 @@ impl Server {
         Ok(Session {
             server: self.clone(),
             cookie,
+            account: None,
+        })
+    }
+
+    pub async fn sign_in(&self, username: String, password: String) -> Result<Session, Error> {
+        let response = self
+            .send(
+                Method::POST,
+                "/api/auth/sign-in/username",
+                None,
+                Some(json!({"username":username,"password":password})),
+            )
+            .await?;
+        let key = if self.origin.scheme() == "https" {
+            "__Secure-better-auth.session_token"
+        } else {
+            "better-auth.session_token"
+        };
+        let secret = response
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|header| header.to_str().ok()?.split(';').next()?.split_once('='))
+            .find_map(|(name, value)| (name == key).then_some(value))
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 4096
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_graphic() && !matches!(byte, b';' | b',' | b'"' | b'\\')
+                    })
+            })
+            .ok_or(Error::Data)?;
+        let mut cookie =
+            HeaderValue::from_str(&format!("{key}={secret}")).map_err(|_| Error::Data)?;
+        cookie.set_sensitive(true);
+        Ok(Session {
+            server: self.clone(),
+            cookie,
+            account: Some(Arc::new(Account::default())),
         })
     }
 
@@ -254,13 +325,24 @@ impl Server {
         cookie: Option<&HeaderValue>,
         body: Option<Value>,
     ) -> Result<Response, Error> {
+        self.send_with(method, path, cookie.map(|value| (COOKIE, value)), body)
+            .await
+    }
+
+    async fn send_with(
+        &self,
+        method: Method,
+        path: &str,
+        auth: Option<(HeaderName, &HeaderValue)>,
+        body: Option<Value>,
+    ) -> Result<Response, Error> {
         let url = self.origin.join(path).map_err(|_| Error::Data)?;
         let mut request = self
             .client
             .request(method, url)
             .header(ORIGIN, self.origin());
-        if let Some(cookie) = cookie {
-            request = request.header(COOKIE, cookie);
+        if let Some((name, value)) = auth {
+            request = request.header(name, value);
         }
         if let Some(body) = body {
             request = request.json(&body);
@@ -294,18 +376,93 @@ impl Server {
 }
 
 impl Session {
+    pub fn is_account(&self) -> bool {
+        self.account.is_some()
+    }
+
+    pub async fn sign_out(&self) {
+        if self.is_account() {
+            let _ = self
+                .server
+                .send(
+                    Method::POST,
+                    "/api/auth/sign-out",
+                    Some(&self.cookie),
+                    Some(json!({})),
+                )
+                .await;
+        }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Response, Error> {
+        let Some(account) = &self.account else {
+            return self
+                .server
+                .send(method, path, Some(&self.cookie), body)
+                .await;
+        };
+        let header = {
+            let mut cached = account.0.lock().await;
+            if cached
+                .as_ref()
+                .is_none_or(|(issued, _)| issued.elapsed() >= Duration::from_secs(240))
+            {
+                #[derive(Deserialize)]
+                struct Token {
+                    token: String,
+                }
+                let token: Token = decode(
+                    self.server
+                        .send(Method::GET, "/api/auth/token", Some(&self.cookie), None)
+                        .await?,
+                )
+                .await?;
+                let mut header = HeaderValue::from_str(&format!("Bearer {}", token.token))
+                    .map_err(|_| Error::Data)?;
+                header.set_sensitive(true);
+                *cached = Some((Instant::now(), header));
+            }
+            cached.as_ref().ok_or(Error::Data)?.1.clone()
+        };
+        self.server
+            .send_with(method, path, Some((AUTHORIZATION, &header)), body)
+            .await
+    }
+
+    pub async fn staff_mutation(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<(), Error> {
+        self.send(method, path, Some(body)).await?;
+        Ok(())
+    }
+
+    pub async fn staff_members(&self, params: &[(&str, &str)]) -> Result<MemberPage, Error> {
+        let mut path =
+            Url::parse("https://localhost/api/v1/participants").map_err(|_| Error::Data)?;
+        path.query_pairs_mut().extend_pairs(params.iter().copied());
+        self.request(
+            Method::GET,
+            &format!("/api/v1/participants?{}", path.query().unwrap_or_default()),
+            None,
+        )
+        .await
+    }
+
     async fn request<T: DeserializeOwned>(
         &self,
         method: Method,
         path: &str,
         body: Option<Value>,
     ) -> Result<T, Error> {
-        decode(
-            self.server
-                .send(method, path, Some(&self.cookie), body)
-                .await?,
-        )
-        .await
+        decode(self.send(method, path, body).await?).await
     }
 
     pub async fn membership(&self) -> Result<Membership, Error> {
@@ -367,11 +524,9 @@ impl Session {
 
     pub async fn grant(&self, channel: Uuid) -> Result<Grant, GrantError> {
         let response = self
-            .server
             .send(
                 Method::POST,
                 "/api/v1/voice/grant",
-                Some(&self.cookie),
                 Some(json!({ "channelId": channel })),
             )
             .await
@@ -387,14 +542,12 @@ impl Session {
     }
 
     pub async fn leave(&self, identity: &str) -> Result<(), Error> {
-        self.server
-            .send(
-                Method::POST,
-                "/api/v1/voice/leave",
-                Some(&self.cookie),
-                Some(json!({ "identity": identity })),
-            )
-            .await?;
+        self.send(
+            Method::POST,
+            "/api/v1/voice/leave",
+            Some(json!({ "identity": identity })),
+        )
+        .await?;
         Ok(())
     }
 

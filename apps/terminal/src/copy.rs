@@ -12,7 +12,7 @@ pub(crate) enum Language {
 }
 
 impl Language {
-    fn text(self, english: &'static str, polish: &'static str) -> &'static str {
+    pub(crate) fn text(self, english: &'static str, polish: &'static str) -> &'static str {
         match self {
             Self::English => english,
             Self::Polish => polish,
@@ -126,6 +126,9 @@ impl Language {
 pub(crate) enum Label {
     InteractiveRequired,
     Usage,
+    StaffSignIn,
+    Username,
+    Password,
     RetryConnection,
     Nickname,
     Invitation,
@@ -164,9 +167,14 @@ impl Language {
                 "Yapper requires an interactive terminal.",
                 "Yapper wymaga interaktywnego terminala.",
             ),
+            Label::StaffSignIn => {
+                self.text("Staff sign in", "Zaloguj się jako moderator lub właściciel")
+            }
+            Label::Username => self.text("Username", "Nazwa użytkownika"),
+            Label::Password => self.text("Password", "Hasło"),
             Label::Usage => self.text(
-                "Usage: yapper-terminal [--lang en|pl] [SERVER]",
-                "Użycie: yapper-terminal [--lang en|pl] [SERWER]",
+                "Usage: yapper-terminal [--staff] [--lang en|pl] [SERVER]",
+                "Użycie: yapper-terminal [--staff] [--lang en|pl] [SERWER]",
             ),
             Label::RetryConnection => self.text("Retry connection", "Ponów połączenie"),
             Label::Nickname => self.text("Nickname", "Pseudonim"),
@@ -216,6 +224,7 @@ impl Language {
             Shortcut::Refresh => self.text("Refresh", "Odśwież"),
             Shortcut::Language => self.text("Change language", "Zmień język"),
             Shortcut::Server => self.text("Change server", "Zmień serwer"),
+            Shortcut::Staff => self.text("Server administration", "Zarządzanie serwerem"),
             Shortcut::Quit => self.text("Quit", "Wyjdź"),
         }
     }
