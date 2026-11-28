@@ -1,5 +1,6 @@
 package yapper
 
+import io.ktor.http.encodeURLQueryComponent
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -16,16 +17,58 @@ data class StaffPage(val items: List<StaffItem>, val error: String? = null)
 data class StaffResult(val value: String? = null, val error: String? = null)
 
 fun staffSections(role: String): List<String> = when (role) {
-    "owner" -> listOf("admissionSettings", "manageChannels", "participants", "moderationLog")
-    "moderator" -> listOf("participants", "moderationLog")
+    "owner" -> listOf("admissionSettings", "manageChannels", "membersAndRoles", "participants", "moderationLog")
+    "moderator" -> listOf("manageChannels", "participants", "moderationLog")
     else -> emptyList()
 }
 
 private fun JsonObject.text(key: String) = get(key)?.jsonPrimitive?.contentOrNull.orEmpty()
 private fun JsonObject.flag(key: String) = get(key)?.jsonPrimitive?.booleanOrNull == true
 
-fun MobileClient.staffPage(section: String, cursor: String, locale: String, completion: (StaffPage) -> Unit) {
-    if (section !in staffSections(state.membership?.participant?.role.orEmpty())) return
+fun MobileClient.channelStaffActions(channel: Channel, locale: String): List<StaffOption> {
+    val member = state.membership ?: return emptyList()
+    val role = member.participant.role
+    if (role !in setOf("owner", "moderator")) return emptyList()
+    fun t(key: String) = mobileText(locale, key)
+    val siblings = member.channels.filter { it.categoryId == channel.categoryId && it.kind == channel.kind }
+    val index = siblings.indexOfFirst { it.id == channel.id }
+    if (index < 0) return emptyList()
+    return buildList {
+        add(StaffOption(t("rename"), "saveChannel", channel.id, listOf(StaffField("channelName", channel.name))))
+        add(StaffOption(t("moveCategory"), "moveCategory", channel.id))
+        if (index > 0) add(StaffOption(t("moveUp"), "channelUp", channel.id))
+        if (index < siblings.lastIndex) add(StaffOption(t("moveDown"), "channelDown", channel.id))
+        if (!channel.archived) add(StaffOption(t("archiveChannel"), "archiveChannel", channel.id))
+        if (role == "owner") add(StaffOption(t("deleteChannel"), "deleteChannel", channel.id))
+    }
+}
+
+fun MobileClient.voiceStaffActions(identity: String, channel: String, locale: String, completion: (StaffPage) -> Unit) {
+    val actor = state.membership?.participant ?: return completion(StaffPage(emptyList(), "access_denied"))
+    val id = identity.substringBefore(':')
+    if (id == actor.id || actor.role !in setOf("owner", "moderator")) return completion(StaffPage(emptyList()))
+    staffRequest("/api/v1/participants?target=${id.encodeURLQueryComponent()}", null, "GET") { raw, error ->
+        val member = raw?.let { wire.parseToJsonElement(it).jsonObject["members"]?.jsonArray?.firstOrNull()?.jsonObject }
+        if (member == null || member.flag("banned") || member.text("role") == "owner" ||
+            actor.role == "moderator" && member.text("role") != "participant") {
+            completion(StaffPage(emptyList(), error))
+            return@staffRequest
+        }
+        val muted = member.flag("micMuted")
+        val options = listOf(
+            StaffOption(mobileText(locale, if (muted) "unmuteMember" else "muteMember"), if (muted) "mod:unmute" else "mod:mute", id),
+            StaffOption(mobileText(locale, "removeFromVoice"), "removeFromVoice", id,
+                listOf(StaffField("", channel, "hidden"), StaffField("", identity, "hidden"))),
+        )
+        completion(StaffPage(listOf(StaffItem(member.text("nickname"), "", options))))
+    }
+}
+
+fun MobileClient.staffPage(section: String, cursor: String, locale: String, completion: (StaffPage) -> Unit) =
+    filteredStaffPage(section, cursor, "", "", locale, completion)
+
+fun MobileClient.filteredStaffPage(section: String, cursor: String, search: String, role: String, locale: String, completion: (StaffPage) -> Unit) {
+    if (section !in staffSections(state.membership?.participant?.role.orEmpty())) return completion(StaffPage(emptyList(), "access_denied"))
     fun t(key: String) = mobileText(locale, key)
     val member = state.membership ?: return
     val owner = member.participant.role == "owner"
@@ -48,13 +91,7 @@ fun MobileClient.staffPage(section: String, cursor: String, locale: String, comp
                 add(StaffItem(channel.name, listOfNotNull(
                     t(if (channel.kind == "voice") "voiceChannels" else "textChannels"), group,
                     t("archived").takeIf { channel.archived },
-                ).joinToString(" · "), buildList {
-                    add(StaffOption(t("edit"), "saveChannel", channel.id, listOf(StaffField("channelName", channel.name))))
-                    add(StaffOption(t("moveCategory"), "moveCategory", channel.id))
-                    add(StaffOption(t("moveUp"), "channelUp", channel.id))
-                    add(StaffOption(t("moveDown"), "channelDown", channel.id))
-                    if (!channel.archived) add(StaffOption(t("archiveChannel"), "archiveChannel", channel.id))
-                }))
+                ).joinToString(" · "), channelStaffActions(channel, locale)))
             }
         }
         completion(StaffPage(items))
@@ -63,6 +100,7 @@ fun MobileClient.staffPage(section: String, cursor: String, locale: String, comp
     val path = when (section) {
         "admissionSettings" -> "/api/v1/invitations"
         "participants" -> "/api/v1/participants" + if (cursor.isEmpty()) "" else "?after=$cursor"
+        "membersAndRoles" -> "/api/v1/participants?view=roles&after=$cursor&q=${search.encodeURLQueryComponent()}&role=${role.encodeURLQueryComponent()}"
         "moderationLog" -> "/api/v1/moderation/audit"
         else -> return
     }
@@ -91,6 +129,18 @@ fun MobileClient.staffPage(section: String, cursor: String, locale: String, comp
                         emptyList() else listOf(StaffOption(t("revoke"), "revokeInvite", row.text("id")))))
                 }
             }
+            "membersAndRoles" -> buildList {
+                data["members"]?.jsonArray.orEmpty().forEach { value ->
+                    val row = value.jsonObject
+                    val roleKey = row.text("role")
+                    val mod = roleKey == "moderator"
+                    add(StaffItem(row.text("nickname"), "${t(roleKey)} · ${row.text("id")}", listOf(
+                        StaffOption(t(if (mod) "revokeModerator" else "grantModerator"), if (mod) "mod:revoke_moderator" else "mod:grant_moderator", row.text("id")),
+                    )))
+                }
+                val next = data.text("next")
+                if (next.isNotEmpty()) add(StaffItem(t(section), "", listOf(StaffOption(t("more"), "more", next))))
+            }
             "participants" -> buildList {
                 data["members"]?.jsonArray.orEmpty().forEach { value ->
                     val row = value.jsonObject
@@ -105,10 +155,7 @@ fun MobileClient.staffPage(section: String, cursor: String, locale: String, comp
                         if (row.flag("canBlockIp") && !row.flag("ipBlocked")) add(StaffOption(t("banIp"), "mod:banIp", id))
                         add(StaffOption(t(if (row.flag("micMuted")) "unmuteMember" else "muteMember"),
                             if (row.flag("micMuted")) "mod:unmute" else "mod:mute", id))
-                        if (owner && row.flag("registered")) add(StaffOption(
-                            t(if (role == "moderator") "revokeModerator" else "grantModerator"),
-                            if (role == "moderator") "mod:revoke_moderator" else "mod:grant_moderator", id,
-                        ))
+
                     }))
                 }
                 val next = data.text("next")
@@ -147,6 +194,7 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
                 put("password", values.getOrNull(1).orEmpty())
             }
             "newCategory", "saveCategory", "saveChannel" -> put("name", value(0))
+            "removeFromVoice" -> { put("channelId", option.fields[0].value); put("mediaIdentity", option.fields[1].value) }
             "moveCategory" -> put("categoryId", value(0))
             "newText", "newVoice" -> {
                 put("name", value(0))
@@ -177,6 +225,8 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
         }
         "channelUp", "channelDown" -> "/api/v1/channels/$id/move"
         "archiveChannel" -> "/api/v1/channels/$id/archive"
+        "deleteChannel" -> "/api/v1/channels/$id/delete"
+        "removeFromVoice" -> "/api/v1/participants/$id/remove-from-voice"
         else -> if (option.key.startsWith("mod:")) "/api/v1/participants/$id/moderate" else return
     }
     staffRequest(path, body.toString(), method) { reply, error ->

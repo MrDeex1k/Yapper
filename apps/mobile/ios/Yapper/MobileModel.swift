@@ -223,11 +223,11 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         let remote = session.remoteParticipants.values.compactMap { participant -> VoicePeer? in
             guard let identity = participant.identity?.stringValue else { return nil }
             let id = identity.components(separatedBy: ":").first ?? identity
-            return VoicePeer(id: id, name: participant.name ?? id, speaking: speaking.contains(identity), local: false, microphoneMuted: !participant.isMicrophoneEnabled())
+            return VoicePeer(id: id, name: participant.name ?? id, speaking: speaking.contains(identity), local: false, microphoneMuted: !participant.isMicrophoneEnabled(), mediaIdentity: identity)
         }.sorted { $0.name < $1.name }
         let peers: [VoicePeer]
         if let me = state.membership?.participant, session.connectionState == .connected {
-            peers = [VoicePeer(id: me.id, name: me.nickname, speaking: speaking.contains(grant.identity), local: true, microphoneMuted: !session.localParticipant.isMicrophoneEnabled())] + remote
+            peers = [VoicePeer(id: me.id, name: me.nickname, speaking: speaking.contains(grant.identity), local: true, microphoneMuted: !session.localParticipant.isMicrophoneEnabled(), mediaIdentity: grant.identity)] + remote
         } else {
             peers = remote
         }

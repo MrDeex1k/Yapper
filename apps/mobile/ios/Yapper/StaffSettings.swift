@@ -6,6 +6,8 @@ import YapperShared
 struct StaffSettings: View {
     @EnvironmentObject var model: CommunityModel
     @Environment(\.dismiss) private var dismiss
+    var channel: Channel? = nil
+    var voiceTarget: VoiceStaffTarget? = nil
     @State private var section: String?
     @State private var cursor = ""
     @State private var page: StaffPage?
@@ -14,6 +16,13 @@ struct StaffSettings: View {
     @State private var invitation: String?
     @State private var invitationAfterDismissal: String?
     @State private var error: String?
+    @State private var search = ""
+    @State private var role = ""
+
+    init(channel: Channel? = nil, voiceTarget: VoiceStaffTarget? = nil) {
+        self.channel = channel
+        self.voiceTarget = voiceTarget
+    }
 
     private func t(_ key: String) -> String { model.text(key) }
 
@@ -22,14 +31,28 @@ struct StaffSettings: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let error { Text(t(error)).foregroundStyle(danger) }
-                    if let section {
+                    if let channel {
+                        if let current = model.state.membership?.channels.first(where: { $0.id == channel.id }) {
+                            staffRow(StaffItem(title: current.name, detail: "", actions: model.client.channelStaffActions(channel: current, locale: model.language)))
+                        }
+                    } else if let voiceTarget {
+                        if let page {
+                            if let problem = page.error { Text(t(problem)).foregroundStyle(danger) }
+                            if page.items.isEmpty && page.error == nil { Text(t("noResults")).foregroundStyle(muted) }
+                            ForEach(Array(page.items.enumerated()), id: \.offset) { staffRow($0.element) }
+                        } else {
+                            ProgressView().task {
+                                model.client.voiceStaffActions(identity: voiceTarget.identity, channel: voiceTarget.channel, locale: model.language) { page = $0 }
+                            }
+                        }
+                    } else if let section {
                         sectionContent(section)
                     } else {
                         sections
                     }
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
             }.background(appBackground)
-                .navigationTitle(t(section ?? "preferences"))
+                .navigationTitle(channel?.name ?? voiceTarget?.name ?? t(section ?? "preferences"))
                 .inlineAppleTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button(t("dismiss")) { dismiss() } } }
         }
@@ -41,8 +64,17 @@ struct StaffSettings: View {
                         VStack(alignment: .leading, spacing: 12) {
                             ForEach(pending.fields.indices, id: \.self) { index in
                                 let field = pending.fields[index]
-                                Field(label: t(field.label), value: $inputs[index], protected: field.kind == "password",
-                                      keyboard: field.kind == "number" ? .numberPad : .default)
+                                if field.kind != "hidden" {
+                                    Field(label: t(field.label), value: $inputs[index], protected: field.kind == "password",
+                                          keyboard: field.kind == "number" ? .numberPad : .default)
+                                }
+                            }
+                            if pending.key == "deleteChannel" || pending.key == "archiveChannel" {
+                                Text(model.state.membership?.channels.first { $0.id == pending.subject }?.name ?? "")
+                                Text(t(pending.key == "deleteChannel" ? "deleteChannelWarning" : "archiveChannelWarning"))
+                            }
+                            if pending.key == "mod:mute" || pending.key == "mod:unmute" {
+                                Text(t("forcedMuteScope"))
                             }
                             if pending.key == "moveCategory" {
                                 Button(t("uncategorized")) { submit(pending, values: [""]) }.frame(minHeight: 44)
@@ -98,7 +130,17 @@ struct StaffSettings: View {
     }
 
     @ViewBuilder private func sectionContent(_ section: String) -> some View {
-        Button(t("back")) { self.section = nil; cursor = ""; page = nil }
+        Button(t("back")) { self.section = nil; cursor = ""; page = nil; search = ""; role = "" }
+        if section == "membersAndRoles" {
+            TextField(t("searchRoles"), text: $search)
+                .onSubmit { cursor = ""; page = nil; if !model.state.busy { load(section) } }
+            Picker(t("allRoles"), selection: $role) {
+                Text(t("allRoles")).tag("")
+                Text(t("participant")).tag("participant")
+                Text(t("moderator")).tag("moderator")
+            }
+            .onChange(of: role) { cursor = ""; page = nil }
+        }
         if let page {
             if let problem = page.error { Text(t(problem)).foregroundStyle(danger) }
             if page.items.isEmpty && page.error == nil { Text(t("noResults")).foregroundStyle(muted) }
@@ -125,8 +167,10 @@ struct StaffSettings: View {
 
     private func load(_ section: String) {
         let requestedCursor = cursor
-        model.client.staffPage(section: section, cursor: requestedCursor, locale: model.language) { incoming in
-            if self.section == section && self.cursor == requestedCursor { page = incoming }
+        let requestedSearch = search
+        let requestedRole = role
+        model.client.filteredStaffPage(section: section, cursor: requestedCursor, search: requestedSearch, role: requestedRole, locale: model.language) { incoming in
+            if self.section == section && self.cursor == requestedCursor && search == requestedSearch && role == requestedRole { page = incoming }
         }
     }
 
@@ -152,5 +196,41 @@ struct StaffSettings: View {
     private func showInvitation() {
         invitation = invitationAfterDismissal
         invitationAfterDismissal = nil
+    }
+}
+
+struct VoiceStaffTarget {
+    let identity, channel, name: String
+}
+
+struct VoiceStaffButton: View {
+    @EnvironmentObject var model: CommunityModel
+    let target: VoiceStaffTarget
+    @State private var showing = false
+
+    var body: some View {
+        if ["owner", "moderator"].contains(model.state.membership?.participant.role ?? "") {
+            Button { showing = true } label: { Image(systemName: "ellipsis").frame(minWidth: 34, minHeight: 34) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(t("participantActions") + " · " + target.name)
+                .sheet(isPresented: $showing) { StaffSettings(voiceTarget: target) }
+        }
+    }
+
+    private func t(_ key: String) -> String { model.text(key) }
+}
+
+struct ChannelStaffButton: View {
+    @EnvironmentObject var model: CommunityModel
+    let channel: Channel
+    @State private var showing = false
+
+    var body: some View {
+        if ["owner", "moderator"].contains(model.state.membership?.participant.role ?? "") {
+            Button { showing = true } label: { Image(systemName: "ellipsis").frame(minWidth: 34, minHeight: 34) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.text("channelActions") + " · " + channel.name)
+                .sheet(isPresented: $showing) { StaffSettings(channel: channel) }
+        }
     }
 }

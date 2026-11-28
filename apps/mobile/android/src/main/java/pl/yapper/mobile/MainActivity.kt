@@ -56,6 +56,9 @@ import yapper.MobileState
 import yapper.messageLength
 import yapper.mobileText
 import yapper.validMessage
+import yapper.applyStaff
+import yapper.voiceStaffActions
+import yapper.StaffPage
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -353,7 +356,8 @@ private fun Workspace(model: MobileModel) {
                     if (label.isNotEmpty()) stateDescription = label
                 }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.size(7.dp).background(color, CircleShape))
-                    Text(if (peer.local) "${peer.name} · ${copy("you")}" else peer.name)
+                    Text(if (peer.local) "${peer.name} · ${copy("you")}" else peer.name, Modifier.weight(1f))
+                    if (!peer.local) VoiceStaffActions(model, audio.channel.id, peer.mediaIdentity, peer.name)
                 }
                 if (!peer.local) {
                     var level by remember(peer.id) { mutableFloatStateOf(model.volume(peer.id)) }
@@ -437,10 +441,21 @@ private fun WorkspaceChannels(
                         Modifier.padding(start = 14.dp, top = 6.dp), fontSize = 12.sp, color = Muted)
                 }
                 items(channels, key = { "channel:${it.id}" }) { channel ->
-                    ChannelRow(channel, state.channel?.id == channel.id || state.voice?.channel?.id == channel.id,
-                        enabled = channelsEnabled) {
-                        if (kind == "text") model.client.select(channel) else model.joinVoice(channel)
-                        onChannelSelected()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            ChannelRow(channel, state.channel?.id == channel.id || state.voice?.channel?.id == channel.id,
+                                enabled = channelsEnabled) {
+                                if (kind == "text") model.client.select(channel) else model.joinVoice(channel)
+                                onChannelSelected()
+                            }
+                        }
+                        if (member.participant.role in setOf("owner", "moderator")) {
+                            val channelActionsLabel = "${copy("channelActions")} · ${channel.name}"
+                            IconButton(enabled = channelsEnabled, onClick = {
+                                model.openStaffPanel()
+                                model.staffPanel?.channel = channel
+                            }) { Text("⋯", Modifier.semantics { contentDescription = channelActionsLabel }) }
+                        }
                     }
                 }
             }
@@ -579,4 +594,41 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             } },
             dismissButton = { TextButton(onClick = { delete = null }) { Text(copy("cancel")) } })
     }
+}
+
+@Composable
+private fun VoiceStaffActions(model: MobileModel, channel: String, identity: String, name: String) {
+    if (identity.isEmpty() || model.state.membership?.participant?.role !in setOf("owner", "moderator")) return
+    var open by remember(identity) { mutableStateOf(false) }
+    var page by remember(identity) { mutableStateOf<StaffPage?>(null) }
+    var error by remember(identity) { mutableStateOf<String?>(null) }
+    val actionsLabel = "${copy("participantActions")} · $name"
+    IconButton(enabled = !model.state.busy, onClick = {
+        open = true
+        page = null
+        error = null
+        model.client.voiceStaffActions(identity, channel, model.locale) { page = it }
+    }) { Text("⋯", Modifier.semantics { contentDescription = actionsLabel }) }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text(name) },
+        text = {
+            Column {
+                val current = page
+                if (current == null) CircularProgressIndicator(Modifier.size(24.dp))
+                else if (current.items.isEmpty()) Text(copy(current.error ?: "noResults"))
+                else current.items.flatMap { it.actions }.forEach { action ->
+                    TextButton(enabled = !model.state.busy, onClick = {
+                        model.client.applyStaff(action, emptyList()) { result ->
+                            error = result.error
+                            if (result.error == null) open = false
+                        }
+                    }) { Text(action.label) }
+                    if (action.key == "mod:mute" || action.key == "mod:unmute") Text(copy("forcedMuteScope"))
+                }
+                error?.let { Text(copy(it), color = Danger) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }) { Text(copy("dismiss")) } },
+    )
 }

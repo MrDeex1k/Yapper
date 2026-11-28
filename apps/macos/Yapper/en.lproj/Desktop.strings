@@ -65,7 +65,7 @@
 "join" = "Join the conversation";
 "joinAction" = "Join server";
 "joinVoice" = "Join voice";
-"kick" = "Disconnect participant";
+"kick" = "Disconnect from server";
 "kicked" = "A moderator disconnected you.";
 "language" = "Language";
 "leaveVoice" = "Leave voice";
@@ -151,3 +151,15 @@
 "systemDefault" = "System default";
 "messageTextSize" = "Message text size";
 "defaultTextSize" = "Default";
+"rename" = "Rename";
+"channelActions" = "Channel actions";
+"participantActions" = "Participant actions";
+"removeFromVoice" = "Remove from voice channel";
+"deleteChannel" = "Delete permanently";
+"deleteChannelWarning" = "This permanently deletes the channel and its stored messages.";
+"archiveChannelWarning" = "This ends active voice sessions or makes text history read-only.";
+"forcedMuteScope" = "This microphone restriction applies across the server.";
+"membersAndRoles" = "Members and roles";
+"searchRoles" = "Search eligible accounts";
+"allRoles" = "All roles";
+"audit:remove_from_voice" = "Removed from voice channel";

@@ -298,7 +298,7 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         val remote = session.remoteParticipants.values.mapNotNull { participant ->
             val identity = participant.identity?.value ?: return@mapNotNull null
             val id = identity.substringBefore(':')
-            VoicePeer(id, participant.name ?: id, identity in speaking, microphoneMuted = !participant.isMicrophoneEnabled)
+            VoicePeer(id, participant.name ?: id, identity in speaking, microphoneMuted = !participant.isMicrophoneEnabled, mediaIdentity = identity)
         }.sortedBy { it.name }
         val me = state.membership?.participant
         val peers = if (me == null || session.state != Room.State.CONNECTED) remote else

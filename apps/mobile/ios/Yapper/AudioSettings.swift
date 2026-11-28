@@ -49,6 +49,10 @@ struct AudioSettings: View {
                                 .frame(width: 7, height: 7)
                                 .accessibilityHidden(true)
                             Text(peer.local ? "\(peer.name) · \(t("you"))" : peer.name)
+                            if !peer.local, let channel = model.state.voice?.channel.id {
+                                Spacer()
+                                VoiceStaffButton(target: VoiceStaffTarget(identity: peer.mediaIdentity, channel: channel, name: peer.name))
+                            }
                         }
                             .accessibilityElement(children: .combine)
                             .accessibilityValue(peer.microphoneMuted ? t("micMuted") : peer.speaking ? t("speaking") : "")
