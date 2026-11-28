@@ -64,9 +64,9 @@ Target branch: `feat/stage-2-community`. See the [work sequence](stage-2-plan.md
 
 ### Channel and moderator administration follow-up
 
-Web implements permanent channel deletion, explicit archive confirmation, and moderator provisioning and sign-in. The Electron development shell uses the Web renderer. The shared Android and iOS/iPadOS client clears the deleted channel's history and switches to an available text channel when one exists. See the [v1 catalog contract](contracts.md#channel-catalog) and [verification results](evidence/stage-2-channels.md#administration-review-fixes).
+The first follow-up added permanent channel deletion, explicit archive confirmation, and moderator provisioning and sign-in to Web and the shared Electron renderer. The shared Android and iOS/iPadOS client clears the deleted channel's history and switches to an available text channel when one exists. See the [v1 catalog contract](contracts.md#channel-catalog) and [verification results](evidence/stage-2-channels.md#administration-review-fixes).
 
-The [contextual server management follow-up](contextual-server-management-plan.md) covers row actions for channels and participants, moderator catalog permissions, and an owner-only role directory. The follow-up adds the shared controls to Web, Electron, macOS, Android, iOS/iPadOS, Windows/Linux GPUI, and the terminal. See the [verification record](validation.md#contextual-server-management) for platform coverage and outstanding checks.
+The [contextual server management follow-up](contextual-server-management-plan.md) implements channel management, including permanent deletion for owners, moderation of the selected voice session, and an owner-only role directory in Web, Electron, macOS, Android, iOS/iPadOS, Windows/Linux GPUI, and the terminal. See the [verification record](validation.md#contextual-server-management) for completed and outstanding platform checks.
 
 ## Stage 3 — Operational reliability and capacity
 

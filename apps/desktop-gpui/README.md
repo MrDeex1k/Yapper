@@ -44,7 +44,13 @@ After upgrading `webrtc-sys`, put [Blaze v0.20261029.7](https://github.com/index
 
 Use a trusted HTTPS installation. Debug builds also allow HTTP on a loopback address for disposable local tests. Enter a nickname and an invitation when the server requires one. Select a text channel to read messages or send one with Enter. Archived channels are read-only.
 
-Join a voice channel and use **Enable microphone** or open **Audio settings** and turn on **Push to talk**. In push-to-talk mode, hold Space with the window active and focus outside the message field. Releasing Space or switching to another window mutes the microphone. Leave voice before changing servers. If saved credentials cannot be read or restored, retry from the server chooser. If an admitted session cannot be saved, it stays in memory for the current run.
+Join a voice channel and use **Enable microphone** or open **Audio settings** and turn on **Push to talk**. In push-to-talk mode, hold Space with the window active. The message field and role search capture Space for typing. Moving focus to either field, releasing Space, or switching to another window mutes the microphone. Leave voice before changing servers. If saved credentials cannot be read or restored, retry from the server chooser. If an admitted session cannot be saved, it stays in memory for the current run.
+
+## Staff actions
+
+Sign in with an owner or moderator account and use the ellipsis beside a channel or category in the sidebar. **Categories** includes empty categories. **Archived channels** lists archived voice channels. Use the ellipsis beside an eligible participant in the current voice room to force or lift microphone mute or remove them from that room.
+
+Open **Manage channels** to create channels or categories. Owners can also open **Members and roles** from that menu to search by nickname or participant UUID and grant or revoke moderator access. Permanent channel deletion is available to owners in the channel's menu.
 
 ## Integration smoke test
 

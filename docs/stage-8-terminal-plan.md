@@ -8,7 +8,7 @@
 - Browse accessible channels, read recent and older plain-text messages, and send messages in writable text channels. Reconcile edits, deletions, and retention changes made elsewhere. Keep archived text channels read-only.
 - Join or leave one voice channel at a time. Join muted, explicitly enable or mute the microphone, hear other participants through the system output, and show the active room and connection state.
 - Provide keyboard navigation, resize handling, and English and Polish copy. Use a channel list, message history, composer, and status line. On narrower terminals, show channels and chat in separate views. Keep voice state visible in both.
-- Use Web for initial setup and existing clients for administration. Start with guest admission. Keep message editing, deletion, and moderation in the existing clients. Staff sign-in, global push-to-talk, custom audio routing, and public distribution are outside the initial Stage 8 scope.
+- Use Web for initial server setup. The initial Stage 8 scope covered guest admission, chat, and voice. The [contextual administration follow-up](contextual-server-management-plan.md) added temporary staff sign-in, channel and voice moderation, and owner role management. Message editing and message deletion, global push-to-talk, custom audio routing, and public distribution remain outside the terminal scope.
 
 ## Protocol and platform decisions
 

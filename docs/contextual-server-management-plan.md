@@ -1,6 +1,6 @@
 # Contextual server management plan
 
-Start with Web and the shared server contract. The Electron shell uses the Web renderer. Roll out the same permissions and action scopes to the native staff views once the Web workflow is verified. This plan follows the [Stage 2 administration follow-up](implementation-plan.md#channel-and-moderator-administration-follow-up).
+**Status:** Implemented in Web, Electron, Android, iOS/iPadOS, macOS, Windows/Linux GPUI, and the terminal. Platform acceptance is tracked in [Validation](validation.md#contextual-server-management). This plan follows the [Stage 2 administration follow-up](implementation-plan.md#channel-and-moderator-administration-follow-up).
 
 ## Channel management on Web
 
@@ -14,7 +14,7 @@ The server menu opens **Manage channels** for creating and organizing the catalo
 
 ## Permissions
 
-This follow-up proposes the following permissions for the fixed roles.
+The fixed roles have the following permissions.
 
 | Action                                                              | Who can perform it                                                                   |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -30,13 +30,13 @@ Apply the same rules to the server menu, per-row menus, and HTTP endpoints. Chan
 
 - Give each voice participant an ellipsis that offers **Force microphone mute** or **Lift forced microphone mute** when authorized. Show the resulting state and label forced mute as server-wide until lifted. Keep personal volume in its own group. Reuse the target-specific action menu in the chat author entry point for actions that apply outside a voice room.
 - Add **Remove from voice channel** to the live participant row. Use a dedicated server action scoped to the selected participant, channel, and current media session. Authorize it with the existing staff hierarchy, then revoke the matching grant and audit the action in the same transaction. Follow the existing durable LiveKit cleanup pattern, scoped to the revoked identity. A retry or a stale row must leave a newer grant intact. Keep the member's text session connected and allow a deliberate rejoin under current permissions. Keep **Disconnect from server** as the separately labeled existing server-wide action in general moderation. [Current moderation contract](contracts.md#membership-and-moderation), [media admission and moderation](architecture.md#media-admission-and-moderation).
-- Add an owner-only **Members / Roles** view. Search across the paginated directory by nickname or account identifier and filter by current role. Show the nickname, current role, and an account handle where it is available through the trusted AUTH binding. Use a stable participant identifier with a copy action to distinguish accounts without a known handle. Show Grant moderator for eligible registered participants and Revoke moderator for eligible moderators. Keep the owner, guests, and banned accounts out of the eligible results. Keep account provisioning available as a separate action with its existing effective-role result. Reuse the existing role mutations and refresh the directory after changes. [Current membership contract](contracts.md#membership-and-moderation).
+- The owner-only **Members and roles** view searches the paginated directory by nickname or participant UUID and filters by current role. The nickname, current role, and participant UUID identify each result, including accounts with the same nickname. The view offers Grant moderator for eligible registered participants and Revoke moderator for eligible moderators. The directory excludes the owner, guests, and banned accounts. Account provisioning is a separate action that returns the effective role. The directory refreshes after role changes. [Current membership contract](contracts.md#membership-and-moderation).
 
 ## Implementation sequence
 
-1. **Server and contract.** Extend catalog authorization and add the voice-room removal action. Add owner-scoped eligibility and search to the directory with stable pagination and no credentials in the response. Update the product scope and versioned contract alongside their implementation.
-2. **Web and Electron renderer.** Ship channel row menus and the catalog panel, then participant row actions and the Roles view. Reuse the existing mutation handlers and translations for equivalent actions. Add EN/PL keys for new labels, confirmations, status, and errors.
-3. **Native parity.** Use the same contract in Android, iOS/iPadOS, macOS, and Windows/Linux GPUI as their staff administration entry points become available. Use each platform's menu and detail presentation. The terminal uses the shared contract through its keyboard administration menu and temporary staff sign-in. The implementation and outstanding platform checks are tracked in [Validation](validation.md#contextual-server-management).
+1. **Server and contract.** Extended catalog authorization, added voice-room removal, and introduced an owner-only directory of eligible accounts with search and stable pagination.
+2. **Web and Electron renderer.** Added channel and participant row actions, the catalog panel, and the role directory. The controls use English and Polish labels, confirmations, status messages, and errors.
+3. **Native clients.** Android, iOS/iPadOS, macOS, and Windows/Linux GPUI use the same contract through their platform menus and detail views. The terminal uses the shared contract through its keyboard administration menu and temporary staff sign-in.
 
 ## Acceptance checks
 
@@ -47,6 +47,6 @@ Apply the same rules to the server menu, per-row menus, and HTTP endpoints. Chan
 | Participant workflows | Force mute and unmute affect subsequent voice grants. Voice removal preserves the text session and allows a manual rejoin. Test stale targets after a room switch or a same-room rejoin, revoked grant replay, and a LiveKit removal retry while the participant joins a different room.          |
 | Role management       | Search finds eligible accounts beyond the first page and distinguishes duplicate nicknames. Guests, banned members, and the owner are excluded from eligibility. A stale role selection is rejected when the actor or target is no longer eligible. Provisioning retries preserve effective role. |
 | Web access            | Verify EN/PL labels and errors, keyboard focus return and navigation, touch targets, narrow and wide layouts, long names, reduced motion, and busy or failed submissions in a browser.                                                                                                            |
-| Native parity         | On each supported staff client, verify permission visibility, targeted actions, channel refresh, and voice removal when that client adds the controls.                                                                                                                                            |
+| Native clients        | On each supported staff client, verify permission visibility, targeted actions, channel refresh, and voice removal.                                                                                                                                                                               |
 
 Run `pnpm check`, `pnpm test:integration`, relevant Go race tests, and Web browser scenarios when implementing. Exercise voice removal with real LiveKit and verify the desktop/mobile behavior on each platform as it ships. Record results and unverified behavior in [Validation](validation.md#functional-and-authorization-scenarios).

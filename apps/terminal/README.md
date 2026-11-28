@@ -2,6 +2,8 @@
 
 Yapper Terminal is the Stage 8 keyboard client for chat, voice, and staff administration. Enter a Yapper community's HTTPS origin, then enter a nickname and an invitation code if the community requires one. Reenter the same origin to restore a remembered guest. Use Web to set up a community. Start with `yapper-terminal --staff SERVER` to sign in with an owner or moderator account. Staff sessions are temporary and sign out on normal exit. In the workspace, press Shift+F9 to open administration for the highlighted channel, the current voice participants, and the wider catalog. Owners can also search eligible accounts to grant or revoke moderator access. Rebind the shortcut in F2 if needed.
 
+If staff sign-in succeeds but loading the workspace fails, you can retry. Cancelling or exiting at that point signs out the temporary session. If the open text channel is permanently deleted, the workspace clears its selection and prompts you to select a channel.
+
 ## Build and run
 
 Install Rustup and the build tools for the target. From this directory:

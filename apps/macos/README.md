@@ -19,6 +19,12 @@ Message text size is selectable in **Settings** and persists across launches. Lo
 
 Select the same trusted HTTPS community used in Web. Staff sign in with their existing account. A browser guest joins with a new native guest identity and may need another invitation. The Mac stores its own per-server credentials in Keychain. Existing channel history lives on the server and appears after admission. The browser guest keeps ownership of its messages. Initial server setup remains available in Web. Debug builds additionally accept HTTP on loopback.
 
+## Staff actions
+
+Use the ellipsis beside a channel in the sidebar for channel actions. In the active voice channel, use the ellipsis beside an eligible participant to force or lift microphone mute or remove them from that room.
+
+From the gear beside your name, open **Settings** for the full catalog in **Manage channels**, including archived channels. Owners can permanently delete channels and use **Members and roles** to find registered users by nickname or participant UUID and grant or revoke moderator access.
+
 ## Local chat smoke test
 
 Use an existing disposable, open-admission loopback server with a writable default text channel. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also checks origin normalization and message limits.
