@@ -53,10 +53,14 @@ func channels(ctx context.Context, db rowQuerier) ([]Channel, error) {
 }
 
 // Catalog writes share the installation lock so relative moves and appends are atomic.
-func (s *Store) editCatalog(ctx context.Context, actor string, edit func(pgx.Tx) error) error {
+func (s *Store) editCatalog(ctx context.Context, actor string, ownerOnly bool, edit func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := owner(ctx, tx, actor); err != nil {
+		role, err := staff(ctx, tx, actor)
+		if err != nil {
 			return err
+		}
+		if ownerOnly && role != "owner" {
+			return ErrDenied
 		}
 		if _, err := tx.Exec(ctx, "SELECT singleton FROM installation WHERE singleton FOR UPDATE"); err != nil {
 			return err
@@ -66,7 +70,7 @@ func (s *Store) editCatalog(ctx context.Context, actor string, edit func(pgx.Tx)
 }
 
 func (s *Store) SaveCategory(ctx context.Context, actor, id, name string) error {
-	return s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+	return s.editCatalog(ctx, actor, false, func(tx pgx.Tx) error {
 		if id == "" {
 			_, err := tx.Exec(ctx, "INSERT INTO categories(id,name,position) SELECT $1,$2,COALESCE(max(position)+1,0) FROM categories", uuid.New().String(), name)
 			return err
@@ -80,14 +84,14 @@ func (s *Store) SaveCategory(ctx context.Context, actor, id, name string) error 
 }
 
 func (s *Store) SaveChannel(ctx context.Context, actor, id, name, kind, category string) error {
-	return s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+	return s.editCatalog(ctx, actor, false, func(tx pgx.Tx) error {
 		return saveChannel(ctx, tx, id, name, kind, category)
 	})
 }
 
 // PatchChannel applies supplied fields to the catalog state under the write lock.
 func (s *Store) PatchChannel(ctx context.Context, actor, id string, name, category *string) error {
-	return s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+	return s.editCatalog(ctx, actor, false, func(tx pgx.Tx) error {
 		var currentName, currentCategory string
 		err := tx.QueryRow(ctx, "SELECT name,COALESCE(category_id::text,'') FROM channels WHERE id=$1", id).Scan(&currentName, &currentCategory)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -133,7 +137,7 @@ func saveChannel(ctx context.Context, tx pgx.Tx, id, name, kind, category string
 }
 
 func (s *Store) MoveCategory(ctx context.Context, actor, id string, direction int) error {
-	return s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+	return s.editCatalog(ctx, actor, false, func(tx pgx.Tx) error {
 		var exists bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM categories WHERE id=$1)", id).Scan(&exists); err != nil {
 			return err
@@ -154,7 +158,7 @@ func (s *Store) MoveCategory(ctx context.Context, actor, id string, direction in
 }
 
 func (s *Store) MoveChannel(ctx context.Context, actor, id string, direction int) error {
-	return s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+	return s.editCatalog(ctx, actor, false, func(tx pgx.Tx) error {
 		var exists bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM channels WHERE id=$1)", id).Scan(&exists); err != nil {
 			return err
@@ -177,7 +181,7 @@ func (s *Store) MoveChannel(ctx context.Context, actor, id string, direction int
 
 func (s *Store) ArchiveChannel(ctx context.Context, actor, id string) ([]MediaSession, error) {
 	var sessions []MediaSession
-	err := s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+	err := s.editCatalog(ctx, actor, false, func(tx pgx.Tx) error {
 		var kind string
 		err := tx.QueryRow(ctx, "UPDATE channels SET archived=true WHERE id=$1 RETURNING kind", id).Scan(&kind)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -200,7 +204,7 @@ func (s *Store) ArchiveChannel(ctx context.Context, actor, id string) ([]MediaSe
 // DeleteChannel purges live channel data and durably queues any remaining voice removals.
 func (s *Store) DeleteChannel(ctx context.Context, actor, id string) ([]MediaSession, error) {
 	var removals []MediaSession
-	err := s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+	err := s.editCatalog(ctx, actor, true, func(tx pgx.Tx) error {
 		var kind string
 		err := tx.QueryRow(ctx, "SELECT kind FROM channels WHERE id=$1 FOR UPDATE", id).Scan(&kind)
 		if errors.Is(err, pgx.ErrNoRows) {

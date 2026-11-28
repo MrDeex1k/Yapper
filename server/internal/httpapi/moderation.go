@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/MrDeex1k/Yapper/server/internal/community"
 )
@@ -16,6 +17,7 @@ func (a *CommunityAPI) moderationRoutes() {
 	a.mux.HandleFunc("POST /api/v1/moderators", a.provisionModerator)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/ban", a.ban)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/moderate", a.moderate)
+	a.mux.HandleFunc("POST /api/v1/participants/{id}/remove-from-voice", a.removeFromVoice)
 }
 
 func (a *CommunityAPI) members(w http.ResponseWriter, r *http.Request) {
@@ -23,13 +25,21 @@ func (a *CommunityAPI) members(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	after := r.URL.Query().Get("after")
-	target := r.URL.Query().Get("target")
-	if after != "" && !validID(after) || target != "" && !validID(target) || after != "" && target != "" {
+	query := r.URL.Query()
+	view := query.Get("view")
+	filter := community.MemberFilter{
+		After: query.Get("after"), Target: query.Get("target"), Search: strings.TrimSpace(query.Get("q")),
+		Role: query.Get("role"), RoleCandidates: view == "roles",
+	}
+	if filter.After != "" && !validID(filter.After) || filter.Target != "" && !validID(filter.Target) ||
+		filter.Target != "" && (filter.After != "" || filter.RoleCandidates) ||
+		view != "" && !filter.RoleCandidates || len(filter.Search) > 256 ||
+		!filter.RoleCandidates && (filter.Search != "" || filter.Role != "") ||
+		filter.Role != "" && filter.Role != "participant" && filter.Role != "moderator" {
 		fail(w, 400, "invalid_request")
 		return
 	}
-	page, err := a.store.Members(r.Context(), p.participant.ID, after, target)
+	page, err := a.store.Members(r.Context(), p.participant.ID, filter)
 	if err != nil {
 		resultError(w, err)
 		return
@@ -130,4 +140,33 @@ func (a *CommunityAPI) applyModeration(w http.ResponseWriter, r *http.Request, a
 		a.config.Media.FinishRevocations(r.Context(), sessions)
 	}
 	return true
+}
+
+func (a *CommunityAPI) removeFromVoice(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.require(w, r)
+	if !ok {
+		return
+	}
+	target := r.PathValue("id")
+	var body struct {
+		ChannelID     string `json:"channelId"`
+		MediaIdentity string `json:"mediaIdentity"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	prefix, session, _ := strings.Cut(body.MediaIdentity, ":")
+	if !validID(target) || !validID(body.ChannelID) || prefix != target || !validID(session) {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	removed, err := a.store.RemoveFromVoice(r.Context(), p.participant.ID, target, body.ChannelID, body.MediaIdentity)
+	if err != nil {
+		resultError(w, err)
+		return
+	}
+	if a.config.Media != nil {
+		a.config.Media.FinishPendingRemovals(r.Context(), removed)
+	}
+	writeJSON(w, 200, map[string]bool{"saved": true, "removed": len(removed) != 0})
 }

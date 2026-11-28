@@ -25,15 +25,15 @@ The initial acceptance workload is 100 stored participant identities/accounts, 3
 
 The first release has three fixed roles:
 
-| Role        | Capabilities                                                                                               |
-| ----------- | ---------------------------------------------------------------------------------------------------------- |
-| Owner       | Installation configuration, channel/category management, invitations, moderator assignment, and moderation |
-| Moderator   | Kick, ban, force microphone mute, and delete messages                                                      |
-| Participant | Read accessible history, send/edit/delete own messages, and join permitted voice channels                  |
+| Role        | Capabilities                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| Owner       | Installation configuration, channel/category management, invitations, moderator assignment, and moderation          |
+| Moderator   | Organize and archive channels, disconnect from voice or the server, ban, force microphone mute, and delete messages |
+| Participant | Read accessible history, send/edit/delete own messages, and join permitted voice channels                           |
 
-Owners and moderators use local Better Auth accounts. Guests do not acquire privileged roles solely through a nickname or a browser preference. Moderation actions are available in the client; installation management is available in its administration area.
+Owners and moderators use local Better Auth accounts. Guests do not acquire privileged roles solely through a nickname or a browser preference. Moderation actions are available in the client. Installation management is available in its administration area. The owner can search eligible registered accounts to assign or revoke the moderator role. Removing someone from voice preserves their text session and allows a manual rejoin.
 
-Owners can archive or permanently delete text and voice channels in Web. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion removes the channel and its stored messages from the live installation. Older backups retain their original data until they expire under the installation's backup policy.
+Owners and moderators can archive text and voice channels. Permanent deletion is reserved for owners. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion removes the channel and its stored messages from the live installation. Older backups retain their original data until they expire under the installation's backup policy.
 
 Web, Android, and iOS/iPadOS update the chat view when the selected channel is deleted. The [native administration rollout](implementation-plan.md#channel-and-moderator-administration-follow-up) tracks where owners will be able to initiate permanent deletion.
 
