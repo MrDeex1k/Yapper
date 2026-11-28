@@ -54,7 +54,7 @@
   A0000000000000000000000C = { isa = XCConfigurationList; buildConfigurations = (A00000000000000000000012, A00000000000000000000013); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
   A0000000000000000000000D = { isa = XCBuildConfiguration; buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
   A0000000000000000000000E = { isa = XCBuildConfiguration; buildSettings = {}; name = Release; };
-  A0000000000000000000000F = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/livekit/client-sdk-swift.git"; requirement = { kind = exactVersion; version = 2.20.0; }; };
+  A0000000000000000000000F = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/livekit/client-sdk-swift.git"; requirement = { kind = exactVersion; version = 2.20.1; }; };
   A00000000000000000000010 = { isa = XCSwiftPackageProductDependency; package = A0000000000000000000000F; productName = LiveKit; };
   A00000000000000000000011 = { isa = PBXBuildFile; productRef = A00000000000000000000010; };
   A00000000000000000000012 = { isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000014; buildSettings = { KMP_VARIANT = debug; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; }; name = Debug; };

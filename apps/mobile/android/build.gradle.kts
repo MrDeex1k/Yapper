@@ -5,7 +5,9 @@ plugins {
 
 android {
     namespace = "pl.yapper.mobile"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "pl.yapper.mobile"
@@ -20,8 +22,8 @@ android {
 dependencies {
     implementation(project(":shared"))
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.compose.foundation:foundation:1.11.0")
-    implementation("androidx.compose.material3:material3:1.4.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")
+    implementation("androidx.compose.foundation:foundation:1.13.0")
+    implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
     implementation("io.livekit:livekit-android:2.31.0")
 }

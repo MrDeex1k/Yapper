@@ -11,8 +11,8 @@
     "build": "bun build src/index.ts --target=bun --packages=external --outdir=dist"
   },
   "dependencies": {
-    "better-auth": "1.7.27",
-    "elysia": "2.0.0-rc.3",
+    "better-auth": "1.7.28",
+    "elysia": "2.0.0-rc.6",
     "pg": "8.23.1"
   },
   "devDependencies": {

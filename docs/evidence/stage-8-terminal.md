@@ -4,11 +4,11 @@
 
 The client was built from the Stage 8 implementation on the branch based on `ea08e6c`. It uses Rust 1.100.0, Ratatui 0.30.2, Crossterm 0.29.0, Keyring 4.2.0, LiveKit 0.12.0, and `webrtc-sys` 0.3.55 with upstream WebRTC release `webrtc-a545de4`. The [client README](../../apps/terminal/README.md) links the platform archive pins and build commands.
 
-| Target | Environment | Observed result |
-| --- | --- | --- |
-| macOS arm64 | macOS 27.2.1, Xcode 27.2, xterm-compatible PTY, login Keychain | Locked build, formatting, Clippy with warnings denied, all five unit tests, and Info.plist validation passed. The binary printed localized help and returned a failure status for noninteractive invocation. |
-| Linux arm64 GNU | Ubuntu 26.04.1 LTS container, Clang 21.1.8 | Locked debug build and all five unit tests passed. The executable printed its version. |
-| Linux x64 GNU and Windows x64 MSVC | Pending target hosts | Native runtime and clean-install acceptance remain open. |
+| Target                             | Environment                                                    | Observed result                                                                                                                                                                                              |
+| ---------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| macOS arm64                        | macOS 27.2.1, Xcode 27.2, xterm-compatible PTY, login Keychain | Locked build, formatting, Clippy with warnings denied, all five unit tests, and Info.plist validation passed. The binary printed localized help and returned a failure status for noninteractive invocation. |
+| Linux arm64 GNU                    | Ubuntu 26.04.1 LTS container, Clang 21.1.8                     | Locked debug build and all five unit tests passed. The executable printed its version.                                                                                                                       |
+| Linux x64 GNU and Windows x64 MSVC | Pending target hosts                                           | Native runtime and clean-install acceptance remain open.                                                                                                                                                     |
 
 The macOS PTY exercised a disposable Compose deployment through loopback HTTP. It reused the Stage 7.5 browser-test images, Go server image `2f4f72431c00`, AUTH image `4dac03212e9a`, ingress image `a98fb72c1fb7`, PostgreSQL 19 and LiveKit 1.13.11. The Go image carried no source revision label.
 

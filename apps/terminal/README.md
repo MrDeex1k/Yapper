@@ -26,18 +26,18 @@ For a local installation, run `cargo install --locked --path .` from this direct
 
 ## Keyboard controls
 
-| Key | Action |
-| --- | --- |
-| F1 | Switch English and Polish |
-| F2 | Open shortcut settings |
-| Tab, Esc | Switch between channels and chat, or return to channels |
-| ↑, ↓, Enter | Move in the channel list and open a text channel or join voice |
-| Enter in chat | Send or retry the draft using the original request ID |
-| Ctrl+U in chat | Clear the draft |
-| PgUp, PgDn, F6 | Scroll history or load an older page |
-| F5, F7 | Toggle the microphone or leave voice |
-| F4, F8 | Return to the server prompt or refresh the workspace |
-| Ctrl+C | Exit the client and leave voice |
+| Key            | Action                                                         |
+| -------------- | -------------------------------------------------------------- |
+| F1             | Switch English and Polish                                      |
+| F2             | Open shortcut settings                                         |
+| Tab, Esc       | Switch between channels and chat, or return to channels        |
+| ↑, ↓, Enter    | Move in the channel list and open a text channel or join voice |
+| Enter in chat  | Send or retry the draft using the original request ID          |
+| Ctrl+U in chat | Clear the draft                                                |
+| PgUp, PgDn, F6 | Scroll history or load an older page                           |
+| F5, F7         | Toggle the microphone or leave voice                           |
+| F4, F8         | Return to the server prompt or refresh the workspace           |
+| Ctrl+C         | Exit the client and leave voice                                |
 
 ### Customize shortcuts
 

@@ -4,21 +4,21 @@ Approved on 2026-09-29: **pnpm + Turborepo + standard Vite, with Bun as the AUTH
 
 ## Tool ownership
 
-| Layer                 | Tool                                     | Responsibility                                             |
-| --------------------- | ---------------------------------------- | ---------------------------------------------------------- |
-| JS/TS dependencies    | pnpm                                     | Workspace linking, installation, lockfile                  |
-| Repository tasks      | Turborepo                                | Ordering, parallelism, filtering, task-result cache        |
-| React client          | Vite                                     | Development server and production browser/renderer bundles |
-| Landing               | Astro CLI                                | Astro development/build pipeline                           |
-| AUTH execution        | Bun                                      | Elysia 2 RC and Better Auth runtime                        |
-| Tooling execution     | Pinned supported Node.js                 | Frontend tooling and repository scripts                    |
-| Electron desktop      | Electron                                 | Stage 1 development shell and historical smoke tests       |
-| Rust desktop          | Rust, Cargo, GPUI                        | Native desktop builds and UI on Windows and Linux          |
-| Mobile                | Kotlin Multiplatform, Gradle, Xcode      | Shared Kotlin logic and native Android and iOS/iPadOS UIs  |
-| Swift desktop         | Swift, Xcode                             | Native macOS client                                        |
-| Quality               | Oxlint, Bun fmt, TypeScript, shadcn lint | Separate lint, formatting, types, and UI policy            |
-| Application server    | Go                                       | Compilation and dependencies for the application server    |
-| Deployed services     | Docker Compose                           | Runtime lifecycle and networking                           |
+| Layer              | Tool                                     | Responsibility                                             |
+| ------------------ | ---------------------------------------- | ---------------------------------------------------------- |
+| JS/TS dependencies | pnpm                                     | Workspace linking, installation, lockfile                  |
+| Repository tasks   | Turborepo                                | Ordering, parallelism, filtering, task-result cache        |
+| React client       | Vite                                     | Development server and production browser/renderer bundles |
+| Landing            | Astro CLI                                | Astro development/build pipeline                           |
+| AUTH execution     | Bun                                      | Elysia 2 RC and Better Auth runtime                        |
+| Tooling execution  | Pinned supported Node.js                 | Frontend tooling and repository scripts                    |
+| Electron desktop   | Electron                                 | Stage 1 development shell and historical smoke tests       |
+| Rust desktop       | Rust, Cargo, GPUI                        | Native desktop builds and UI on Windows and Linux          |
+| Mobile             | Kotlin Multiplatform, Gradle, Xcode      | Shared Kotlin logic and native Android and iOS/iPadOS UIs  |
+| Swift desktop      | Swift, Xcode                             | Native macOS client                                        |
+| Quality            | Oxlint, Bun fmt, TypeScript, shadcn lint | Separate lint, formatting, types, and UI policy            |
+| Application server | Go                                       | Compilation and dependencies for the application server    |
+| Deployed services  | Docker Compose                           | Runtime lifecycle and networking                           |
 
 Root scripts delegate repository scheduling to Turbo. AUTH scripts explicitly invoke Bun, for example `bun --watch src/index.ts` or `bun src/index.ts`. Browser JavaScript runs in the browser. Cargo builds the Windows and Linux desktop client. The retained Stage 1 shell uses the Electron runtime.
 
