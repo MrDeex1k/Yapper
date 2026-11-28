@@ -68,6 +68,8 @@ Web implements permanent channel deletion, explicit archive confirmation, and mo
 
 The native rollout still needs owner confirmation and deletion in macOS, Android and iOS/iPadOS staff views, and owner catalog and moderator provisioning surfaces for Windows/Linux GPUI. Verify staff sign-in from an existing guest session and refreshed channel state in each client. The terminal client's current scope excludes staff administration. Adding those controls there requires extending its product scope.
 
+The [contextual server management plan](contextual-server-management-plan.md) covers row actions for channels and participants, channel management for moderators, and an owner-only role directory.
+
 ## Stage 3 — Operational reliability and capacity
 
 **Goal:** make a deployed instance recoverable and measurable.
