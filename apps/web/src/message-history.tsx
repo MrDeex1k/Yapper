@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Hash, Pencil, Shield, Trash2 } from "lucide-react";
+import { Hash, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
 import { api } from "./api";
 import { errorText } from "./errors";
+import { MemberMenu } from "./server-actions";
 import { isStaff } from "./moderation-panel";
 
 const timeFormatters = {
@@ -90,7 +91,7 @@ export function MessageHistory({
           message={message}
           locale={locale}
           own={message.authorId === user.participant.id}
-          staff={isStaff(user.participant)}
+          actor={user.participant}
           archived={archived}
           locked={locked}
           onChanged={onChanged}
@@ -112,7 +113,7 @@ function MessageRow({
   message,
   locale,
   own,
-  staff,
+  actor,
   archived,
   locked,
   onChanged,
@@ -121,13 +122,14 @@ function MessageRow({
   message: Message;
   locale: Locale;
   own: boolean;
-  staff: boolean;
+  actor: CurrentUser["participant"];
   archived: boolean;
   locked: boolean;
   onChanged: (channel: string) => void;
   onModerate: (id: string) => void;
 }) {
   const t = messages[locale];
+  const staff = isStaff(actor);
   const [action, setAction] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -180,14 +182,14 @@ function MessageRow({
           <div className="message-author">
             <strong>{message.nickname}</strong>
             {staff && !own && (
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`${t.moderateParticipant}: ${message.nickname}`}
-                onClick={() => onModerate(message.authorId)}
-              >
-                <Shield size={14} />
-              </Button>
+              <MemberMenu
+                actor={actor}
+                identity={message.authorId}
+                name={message.nickname}
+                locale={locale}
+                onError={setError}
+                onModerate={() => onModerate(message.authorId)}
+              />
             )}
             {own && !archived && (
               <Button

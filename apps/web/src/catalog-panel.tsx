@@ -23,6 +23,7 @@ export function groupedChannels(catalog: Catalog, kind: Channel["kind"]) {
 
 export function CatalogPanel({
   catalog,
+  canDelete,
   initialCategory,
   initialChannel,
   locale,
@@ -30,6 +31,7 @@ export function CatalogPanel({
   onClose,
 }: {
   catalog: Catalog;
+  canDelete: boolean;
   initialCategory?: string;
   initialChannel?: string;
   locale: Locale;
@@ -99,7 +101,8 @@ export function CatalogPanel({
         </Button>
       </div>
       <div className="catalog-forms">
-        <div>
+        <details open={initialCategory !== undefined}>
+          <summary>{t.category}</summary>
           <label>
             {t.category}
             <select
@@ -162,8 +165,9 @@ export function CatalogPanel({
               )}
             </div>
           </form>
-        </div>
+        </details>
         <ChannelEditor
+          canDelete={canDelete}
           initialChannel={initialChannel}
           catalog={catalog}
           locale={locale}

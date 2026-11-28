@@ -26,6 +26,7 @@ const actionLabel = {
   revoke_moderator: "revokeModerator",
   provision_moderator: "provisionModerator",
   delete_message: "deleteMessage",
+  remove_from_voice: "removeFromVoice",
 } as const;
 
 export function ModerationPanel({
@@ -426,7 +427,6 @@ function MemberActions({
     );
   }
   const mute = member.micMuted ? "unmute" : "mute";
-  const role = member.role === "moderator" ? "revoke_moderator" : "grant_moderator";
   return (
     <div className="panel-actions moderation-target">
       <Button variant="outline" disabled={busy} onClick={() => setConfirm("kick")}>
@@ -445,11 +445,6 @@ function MemberActions({
       <Button variant="outline" disabled={busy} onClick={() => void onAction({ action: mute })}>
         {t[actionLabel[mute]]}
       </Button>
-      {actor.role === "owner" && member.registered && (
-        <Button variant="outline" disabled={busy} onClick={() => void onAction({ action: role })}>
-          {t[actionLabel[role]]}
-        </Button>
-      )}
     </div>
   );
 }

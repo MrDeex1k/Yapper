@@ -9,16 +9,18 @@ import { channelForm, type ChannelForm } from "./channel-form";
 import { errorText } from "./errors";
 
 const emptyChannel: ChannelForm = { name: "", kind: "text", categoryId: "" };
-type ChannelAction = "archive" | "delete";
+export type ChannelAction = "archive" | "delete";
 
 export function ChannelEditor({
   catalog,
+  canDelete,
   initialChannel,
   locale,
   busy,
   change,
 }: {
   catalog: Pick<CurrentUser, "categories" | "channels">;
+  canDelete: boolean;
   initialChannel?: string;
   locale: Locale;
   busy: boolean;
@@ -29,7 +31,8 @@ export function ChannelEditor({
   const [pendingChannelId, setPendingChannelId] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<ChannelAction | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
-  const channelPicker = useRef<HTMLSelectElement>(null);
+  const channelPicker = useRef<HTMLButtonElement>(null);
+  const [showDetails, setShowDetails] = useState(initialChannel !== undefined);
   const {
     register,
     handleSubmit,
@@ -98,84 +101,64 @@ export function ChannelEditor({
   }
 
   return (
-    <div>
-      <label>
-        {t.channel}
-        <select
-          ref={channelPicker}
-          value={channel?.id ?? ""}
-          onChange={(event) => {
-            const id = event.target.value;
-            if (isDirty) setPendingChannelId(id);
-            else selectChannel(id);
-          }}
-          disabled={locked}
+    <div className="channel-manager" data-details={showDetails}>
+      <ChannelList
+        catalog={catalog}
+        locale={locale}
+        locked={locked}
+        channelId={channel?.id ?? ""}
+        channelPicker={channelPicker}
+        onSelect={(id) => {
+          if (isDirty && id !== channelId) setPendingChannelId(id);
+          else if (id !== channelId) selectChannel(id);
+          setShowDetails(true);
+        }}
+      />
+      <div className="channel-manager-detail">
+        <Button
+          className="channel-manager-back"
+          variant="ghost"
+          onClick={() => setShowDetails(false)}
         >
-          <option value="">{t.newChannel}</option>
-          {catalog.channels.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-              {item.archived ? ` (${t.archived})` : ""}
-            </option>
-          ))}
-        </select>
-      </label>
-      <form id="channel-editor" noValidate onSubmit={(event) => void saveChannel(event)}>
-        <ChannelFields
-          categories={catalog.categories}
-          locale={locale}
-          isNew={!channel}
-          locked={busy}
-          register={register}
-          errors={errors}
-        />
-        <div className="panel-actions">
-          <Button type="submit" disabled={locked || Boolean(channel && !isDirty)}>
-            {channel ? t.save : t.create}
-          </Button>
-          {channel && (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={locked || channelIndex === 0}
-                onClick={() => void change(() => api.moveChannel(channel.id, -1))}
-              >
-                {t.moveUp}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={locked || channelIndex === siblings.length - 1}
-                onClick={() => void change(() => api.moveChannel(channel.id, 1))}
-              >
-                {t.moveDown}
-              </Button>
-              {!channel.archived && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={locked}
-                  onClick={() => confirmAction("archive")}
-                >
-                  {t.archiveChannel}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={locked}
-                onClick={() => confirmAction("delete")}
-              >
-                {t.deleteChannel}
-              </Button>
-            </>
-          )}
-        </div>
-      </form>
+          {t.back}
+        </Button>
+        <h3>{channel?.name ?? t.newChannel}</h3>
+        {channel && (
+          <p className="section-label">
+            {channel.kind === "text" ? t.textChannels : t.voiceChannels}
+          </p>
+        )}
+        <form id="channel-editor" noValidate onSubmit={(event) => void saveChannel(event)}>
+          <ChannelFields
+            categories={catalog.categories}
+            locale={locale}
+            isNew={!channel}
+            locked={busy}
+            register={register}
+            errors={errors}
+          />
+          <div className="panel-actions">
+            <Button type="submit" disabled={locked || Boolean(channel && !isDirty)}>
+              {channel ? t.save : t.create}
+            </Button>
+            {channel && (
+              <ChannelEditActions
+                previous={channelIndex > 0}
+                next={channelIndex < siblings.length - 1}
+                channel={channel}
+                canDelete={canDelete}
+                locked={locked}
+                locale={locale}
+                onAction={confirmAction}
+                onMove={(direction) => void change(() => api.moveChannel(channel.id, direction))}
+              />
+            )}
+          </div>
+        </form>
+      </div>
       <ChannelActionDialog
         channel={channel}
-        action={pendingAction}
+        action={pendingAction === "delete" && !canDelete ? null : pendingAction}
         locale={locale}
         locked={locked}
         error={actionError}
@@ -215,7 +198,122 @@ export function ChannelEditor({
   );
 }
 
-function ChannelActionDialog({
+function ChannelEditActions({
+  previous,
+  next,
+  channel,
+  canDelete,
+  locked,
+  locale,
+  onAction,
+  onMove,
+}: {
+  previous: boolean;
+  next: boolean;
+  channel: Channel;
+  canDelete: boolean;
+  locked: boolean;
+  locale: Locale;
+  onAction: (action: ChannelAction) => void;
+  onMove: (direction: -1 | 1) => void;
+}) {
+  const t = messages[locale];
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={locked || !previous}
+        onClick={() => onMove(-1)}
+      >
+        {t.moveUp}
+      </Button>
+      <Button type="button" variant="outline" disabled={locked || !next} onClick={() => onMove(1)}>
+        {t.moveDown}
+      </Button>
+      {!channel.archived && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={locked}
+          onClick={() => onAction("archive")}
+        >
+          {t.archiveChannel}
+        </Button>
+      )}
+      {canDelete && (
+        <Button
+          type="button"
+          variant="destructive"
+          disabled={locked}
+          onClick={() => onAction("delete")}
+        >
+          {t.deleteChannel}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function ChannelList({
+  catalog,
+  locale,
+  locked,
+  channelId,
+  channelPicker,
+  onSelect,
+}: {
+  catalog: Pick<CurrentUser, "categories" | "channels">;
+  locale: Locale;
+  locked: boolean;
+  channelId: string;
+  channelPicker: RefObject<HTMLButtonElement | null>;
+  onSelect: (id: string) => void;
+}) {
+  const t = messages[locale];
+  return (
+    <nav className="channel-manager-list" aria-label={t.channels}>
+      <Button ref={channelPicker} variant="outline" disabled={locked} onClick={() => onSelect("")}>
+        {t.newChannel}
+      </Button>
+      {(["text", "voice", "archived"] as const).map((section) => {
+        const channels = catalog.channels.filter((item) =>
+          section === "archived" ? item.archived : !item.archived && item.kind === section,
+        );
+        if (!channels.length) return null;
+        return (
+          <div key={section}>
+            <p className="section-label">
+              {section === "archived"
+                ? t.archived
+                : section === "text"
+                  ? t.textChannels
+                  : t.voiceChannels}
+            </p>
+            {channels.map((item) => (
+              <Button
+                key={item.id}
+                variant="ghost"
+                aria-pressed={channelId === item.id}
+                disabled={locked}
+                onClick={() => onSelect(item.id)}
+              >
+                <span>{item.name}</span>
+                {item.categoryId && (
+                  <small>
+                    {catalog.categories.find((category) => category.id === item.categoryId)?.name}
+                  </small>
+                )}
+              </Button>
+            ))}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
+export function ChannelActionDialog({
   channel,
   action,
   locale,
@@ -230,7 +328,7 @@ function ChannelActionDialog({
   locale: Locale;
   locked: boolean;
   error: unknown;
-  returnFocus: RefObject<HTMLSelectElement | null>;
+  returnFocus?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onConfirm: (id: string) => void;
 }) {
