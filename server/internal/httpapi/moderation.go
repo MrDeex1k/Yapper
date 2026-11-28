@@ -68,7 +68,7 @@ func (a *CommunityAPI) provisionModerator(w http.ResponseWriter, r *http.Request
 		fail(w, 400, "invalid_request")
 		return
 	}
-	err := a.store.ProvisionModerator(r.Context(), p.participant.ID, input.Username, func(ctx context.Context) (string, error) {
+	account, err := a.store.ProvisionModerator(r.Context(), p.participant.ID, input.Username, func(ctx context.Context) (string, error) {
 		return a.auth.ProvisionModerator(ctx, input.Username, input.Password)
 	})
 	if err != nil {
@@ -76,7 +76,10 @@ func (a *CommunityAPI) provisionModerator(w http.ResponseWriter, r *http.Request
 		return
 	}
 	a.broadcast("members.changed", struct{}{})
-	writeJSON(w, 200, map[string]bool{"saved": true})
+	writeJSON(w, 200, struct {
+		Saved bool `json:"saved"`
+		community.ModeratorAccount
+	}{Saved: true, Role: account.Role, Banned: account.Banned})
 }
 
 func (a *CommunityAPI) ban(w http.ResponseWriter, r *http.Request) {

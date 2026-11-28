@@ -19,9 +19,10 @@ import type {
   ModerationAction,
   ModerationAudit,
   ModeratorInput,
+  ModeratorProvisioned,
 } from "@yapper/api";
-let token: string | null = null;
-let refreshedAt = 0;
+type AccountSession = { token: string; refreshedAt: number };
+let account: AccountSession | null = null;
 export class APIError extends Error {
   constructor(
     public code: string,
@@ -60,24 +61,31 @@ function fetchAccount<T>(
   });
 }
 
-async function refreshAccount() {
+async function readAccountToken() {
   const body = await fetchAccount("/api/auth/token", {}, (response) => {
-    if (!response.ok) {
-      token = null;
-      throw new APIError("access_denied", response.status);
-    }
+    if (!response.ok) throw new APIError("access_denied", response.status);
     return response.json() as Promise<{ token: string }>;
   });
-  token = body.token;
-  refreshedAt = Date.now();
+  return body.token;
+}
+async function refreshAccount(session: AccountSession) {
+  try {
+    const token = await readAccountToken();
+    if (account === session) Object.assign(session, { token, refreshedAt: Date.now() });
+  } catch (error) {
+    if (account === session && error instanceof APIError) account = null;
+    throw error;
+  }
 }
 export async function restoreAccount() {
   const session = await fetchAccount("/api/auth/get-session", {}, (response) => {
     if (!response.ok) throw new APIError("service_unavailable", response.status);
     return response.json() as Promise<unknown>;
   });
-  if (session) await refreshAccount();
-  else token = null;
+  if (session) {
+    const token = await readAccountToken();
+    account ??= { token, refreshedAt: Date.now() };
+  } else account = null;
 }
 export async function request<T>(
   path: string,
@@ -85,14 +93,41 @@ export async function request<T>(
   signal?: AbortSignal,
   method = body === undefined ? "GET" : "POST",
 ): Promise<T> {
-  if (token && Date.now() - refreshedAt > 240000) await refreshAccount();
+  return requestWithSession<T>(account, path, body, signal, method);
+}
+
+export function bindVoiceRequest(): <T>(path: string, body: unknown) => Promise<T> {
+  // A controller may release a late grant after the workspace has switched accounts.
+  const session = account;
+  return (path, body) => requestWithSession(session, path, body, undefined, "POST");
+}
+
+async function requestWithSession<T>(
+  session: AccountSession | null,
+  path: string,
+  body: unknown,
+  signal: AbortSignal | undefined,
+  method: string,
+): Promise<T> {
+  if (session && session === account && Date.now() - session.refreshedAt > 240000) {
+    await refreshAccount(session);
+  }
+  return requestWithToken(path, body, signal, method, session?.token ?? null);
+}
+function requestWithToken<T>(
+  path: string,
+  body: unknown,
+  signal: AbortSignal | undefined,
+  method: string,
+  accountToken: string | null,
+): Promise<T> {
   return withDeadline(10000, signal, async (requestSignal) => {
     const response = await fetch(path, {
       method,
       credentials: "same-origin",
       headers: {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(accountToken ? { Authorization: `Bearer ${accountToken}` } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: requestSignal,
@@ -102,7 +137,7 @@ export async function request<T>(
     return result;
   });
 }
-export async function login(username: string, password: string) {
+export async function login(username: string, password: string): Promise<CurrentUser> {
   await fetchAccount(
     "/api/auth/sign-in/username",
     {
@@ -111,11 +146,29 @@ export async function login(username: string, password: string) {
       body: JSON.stringify({ username, password }),
     },
     (response) => {
+      if (response.status === 429) throw new APIError("try_later", response.status);
+      if (response.status >= 500) throw new APIError("service_unavailable", response.status);
       if (!response.ok) throw new APIError("login_failed", response.status);
     },
     10000,
   );
-  await refreshAccount();
+  try {
+    const nextToken = await readAccountToken();
+    const user = await requestWithToken<CurrentUser>(
+      "/api/v1/me",
+      undefined,
+      undefined,
+      "GET",
+      nextToken,
+    );
+    account = { token: nextToken, refreshedAt: Date.now() };
+    return user;
+  } catch (error) {
+    // Keep the guest session usable if AUTH succeeds but membership cannot load.
+    account = null;
+    await logout().catch(() => undefined);
+    throw error;
+  }
 }
 export async function logout() {
   await fetchAccount(
@@ -130,7 +183,7 @@ export async function logout() {
     },
     10000,
   );
-  token = null;
+  account = null;
 }
 export const api = {
   state: () => request<CommunityState>("/api/v1/state"),
@@ -152,6 +205,7 @@ export const api = {
   moveChannel: (id: string, direction: -1 | 1) =>
     request(`/api/v1/channels/${id}/move`, { direction }),
   archiveChannel: (id: string) => request(`/api/v1/channels/${id}/archive`, {}),
+  deleteChannel: (id: string) => request(`/api/v1/channels/${id}/delete`, {}),
   timeline: (channelId: string, beforeSequence: number, signal: AbortSignal) =>
     request<HistoryPage>(
       `/api/v1/channels/${channelId}/timeline?before=${beforeSequence}`,
@@ -191,7 +245,8 @@ export const api = {
   },
   audit: (signal?: AbortSignal) =>
     request<ModerationAudit>("/api/v1/moderation/audit", undefined, signal),
-  provisionModerator: (body: ModeratorInput) => request("/api/v1/moderators", body),
+  provisionModerator: (body: ModeratorInput) =>
+    request<ModeratorProvisioned>("/api/v1/moderators", body),
   moderate: (id: string, body: ModerationAction) =>
     request(`/api/v1/participants/${id}/moderate`, body),
 };

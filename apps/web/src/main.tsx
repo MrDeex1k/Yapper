@@ -32,7 +32,7 @@ import {
 import { Button, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CommunityState, CurrentUser } from "@yapper/api";
-import { api, APIError, login, logout, restoreAccount } from "./api";
+import { api, APIError, logout, restoreAccount } from "./api";
 import { useConversation } from "./use-conversation";
 import { useVoice } from "./use-voice";
 import { VoicePanel } from "./voice-panel";
@@ -41,6 +41,7 @@ import { CatalogPanel, groupedChannels } from "./catalog-panel";
 import { ModerationPanel, isStaff } from "./moderation-panel";
 import { MessageHistory } from "./message-history";
 import { AdmissionPanel } from "./admission-panel";
+import { AccountFields, StaffSignIn } from "./staff-sign-in";
 import brandIcon from "./assets/yapper-icon.jpg";
 import "./style.css";
 
@@ -183,6 +184,7 @@ function App() {
         state={state}
         locale={locale}
         language={language}
+        onStaffSignIn={setUser}
         onAdmissionChange={(openAdmission) =>
           setState((current) => current && { ...current, openAdmission })
         }
@@ -210,6 +212,7 @@ function App() {
               locale={locale}
               state={state}
               onEnter={enter}
+              onStaffSignIn={setUser}
               onConfigured={async () => setState(await api.state())}
             />
           )
@@ -227,11 +230,13 @@ function Entry({
   locale,
   state,
   onEnter,
+  onStaffSignIn,
   onConfigured,
 }: {
   locale: Locale;
   state: CommunityState;
   onEnter: () => Promise<void>;
+  onStaffSignIn: (user: CurrentUser) => void;
   onConfigured: () => Promise<void>;
 }) {
   const t = messages[locale];
@@ -240,7 +245,7 @@ function Entry({
   const labels = {
     setup: [t.setup, t.setupDescription, t.createServer],
     join: [t.join, t.joinDescription, t.joinAction],
-    login: [t.staffSignIn, t.admin, t.signIn],
+    login: [t.staffSignIn, t.staffSignInDescription, t.signIn],
   }[view];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -262,9 +267,6 @@ function Entry({
         });
         await onConfigured();
         setMode("login");
-      } else if (mode === "login") {
-        await login(field("username"), field("password"));
-        await onEnter();
       } else {
         await api.join({ nickname: field("nickname"), invitation: field("invitation") });
         await onEnter();
@@ -295,100 +297,69 @@ function Entry({
       )}
       <h1>{labels[0]}</h1>
       <p className="description">{labels[1]}</p>
-      <form onSubmit={(event) => void submit(event)} className="entry-form">
-        <EntryFields state={state} mode={mode} locale={locale} />
-        {error !== null && (
-          <p className="error-message" role="alert">
-            {errorText(error, locale)}
-          </p>
-        )}
-        <Button type="submit" disabled={busy}>
-          {busy ? t.connecting : labels[2]}
-          <ArrowRight size={18} aria-hidden="true" />
-        </Button>
-      </form>
-      {state.configured && (
-        <Button
-          variant="ghost"
-          onClick={() => {
-            setMode(mode === "join" ? "login" : "join");
-            setError(null);
-          }}
-        >
-          {mode === "join" ? t.staffSignIn : t.back}
-        </Button>
+      {view === "login" ? (
+        <StaffSignIn locale={locale} onEnter={onStaffSignIn} onBack={() => setMode("join")} />
+      ) : (
+        <form onSubmit={(event) => void submit(event)} className="entry-form">
+          <EntryFields state={state} locale={locale} />
+          {error !== null && (
+            <p className="error-message" role="alert">
+              {errorText(error, locale)}
+            </p>
+          )}
+          <Button type="submit" disabled={busy}>
+            {busy ? t.connecting : labels[2]}
+            <ArrowRight size={18} aria-hidden="true" />
+          </Button>
+        </form>
       )}
-      {state.configured && mode === "join" && <p className="identity-notice">{t.identityNotice}</p>}
+      {view === "join" && (
+        <>
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              setMode("login");
+              setError(null);
+            }}
+          >
+            {t.staffSignIn}
+          </Button>
+          <p className="identity-notice">{t.identityNotice}</p>
+        </>
+      )}
     </section>
   );
 }
 
-function EntryFields({
-  state,
-  mode,
-  locale,
-}: {
-  state: CommunityState;
-  mode: "join" | "login";
-  locale: Locale;
-}) {
+function EntryFields({ state, locale }: { state: CommunityState; locale: Locale }) {
   const t = messages[locale];
+  if (!state.configured) {
+    return (
+      <>
+        <label>
+          {t.setupToken}
+          <Input name="token" type="password" required autoComplete="off" maxLength={128} />
+        </label>
+        <label>
+          {t.communityName}
+          <Input name="name" required maxLength={64} autoComplete="organization" />
+        </label>
+        <AccountFields locale={locale} setup />
+      </>
+    );
+  }
   return (
     <>
-      {!state.configured && (
-        <>
-          <label>
-            {t.setupToken}
-            <Input name="token" type="password" required autoComplete="off" maxLength={128} />
-          </label>
-          <label>
-            {t.communityName}
-            <Input name="name" required maxLength={64} autoComplete="organization" />
-          </label>
-        </>
-      )}
-      {!state.configured || mode === "login" ? (
-        <>
-          <label>
-            {t.username}
-            <Input
-              name="username"
-              required
-              minLength={3}
-              maxLength={32}
-              pattern="[a-zA-Z0-9_]+"
-              autoComplete="username"
-            />
-          </label>
-          <label>
-            {t.password}
-            <Input
-              name="password"
-              type="password"
-              required
-              autoComplete={state.configured ? "current-password" : "new-password"}
-              aria-describedby={!state.configured ? "password-hint" : undefined}
-            />
-          </label>
-          {!state.configured && (
-            <p id="password-hint" className="field-hint">
-              {t.passwordHint}
-            </p>
-          )}
-        </>
-      ) : (
-        <>
-          <label>
-            {t.nickname}
-            <Input name="nickname" required maxLength={32} autoComplete="nickname" />
-          </label>
-          {!state.openAdmission && (
-            <label>
-              {t.invitation}
-              <Input name="invitation" required maxLength={128} autoComplete="off" />
-            </label>
-          )}
-        </>
+      <label>
+        {t.nickname}
+        <Input name="nickname" required maxLength={32} autoComplete="nickname" />
+      </label>
+      {!state.openAdmission && (
+        <label>
+          {t.invitation}
+          <Input name="invitation" required maxLength={128} autoComplete="off" />
+        </label>
       )}
     </>
   );
@@ -402,6 +373,7 @@ function Conversation({
   state,
   locale,
   language,
+  onStaffSignIn,
   onSignOut,
   onAdmissionChange,
 }: {
@@ -409,6 +381,7 @@ function Conversation({
   state: CommunityState;
   locale: Locale;
   language: React.ReactNode;
+  onStaffSignIn: (user: CurrentUser) => void;
   onSignOut: () => Promise<void>;
   onAdmissionChange: (openAdmission: boolean) => void;
 }) {
@@ -546,6 +519,7 @@ function Conversation({
         user={user}
         locale={locale}
         language={language}
+        onStaffSignIn={onStaffSignIn}
         onSignOut={onSignOut}
         onError={setError}
       />
@@ -966,12 +940,14 @@ function WorkspaceProfile({
   user,
   locale,
   language,
+  onStaffSignIn,
   onSignOut,
   onError,
 }: {
   user: CurrentUser;
   locale: Locale;
   language: React.ReactNode;
+  onStaffSignIn: (user: CurrentUser) => void;
   onSignOut: () => Promise<void>;
   onError: (error: unknown) => void;
 }) {
@@ -984,7 +960,7 @@ function WorkspaceProfile({
         <small>{t[user.participant.role]}</small>
       </div>
       <span className="mobile-workspace-language">{language}</span>
-      {user.account && (
+      {user.account ? (
         <Button
           size="icon"
           variant="ghost"
@@ -993,6 +969,8 @@ function WorkspaceProfile({
         >
           <LogOut size={17} />
         </Button>
+      ) : (
+        <StaffSignIn locale={locale} onEnter={onStaffSignIn} />
       )}
     </div>
   );

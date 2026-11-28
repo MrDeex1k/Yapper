@@ -35,11 +35,13 @@ Only owners may change admission or manage invitations. `POST /api/v1/admission`
 
 `GET /api/v1/me` includes ordered categories and channels. A channel exposes its category UUID (empty when uncategorized) and archival state. Owners can create and rename categories, move them up/down, and create, rename, move, categorize, and archive text or voice channels. Channel moves are relative to others of the same kind in the same category. Archiving preserves IDs and text history, rejects new messages/grants and revokes live media in that channel.
 
+`POST /api/v1/channels/{id}/delete` permanently removes an active or archived channel and its stored messages from the live database. Only the owner may call it. It returns `200 {"saved":true}` when the channel is already absent so an owner can retry safely. Moderation audit entries retain their action metadata and lose references to deleted messages. Voice grants stop authorizing immediately, and pending LiveKit removals survive the database deletion so they can be retried.
+
 `catalog.changed` is a version 1 event with an empty payload. Refresh `/api/v1/me` on that event and on `ready` to cover changes while disconnected.
 
 ## Membership and moderation
 
-- `POST /api/v1/moderators` provisions a local username/password account for the owner. A retry with the existing credentials preserves its community ID and current role. A conflicting username is 409. Public signup stays disabled.
+- `POST /api/v1/moderators` provisions a local username/password account for the owner and returns `saved`, the effective `role` and `banned`. A retry with the existing credentials preserves the community ID, role and ban state. A conflicting username is 409. Public signup stays disabled.
 - Staff can read `GET /api/v1/participants` in UUID-ordered pages of 50 via `after`, or look up a single member via `target`. The newest 100 audit records are at `GET /api/v1/moderation/audit`. These responses contain identity or action metadata without network addresses or credentials.
 - `POST /api/v1/participants/{id}/moderate` supports kick, ban, unban, forced mute/unmute and moderator grant/revocation. Only the owner can change roles, and the target needs an existing account. The existing `/ban` endpoint still performs an identity ban.
 - Ban with `blockIp: true` also blocks guest traffic observed at the target's last verified IP. An unban releases that identity's associated IP blocks. Other bans on the same address still apply. Signed-in accounts continue to use their identity permissions.

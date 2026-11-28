@@ -38,14 +38,14 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 		t.Fatalf("guest after migration: %+v %v", restored, err)
 	}
 	provision := func(context.Context) (string, error) { return "staff-subject", nil }
-	if err := s.ProvisionModerator(ctx, target.ID, "staff", func(context.Context) (string, error) {
+	if _, err := s.ProvisionModerator(ctx, target.ID, "staff", func(context.Context) (string, error) {
 		t.Fatal("unauthorized actor reached AUTH")
 		return "", nil
 	}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("guest provision: %v", err)
 	}
-	if err := s.ProvisionModerator(ctx, owner.ID, "staff", provision); err != nil {
-		t.Fatal(err)
+	if account, err := s.ProvisionModerator(ctx, owner.ID, "staff", provision); err != nil || account.Role != "moderator" || account.Banned {
+		t.Fatalf("new moderator: %+v %v", account, err)
 	}
 	mod, err := s.AccountIdentity(ctx, "staff-subject")
 	if err != nil || mod.Role != "moderator" {
@@ -117,8 +117,8 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 	if _, err := s.Moderate(ctx, owner.ID, mod.ID, RevokeModerator, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ProvisionModerator(ctx, owner.ID, "staff", provision); err != nil {
-		t.Fatal(err)
+	if account, err := s.ProvisionModerator(ctx, owner.ID, "staff", provision); err != nil || account.Role != "participant" || account.Banned {
+		t.Fatalf("demoted account retry: %+v %v", account, err)
 	}
 	after, err := s.AccountIdentity(ctx, "staff-subject")
 	if err != nil || after.ID != mod.ID || after.Role != "participant" {
@@ -136,5 +136,11 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 	audit, err := s.Audit(ctx, owner.ID)
 	if err != nil || len(audit) != 4 || audit[2].Action != "ban" || !audit[2].IPBlocked || audit[2].TargetID != target.ID || audit[2].ActorID != mod.ID {
 		t.Fatalf("audit trail: %+v %v", audit, err)
+	}
+	if _, err := s.Moderate(ctx, owner.ID, mod.ID, Ban, false); err != nil {
+		t.Fatal(err)
+	}
+	if account, err := s.ProvisionModerator(ctx, owner.ID, "staff", provision); err != nil || account.Role != "participant" || !account.Banned {
+		t.Fatalf("banned account retry: %+v %v", account, err)
 	}
 }

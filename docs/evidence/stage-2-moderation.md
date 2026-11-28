@@ -16,3 +16,14 @@ The repository check covers Bun formatting, Oxlint with the shadcn plugin, OpenA
 Forced mute and its removal end the active voice session. Participants can rejoin to listen or speak with the current permissions, and the client displays forced-mute status in English and Polish. Optional IP blocks apply to guests sharing the target's last observed address. A guest can recreate an identity after discarding its credential, subject to the current admission rules and address block.
 
 Manual responsive, keyboard and two-device audio checks on public networks remain pending. The Windows and Linux GPUI integration is a separate Stage 2 work item, and message deletion is part of the message-lifecycle work item.
+
+## Staff sign-in from the Web guest profile
+
+The guest profile opens the same staff sign-in form used on the entry screen. Cancel preserves the chat draft, and the browser retains the guest cookie so it can restore that identity after staff sign-out. The new account token is used by the workspace only after the server returns its membership.
+
+- The disposable Compose installation from `1304b81` accepted a newly provisioned moderator's username and password and returned the moderator role from `/api/v1/me`.
+- `pnpm check` passed, including the Web regression test for a failed membership lookup during sign-in. React Doctor reported no diagnostics in the changed scope. The score endpoint was unavailable.
+- All 12 Flashwright scenarios passed in Chromium and WebKit on macOS arm64 with the updated Web build. Both browser projects covered the guest sign-in dialog, focus restoration, and draft preservation at 390 × 640. Chromium also verified real moderator sign-in, access to moderation, the absence of owner-only provisioning controls, logout, and restoration of the previous guest. The default suite limits actual username sign-ins across projects to stay within the shared loopback rate limit.
+- The deployed installation and physical mobile browsers were outside this verification run.
+
+The channel administration follow-up added inline password validation, a username conflict message and confirmation showing the created username. The 14-scenario Chromium and WebKit run against the updated Go server covered invalid and duplicate credentials, successful provisioning, and the guest sign-in dialog. Chromium signed in as the provisioned moderator and verified the role in the Web moderation panel.

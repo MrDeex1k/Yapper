@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useForm, type FieldErrors, type UseFormRegister } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertDialog, Button, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
-import type { CurrentUser } from "@yapper/api";
+import type { Channel, CurrentUser } from "@yapper/api";
 import { api } from "./api";
 import { channelForm, type ChannelForm } from "./channel-form";
+import { errorText } from "./errors";
 
 const emptyChannel: ChannelForm = { name: "", kind: "text", categoryId: "" };
+type ChannelAction = "archive" | "delete";
 
 export function ChannelEditor({
   catalog,
@@ -20,12 +22,13 @@ export function ChannelEditor({
   initialChannel?: string;
   locale: Locale;
   busy: boolean;
-  change: (action: () => Promise<unknown>) => Promise<void>;
+  change: (action: () => Promise<unknown>, onError?: (error: unknown) => void) => Promise<boolean>;
 }) {
   const t = messages[locale];
   const [channelId, setChannelId] = useState(initialChannel ?? "");
   const [pendingChannelId, setPendingChannelId] = useState<string | null>(null);
-  const [confirmArchive, setConfirmArchive] = useState(false);
+  const [pendingAction, setPendingAction] = useState<ChannelAction | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
   const channelPicker = useRef<HTMLSelectElement>(null);
   const {
     register,
@@ -38,11 +41,16 @@ export function ChannelEditor({
   });
   const locked = busy || isSubmitting;
   const channel = catalog.channels.find((item) => item.id === channelId);
+  const deleting = pendingAction === "delete";
+  const lostChannel = Boolean(channelId && !channel);
   useEffect(() => {
     if (!isDirty && channel) {
       reset({ name: channel.name, kind: channel.kind, categoryId: channel.categoryId });
     }
   }, [channel, isDirty, reset]);
+  useEffect(() => {
+    if (lostChannel) reset(emptyChannel);
+  }, [lostChannel, reset]);
   const siblings = channel
     ? catalog.channels.filter(
         (item) => item.kind === channel.kind && item.categoryId === channel.categoryId,
@@ -54,15 +62,15 @@ export function ChannelEditor({
     const next = catalog.channels.find((item) => item.id === id);
     setChannelId(next?.id ?? "");
     setPendingChannelId(null);
-    setConfirmArchive(false);
+    setPendingAction(null);
     reset(next ? { name: next.name, kind: next.kind, categoryId: next.categoryId } : emptyChannel);
   }
 
   const saveChannel = handleSubmit(({ kind, ...input }) =>
     change(async () => {
-      if (channelId) {
+      if (channel) {
         if (!dirtyFields.name && !dirtyFields.categoryId) return;
-        await api.saveChannel(channelId, {
+        await api.saveChannel(channel.id, {
           ...(dirtyFields.name ? { name: input.name } : {}),
           ...(dirtyFields.categoryId ? { categoryId: input.categoryId } : {}),
         });
@@ -71,9 +79,23 @@ export function ChannelEditor({
         await api.createChannel({ ...input, kind });
         reset(emptyChannel);
       }
-      setConfirmArchive(false);
+      setPendingAction(null);
     }),
   );
+
+  function confirmAction(action: ChannelAction) {
+    setActionError(null);
+    setPendingAction(action);
+  }
+
+  async function applyAction(id: string) {
+    const action = deleting ? api.deleteChannel : api.archiveChannel;
+    setActionError(null);
+    if (await change(() => action(id), setActionError)) {
+      if (deleting) selectChannel("");
+      else setPendingAction(null);
+    }
+  }
 
   return (
     <div>
@@ -81,7 +103,7 @@ export function ChannelEditor({
         {t.channel}
         <select
           ref={channelPicker}
-          value={channelId}
+          value={channel?.id ?? ""}
           onChange={(event) => {
             const id = event.target.value;
             if (isDirty) setPendingChannelId(id);
@@ -129,48 +151,38 @@ export function ChannelEditor({
               >
                 {t.moveDown}
               </Button>
-              {!channel.archived && !confirmArchive && (
+              {!channel.archived && (
                 <Button
                   type="button"
                   variant="outline"
                   disabled={locked}
-                  onClick={() => setConfirmArchive(true)}
+                  onClick={() => confirmAction("archive")}
                 >
                   {t.archiveChannel}
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={locked}
+                onClick={() => confirmAction("delete")}
+              >
+                {t.deleteChannel}
+              </Button>
             </>
           )}
         </div>
       </form>
-      {channel && confirmArchive && (
-        <>
-          <p role="alert">{t.confirmArchive}</p>
-          <div className="panel-actions">
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={locked}
-              onClick={() =>
-                void change(async () => {
-                  await api.archiveChannel(channel.id);
-                  setConfirmArchive(false);
-                })
-              }
-            >
-              {t.archiveChannel}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={locked}
-              onClick={() => setConfirmArchive(false)}
-            >
-              {t.cancel}
-            </Button>
-          </div>
-        </>
-      )}
+      <ChannelActionDialog
+        channel={channel}
+        action={pendingAction}
+        locale={locale}
+        locked={locked}
+        error={actionError}
+        returnFocus={channelPicker}
+        onClose={() => setPendingAction(null)}
+        onConfirm={(id) => void applyAction(id)}
+      />
       <AlertDialog.Root
         open={pendingChannelId !== null}
         onOpenChange={(open) => {
@@ -179,7 +191,7 @@ export function ChannelEditor({
       >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="voice-sheet-backdrop" />
-          <AlertDialog.Popup className="channel-discard-dialog" finalFocus={channelPicker}>
+          <AlertDialog.Popup className="channel-confirm-dialog" finalFocus={channelPicker}>
             <AlertDialog.Title>{t.discardChannelChanges}</AlertDialog.Title>
             <AlertDialog.Description>{t.discardChannelChangesDescription}</AlertDialog.Description>
             <div className="panel-actions">
@@ -200,6 +212,85 @@ export function ChannelEditor({
         </AlertDialog.Portal>
       </AlertDialog.Root>
     </div>
+  );
+}
+
+function ChannelActionDialog({
+  channel,
+  action,
+  locale,
+  locked,
+  error,
+  returnFocus,
+  onClose,
+  onConfirm,
+}: {
+  channel: Channel | undefined;
+  action: ChannelAction | null;
+  locale: Locale;
+  locked: boolean;
+  error: unknown;
+  returnFocus: RefObject<HTMLSelectElement | null>;
+  onClose: () => void;
+  onConfirm: (id: string) => void;
+}) {
+  const t = messages[locale];
+  const deleting = action === "delete";
+  const actionCopy = deleting
+    ? {
+        title: t.confirmDeleteChannel,
+        description: {
+          text: t.deleteTextChannelDescription,
+          voice: t.deleteVoiceChannelDescription,
+        },
+        confirm: t.deleteChannel,
+        progress: t.deletingChannel,
+      }
+    : {
+        title: t.confirmArchive,
+        description: { text: t.archiveTextDescription, voice: t.archiveVoiceDescription },
+        confirm: t.archiveChannel,
+        progress: t.archivingChannel,
+      };
+  return (
+    <AlertDialog.Root
+      open={Boolean(channel && action)}
+      onOpenChange={(open) => {
+        if (!open && !locked) onClose();
+      }}
+    >
+      <AlertDialog.Portal>
+        <AlertDialog.Backdrop className="voice-sheet-backdrop" />
+        <AlertDialog.Popup className="channel-confirm-dialog" finalFocus={returnFocus}>
+          <AlertDialog.Title>{actionCopy.title}</AlertDialog.Title>
+          {channel && (
+            <AlertDialog.Description>
+              <strong>{channel.name}</strong>
+              <br />
+              {actionCopy.description[channel.kind]}
+            </AlertDialog.Description>
+          )}
+          {error !== null && (
+            <p className="error-message" role="alert">
+              {errorText(error, locale)}
+            </p>
+          )}
+          <div className="panel-actions">
+            <AlertDialog.Close render={<Button variant="outline" disabled={locked} />}>
+              {t.cancel}
+            </AlertDialog.Close>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={locked || !channel || (!deleting && channel.archived)}
+              onClick={() => channel && onConfirm(channel.id)}
+            >
+              {locked ? actionCopy.progress : actionCopy.confirm}
+            </Button>
+          </div>
+        </AlertDialog.Popup>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }
 

@@ -799,7 +799,8 @@ h1 {
 .catalog-forms [aria-invalid="true"] {
   border-color: var(--danger);
 }
-.channel-discard-dialog {
+.channel-confirm-dialog,
+.staff-sign-in-dialog {
   position: fixed;
   z-index: 10;
   inset: 50% auto auto 50%;
@@ -815,15 +816,18 @@ h1 {
   padding: 16px;
   background: var(--panel);
 }
-.channel-discard-dialog h2 {
+:is(.channel-confirm-dialog, .staff-sign-in-dialog) h2 {
   font-weight: 650;
 }
-.channel-discard-dialog p {
+:is(.channel-confirm-dialog, .staff-sign-in-dialog) p:not(.error-message) {
   color: var(--muted);
 }
-.channel-discard-dialog .panel-actions {
+:is(.channel-confirm-dialog, .staff-sign-in-dialog) .panel-actions {
   justify-content: flex-end;
   flex-wrap: wrap;
+}
+.staff-sign-in-dialog .entry-form {
+  margin: 0;
 }
 
 .moderation-panel details {
@@ -846,6 +850,14 @@ h1 {
   gap: 6px;
   font-size: 12px;
   min-width: min(100%, 180px);
+}
+.moderator-form > div > p {
+  margin: 4px 0 0;
+}
+.moderator-form > .error-message {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
 }
 .moderation-target {
   margin-top: 10px;

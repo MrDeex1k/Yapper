@@ -308,6 +308,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/channels/{id}/delete": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["deleteChannel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/participants": {
     parameters: {
       query?: never;
@@ -615,6 +631,12 @@ export interface components {
       /** @enum {string} */
       action: "kick" | "ban" | "unban" | "mute" | "unmute" | "grant_moderator" | "revoke_moderator";
       blockIp?: boolean;
+    };
+    ModeratorProvisioned: {
+      saved: boolean;
+      /** @enum {string} */
+      role: "owner" | "moderator" | "participant";
+      banned: boolean;
     };
     ModerationSaved: {
       saved: boolean;
@@ -1523,6 +1545,46 @@ export interface operations {
       };
     };
   };
+  deleteChannel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Channel and stored messages deleted, or channel already absent. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CatalogSaved"];
+        };
+      };
+      /** @description Owner or origin authorization failed. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
   listMembers: {
     parameters: {
       query?: {
@@ -1577,13 +1639,13 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success. */
+      /** @description Current community role and ban state after provisioning. */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["ModerationSaved"];
+          "application/json": components["schemas"]["ModeratorProvisioned"];
         };
       };
       /** @description Authorization, moderation, or origin check failed. */

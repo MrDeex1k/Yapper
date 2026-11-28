@@ -175,8 +175,9 @@ func (s *Store) MoveChannel(ctx context.Context, actor, id string, direction int
 	})
 }
 
-func (s *Store) ArchiveChannel(ctx context.Context, actor, id string) error {
-	return s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+func (s *Store) ArchiveChannel(ctx context.Context, actor, id string) ([]MediaSession, error) {
+	var sessions []MediaSession
+	err := s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
 		var kind string
 		err := tx.QueryRow(ctx, "UPDATE channels SET archived=true WHERE id=$1 RETURNING kind", id).Scan(&kind)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -185,7 +186,61 @@ func (s *Store) ArchiveChannel(ctx context.Context, actor, id string) error {
 		if err != nil || kind != "voice" {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE media_sessions SET revoked=true WHERE channel_id=$1", id)
+		rows, err := tx.Query(ctx, `UPDATE media_sessions SET revoked=true WHERE channel_id=$1
+			RETURNING participant_id::text,identity,channel_id::text`, id)
+		if err != nil {
+			return err
+		}
+		sessions, err = collectChannelSessions(rows)
 		return err
+	})
+	return sessions, err
+}
+
+// DeleteChannel purges live channel data and durably queues any remaining voice removals.
+func (s *Store) DeleteChannel(ctx context.Context, actor, id string) ([]MediaSession, error) {
+	var removals []MediaSession
+	err := s.editCatalog(ctx, actor, func(tx pgx.Tx) error {
+		var kind string
+		err := tx.QueryRow(ctx, "SELECT kind FROM channels WHERE id=$1 FOR UPDATE", id).Scan(&kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // An owner can retry after an uncertain response.
+		}
+		if err != nil {
+			return err
+		}
+		if kind == "text" {
+			if _, err := tx.Exec(ctx, `UPDATE moderation_audit a SET message_id=NULL
+				FROM messages m WHERE a.message_id=m.id AND m.channel_id=$1`, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "DELETE FROM messages WHERE channel_id=$1", id); err != nil {
+				return err
+			}
+		} else {
+			rows, err := tx.Query(ctx, `WITH removed AS (
+				DELETE FROM media_sessions WHERE channel_id=$1 RETURNING participant_id,identity,channel_id
+			) INSERT INTO media_removals(participant_id,identity,channel_id)
+			SELECT participant_id,identity,channel_id FROM removed ON CONFLICT(identity) DO NOTHING
+			RETURNING participant_id::text,identity,channel_id::text`, id)
+			if err != nil {
+				return err
+			}
+			removals, err = collectChannelSessions(rows)
+			if err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM channels WHERE id=$1", id)
+		return err
+	})
+	return removals, err
+}
+
+func collectChannelSessions(rows pgx.Rows) ([]MediaSession, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (MediaSession, error) {
+		var session MediaSession
+		err := row.Scan(&session.ParticipantID, &session.Identity, &session.ChannelID)
+		return session, err
 	})
 }

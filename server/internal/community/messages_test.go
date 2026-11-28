@@ -28,7 +28,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ProvisionModerator(ctx, owner.ID, "moderator", func(context.Context) (string, error) {
+	if _, err := s.ProvisionModerator(ctx, owner.ID, "moderator", func(context.Context) (string, error) {
 		return "moderator-message-test", nil
 	}); err != nil {
 		t.Fatal(err)
@@ -132,7 +132,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if _, err := s.Moderate(ctx, owner.ID, author.ID, Unban, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ArchiveChannel(ctx, owner.ID, channel); err != nil {
+	if _, err := s.ArchiveChannel(ctx, owner.ID, channel); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Send(ctx, author.ID, channel, older.Messages[0].RequestID, older.Messages[0].Body); !errors.Is(err, ErrDenied) {
