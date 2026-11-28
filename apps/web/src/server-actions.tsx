@@ -40,6 +40,19 @@ export function RowMenu({
   );
 }
 
+export type ModerationNotice = "moderationSaved" | "voiceTargetGone";
+
+function canModerateImmediately(
+  role: CurrentUser["participant"]["role"],
+  member: Member | undefined,
+): member is Member {
+  return (
+    !!member &&
+    !member.banned &&
+    (member.role === "participant" || (role === "owner" && member.role === "moderator"))
+  );
+}
+
 export function MemberMenu({
   actor,
   identity,
@@ -47,6 +60,7 @@ export function MemberMenu({
   name,
   locale,
   onError,
+  onNotice,
   onModerate,
 }: {
   actor: CurrentUser["participant"];
@@ -56,18 +70,15 @@ export function MemberMenu({
   name: string;
   locale: Locale;
   onError: (error: unknown) => void;
+  onNotice: (notice: ModerationNotice | null) => void;
 }) {
   const t = messages[locale];
   const id = identity.split(":")[0] ?? "";
   const [member, setMember] = useState<Member>();
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [notice, setNotice] = useState("");
   const generation = useRef(0);
-  const eligible =
-    member &&
-    !member.banned &&
-    (member.role === "participant" || (actor.role === "owner" && member.role === "moderator"));
+  const eligible = canModerateImmediately(actor.role, member);
   if (id === actor.id || (actor.role !== "owner" && actor.role !== "moderator")) return null;
 
   async function open() {
@@ -86,14 +97,14 @@ export function MemberMenu({
   async function apply(remove: boolean) {
     if (!eligible || busy) return;
     setBusy(true);
-    setNotice("");
+    onNotice(null);
     try {
       if (remove && channelId) {
         const result = await api.removeFromVoice(id, channelId, identity);
-        setNotice(result.removed ? t.moderationSaved : t.voiceTargetGone);
+        onNotice(result.removed ? "moderationSaved" : "voiceTargetGone");
       } else {
         await api.moderate(id, { action: member.micMuted ? "unmute" : "mute" });
-        setNotice(t.moderationSaved);
+        onNotice("moderationSaved");
       }
     } catch (error) {
       onError(error);
@@ -102,30 +113,27 @@ export function MemberMenu({
     }
   }
   return (
-    <>
-      <RowMenu label={`${t.participantActions}: ${name}`} onOpen={() => void open()}>
-        {eligible ? (
-          <>
-            <Menu.Item disabled={busy} title={t.forcedMuteScope} onClick={() => void apply(false)}>
-              {member.micMuted ? t.liftMute : t.forceMute}
+    <RowMenu label={`${t.participantActions}: ${name}`} onOpen={() => void open()}>
+      {eligible ? (
+        <>
+          <Menu.Item disabled={busy} title={t.forcedMuteScope} onClick={() => void apply(false)}>
+            {member.micMuted ? t.liftMute : t.forceMute}
+          </Menu.Item>
+          {channelId && (
+            <Menu.Item disabled={busy} onClick={() => void apply(true)}>
+              {t.removeFromVoice}
             </Menu.Item>
-            {channelId && (
-              <Menu.Item disabled={busy} onClick={() => void apply(true)}>
-                {t.removeFromVoice}
-              </Menu.Item>
-            )}
-            {onModerate && (
-              <Menu.Item disabled={busy} onClick={onModerate}>
-                {t.moderation}
-              </Menu.Item>
-            )}
-          </>
-        ) : (
-          <Menu.Item disabled>{loaded ? t.noModerationActions : t.loadingParticipants}</Menu.Item>
-        )}
-      </RowMenu>
-      <output className="sr-only">{notice}</output>
-    </>
+          )}
+        </>
+      ) : !loaded || !onModerate ? (
+        <Menu.Item disabled>{loaded ? t.noModerationActions : t.loadingParticipants}</Menu.Item>
+      ) : null}
+      {onModerate && (
+        <Menu.Item disabled={busy} onClick={onModerate}>
+          {t.moderation}
+        </Menu.Item>
+      )}
+    </RowMenu>
   );
 }
 

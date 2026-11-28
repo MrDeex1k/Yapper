@@ -699,6 +699,9 @@ h1 {
   color: var(--muted);
   margin: 10px 2px 0;
 }
+output.composer-hint:empty {
+  margin: 0;
+}
 .inline-panel {
   border: 1px solid var(--line);
   background: var(--panel);

@@ -71,11 +71,9 @@ impl Yapper {
         if event.is_held
             || key.modifiers != Modifiers::default()
             || !window.is_window_active()
-            || self
-                .message_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+            || [&self.message_input, &self.staff_search]
+                .iter()
+                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
         {
             return;
         }

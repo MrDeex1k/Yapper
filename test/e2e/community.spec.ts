@@ -525,6 +525,60 @@ test("delivers a message between sessions and restores history after reload", as
   }
 });
 
+test("reports message moderation failures and opens moderation for a banned author", async ({
+  page,
+  browser,
+}) => {
+  await openOwner(page);
+  const origin = new URL(page.url()).origin;
+  const code = await inviteGuests(page, 1);
+  const context = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  try {
+    const guest = await context.newPage();
+    const nickname = unique("Moderated author");
+    await join(guest, nickname, code);
+    const chat = guest.getByRole("textbox", { name: en.messagePlaceholder });
+    const message = unique("Retained message");
+    await chat.fill(message);
+    await chat.press("Enter");
+    const row = page.getByRole("article").filter({ hasText: message });
+    const trigger = row.getByRole("button", { name: `${en.participantActions}: ${nickname}` });
+    const loadParticipant = (url: URL) =>
+      url.pathname === "/api/v1/participants" && url.searchParams.has("target");
+    await page.route(
+      loadParticipant,
+      (route) =>
+        route.fulfill({
+          status: 503,
+          json: { code: "service_unavailable" },
+        }),
+      { times: 1 },
+    );
+    await trigger.click();
+    await expect(page.getByRole("alert")).toHaveText(en.errorUnavailable);
+    await page.keyboard.press("Escape");
+
+    await trigger.click();
+    await page.getByRole("menuitem", { name: en.forceMute }).click();
+    await expect(page.getByRole("status").filter({ hasText: en.moderationSaved })).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    const { participant } = await (await guest.request.get("/api/v1/me")).json();
+    const { token } = await (await page.request.get("/api/auth/token")).json();
+    const ban = await page.request.post(`/api/v1/participants/${participant.id}/moderate`, {
+      headers: { Origin: origin, Authorization: `Bearer ${token}` },
+      data: { action: "ban" },
+    });
+    expect(ban.ok()).toBe(true);
+    await trigger.click();
+    await page.getByRole("menuitem", { name: en.moderation, exact: true }).click();
+    const moderation = page.getByRole("region", { name: en.moderation });
+    await expect(moderation.getByRole("button", { name: en.unban })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 test("refreshes an open moderation audit after a scoped voice removal", async ({
   page,
   browser,

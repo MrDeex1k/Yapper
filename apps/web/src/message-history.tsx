@@ -5,7 +5,7 @@ import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
 import { api } from "./api";
 import { errorText } from "./errors";
-import { MemberMenu } from "./server-actions";
+import { MemberMenu, type ModerationNotice } from "./server-actions";
 import { isStaff } from "./moderation-panel";
 
 const timeFormatters = {
@@ -26,6 +26,8 @@ export function MessageHistory({
   onLoadOlder,
   onChanged,
   onModerate,
+  onModerationError,
+  onModerationNotice,
 }: {
   items: Message[];
   user: CurrentUser;
@@ -39,6 +41,8 @@ export function MessageHistory({
   onLoadOlder: () => void;
   onChanged: (channel: string) => void;
   onModerate: (id: string) => void;
+  onModerationError: (error: unknown) => void;
+  onModerationNotice: (notice: ModerationNotice | null) => void;
 }) {
   const t = messages[locale];
   const history = useRef<HTMLElement>(null);
@@ -96,6 +100,8 @@ export function MessageHistory({
           locked={locked}
           onChanged={onChanged}
           onModerate={onModerate}
+          onModerationError={onModerationError}
+          onModerationNotice={onModerationNotice}
         />
       ))}
     </section>
@@ -118,6 +124,8 @@ function MessageRow({
   locked,
   onChanged,
   onModerate,
+  onModerationError,
+  onModerationNotice,
 }: {
   message: Message;
   locale: Locale;
@@ -127,6 +135,8 @@ function MessageRow({
   locked: boolean;
   onChanged: (channel: string) => void;
   onModerate: (id: string) => void;
+  onModerationError: (error: unknown) => void;
+  onModerationNotice: (notice: ModerationNotice | null) => void;
 }) {
   const t = messages[locale];
   const staff = isStaff(actor);
@@ -187,7 +197,8 @@ function MessageRow({
                 identity={message.authorId}
                 name={message.nickname}
                 locale={locale}
-                onError={setError}
+                onError={onModerationError}
+                onNotice={onModerationNotice}
                 onModerate={() => onModerate(message.authorId)}
               />
             )}

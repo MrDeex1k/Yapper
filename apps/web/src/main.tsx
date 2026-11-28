@@ -39,7 +39,13 @@ import { CatalogPanel, groupedChannels } from "./catalog-panel";
 import { ModerationPanel, isStaff } from "./moderation-panel";
 import { MessageHistory } from "./message-history";
 import { AdmissionPanel } from "./admission-panel";
-import { CategoryRowMenu, ChannelRowMenu, RolesPanel, MemberMenu } from "./server-actions";
+import {
+  CategoryRowMenu,
+  ChannelRowMenu,
+  RolesPanel,
+  MemberMenu,
+  type ModerationNotice,
+} from "./server-actions";
 import { AccountFields, StaffSignIn } from "./staff-sign-in";
 import brandIcon from "./assets/yapper-icon.jpg";
 import "./style.css";
@@ -419,6 +425,7 @@ function Conversation({
   const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
   const [error, setError] = useState<unknown>(null);
   const [panel, setPanel] = useState<ConversationPanel | null>(null);
+  const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
   const [channelsOpen, setChannelsOpen] = useState(false);
   const channelToggle = useRef<HTMLButtonElement>(null);
@@ -456,6 +463,10 @@ function Conversation({
   function moderate(target: string) {
     setModerationTarget((previous) => ({ id: target, request: previous.request + 1 }));
     setPanel("moderation");
+  }
+  function updateModerationNotice(notice: ModerationNotice | null) {
+    if (notice === null) setError(null);
+    setModerationNotice(notice);
   }
   function switchChannel(nextChannelId: string) {
     closeChannels();
@@ -505,6 +516,7 @@ function Conversation({
         onPanel={togglePanel}
         onChanged={refreshCommunity}
         onError={setError}
+        onModerationNotice={updateModerationNotice}
         kicked={conversation.status === "kicked"}
       />
       <WorkspaceProfile
@@ -543,8 +555,11 @@ function Conversation({
           user={user}
           locale={locale}
           onModerate={moderate}
+          onModerationError={setError}
+          onModerationNotice={updateModerationNotice}
         />
         <div className="composer-area">
+          <output className="composer-hint">{moderationNotice && t[moderationNotice]}</output>
           {(error ?? conversation.error) !== null && (
             <p role="alert" className="error-message">
               {errorText(error ?? conversation.error, locale)}
@@ -755,6 +770,7 @@ function ConversationSidebar({
   onPanel,
   onChanged,
   onError,
+  onModerationNotice,
 }: {
   sidebarRef: React.Ref<HTMLElement>;
   user: CurrentUser;
@@ -769,6 +785,7 @@ function ConversationSidebar({
   onPanel: (panel: ConversationPanel) => void;
   onChanged: () => Promise<void>;
   onError: (error: unknown) => void;
+  onModerationNotice: (notice: ModerationNotice | null) => void;
 }) {
   const t = messages[locale];
   const toolsRef = useRef<HTMLDetailsElement>(null);
@@ -914,6 +931,7 @@ function ConversationSidebar({
                                   name={person.name}
                                   locale={locale}
                                   onError={onError}
+                                  onNotice={onModerationNotice}
                                 />
                               </li>
                             ))}

@@ -202,16 +202,10 @@ extension CommunityClient {
                 let data = try await request("/api/v1/" + path, body: body, method: method)
                 struct Invitation: Decodable { let token: String }
                 let token = option.key == "invite" ? try JSONDecoder().decode(Invitation.self, from: data).token : nil
-                if option.key == "removeFromVoice" {
-                    struct Removal: Decodable { let removed: Bool }
-                    if try !JSONDecoder().decode(Removal.self, from: data).removed {
-                        completion(StaffResult(error: "voiceTargetGone"))
-                        try await refreshMembership()
-                        return
-                    }
-                }
+                struct Removal: Decodable { let removed: Bool }
+                let removal = option.key == "removeFromVoice" ? try JSONDecoder().decode(Removal.self, from: data) : nil
                 if path == "admission" { setAdmission(option.key == "open") }
-                completion(StaffResult(value: token))
+                completion(StaffResult(value: token, error: removal?.removed == false ? "voiceTargetGone" : nil))
             } catch { completion(StaffResult(error: (error as? ServiceError)?.code ?? "network_error")); return }
             try await refreshMembership()
         }

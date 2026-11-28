@@ -444,6 +444,8 @@ test("chat shows the empty state only after the new channel's history resolves e
         onLoadOlder={conversation.loadOlder}
         onChanged={conversation.refresh}
         onModerate={() => {}}
+        onModerationError={() => {}}
+        onModerationNotice={() => {}}
         archived={false}
         locked={false}
         user={user}

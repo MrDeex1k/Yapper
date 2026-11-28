@@ -66,6 +66,15 @@ async fn interact(
         let snapshot = work.snapshot.borrow_and_update().clone();
         let voice = work.voice.borrow_and_update().clone();
         let selected = *work.selected.borrow();
+        let selected = if selected.is_some_and(|id| {
+            !channel_entries(&snapshot)
+                .any(|entry| entry.id == id && matches!(entry.kind, Kind::Text))
+        }) {
+            work.selected.send_replace(None);
+            None
+        } else {
+            selected
+        };
         model.update(&snapshot);
         terminal
             .draw(|frame| model.draw(frame, &snapshot, &voice, *language, shortcuts, selected))?;
@@ -436,12 +445,15 @@ impl App {
         ])
         .areas(area);
         let history_data = &snapshot.history;
-        if selected != history_data.channel && !matches!(snapshot.link, Link::Removed(_)) {
+        if selected.is_some()
+            && selected != history_data.channel
+            && !matches!(snapshot.link, Link::Removed(_))
+        {
             frame.render_widget(Paragraph::new(lang.label(Label::LoadingHistory)), title);
             return;
         }
-        let channel =
-            channel_entries(snapshot).find(|entry| Some(entry.id) == history_data.channel);
+        let channel = channel_entries(snapshot)
+            .find(|entry| Some(entry.id) == selected && selected == history_data.channel);
         let Some(channel) = channel else {
             frame.render_widget(Paragraph::new(lang.label(Label::SelectChannel)), title);
             return;

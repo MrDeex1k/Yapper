@@ -38,6 +38,20 @@ pub(crate) async fn launch(
         staff,
         ..Launcher::default()
     };
+    let result = interact(terminal, input, language, shortcuts, &mut model).await;
+    if !matches!(result, Ok(Some(_))) {
+        model.close().await;
+    }
+    result
+}
+
+async fn interact(
+    terminal: &mut DefaultTerminal,
+    input: &mut Input,
+    language: &mut Language,
+    shortcuts: &mut Shortcuts,
+    model: &mut Launcher,
+) -> io::Result<Option<Joined>> {
     loop {
         terminal.draw(|frame| model.draw(frame, *language, shortcuts))?;
         tokio::select! {
@@ -49,7 +63,7 @@ pub(crate) async fn launch(
                     }
                 }
                 Some(Event::Key(key)) if key.code == KeyCode::F(1) => language.switch(),
-                Some(event) if model.job.is_none() => model.input(event),
+                Some(event) if model.job.is_none() => model.input(event).await,
                 _ => {}
             },
             result = async {
@@ -73,8 +87,12 @@ pub(crate) async fn launch(
                             if matches!(error, Error::Denied | Error::Blocked) {
                                 model.server = Some((session.server.clone(), installation));
                                 model.pending = None;
-                                // Re-admission uses the rejected cookie so Go can still enforce bans.
-                                model.previous = Some(session);
+                                if session.is_account() {
+                                    session.sign_out().await;
+                                } else {
+                                    // Re-admission uses the rejected cookie so Go can still enforce bans.
+                                    model.previous = Some(session);
+                                }
                             } else {
                                 model.pending = Some((session, installation, storage));
                             }
@@ -84,9 +102,6 @@ pub(crate) async fn launch(
                 }
             },
         }
-    }
-    if let Some(job) = model.job {
-        job.abort();
     }
     Ok(None)
 }
@@ -122,7 +137,27 @@ enum Outcome {
 }
 
 impl Launcher {
-    fn input(&mut self, event: Event) {
+    async fn close(&mut self) {
+        if let Some(job) = self.job.take() {
+            // An initial staff sign-in can produce a session while the launcher is closing.
+            if self.staff && self.server.is_some() && self.pending.is_none() {
+                if let Ok(Ok(Outcome::Membership { session, .. })) = job.await {
+                    session.sign_out().await;
+                }
+            } else {
+                job.abort();
+            }
+        }
+        self.discard_pending().await;
+    }
+
+    async fn discard_pending(&mut self) {
+        if let Some((session, _, _)) = self.pending.take() {
+            session.sign_out().await;
+        }
+    }
+
+    async fn input(&mut self, event: Event) {
         match event {
             Event::Key(key) => match key.code {
                 KeyCode::Enter => self.submit(),
@@ -139,7 +174,7 @@ impl Launcher {
                 }
                 KeyCode::Esc => {
                     self.server = None;
-                    self.pending = None;
+                    self.discard_pending().await;
                     self.previous = None;
                     self.notice = None;
                     self.temporary = false;
