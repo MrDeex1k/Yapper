@@ -579,14 +579,39 @@ func TestSelfHostedReplayGate(t *testing.T) {
 		apply(community.Unmute)
 		restored := grantFor(true)
 		join(restored, true)
-		if err := store.ArchiveChannel(ctx, owner.ID, channel); err != nil {
+		archived, err := store.ArchiveChannel(ctx, owner.ID, channel)
+		if err != nil {
 			t.Fatal(err)
 		}
-		service.reconcileOnce(ctx)
+		service.FinishRevocations(ctx, archived)
 		requireRemoved(t, ctx, service, channel, restored.Identity)
 		if _, err := service.Grant(ctx, speaker, channel, "", "", ""); !errors.Is(err, community.ErrDenied) {
 			t.Fatalf("archived channel admitted a grant: %v", err)
 		}
+		if err := store.SaveChannel(ctx, owner.ID, "", "voice to delete", "voice", ""); err != nil {
+			t.Fatal(err)
+		}
+		channels, err := store.Channels(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range channels {
+			if candidate.Name == "voice to delete" {
+				channel = candidate.ID
+				break
+			}
+		}
+		removed := grantFor(true)
+		join(removed, true)
+		pending, err := store.DeleteChannel(ctx, owner.ID, channel)
+		if err != nil || len(pending) != 1 {
+			t.Fatalf("voice deletion cleanup: %+v, %v", pending, err)
+		}
+		if _, err := service.Grant(ctx, speaker, channel, "", "", ""); !errors.Is(err, community.ErrDenied) {
+			t.Fatalf("deleted channel admitted a grant: %v", err)
+		}
+		service.reconcileOnce(ctx)
+		requireRemoved(t, ctx, service, channel, removed.Identity)
 	})
 	t.Log("Real LiveKit accepts a revoked token directly; Yapper ingress rejects it and closes the previous connection.")
 }

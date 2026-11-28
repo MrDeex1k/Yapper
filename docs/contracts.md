@@ -35,6 +35,8 @@ Only owners may change admission or manage invitations. `POST /api/v1/admission`
 
 `GET /api/v1/me` includes ordered categories and channels. A channel exposes its category UUID (empty when uncategorized) and archival state. Owners can create and rename categories, move them up/down, and create, rename, move, categorize, and archive text or voice channels. Channel moves are relative to others of the same kind in the same category. Archiving preserves IDs and text history, rejects new messages/grants and revokes live media in that channel.
 
+`POST /api/v1/channels/{id}/delete` permanently removes an active or archived channel and its stored messages from the live database. Only the owner may call it. It returns `200 {"saved":true}` when the channel is already absent so an owner can retry safely. Moderation audit entries retain their action metadata and lose references to deleted messages. Voice grants stop authorizing immediately, and pending LiveKit removals survive the database deletion so they can be retried.
+
 `catalog.changed` is a version 1 event with an empty payload. Refresh `/api/v1/me` on that event and on `ready` to cover changes while disconnected.
 
 ## Membership and moderation

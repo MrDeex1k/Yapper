@@ -90,7 +90,7 @@ test("loads, refreshes, creates and revokes invitations", async ({ page, browser
   await expect(code).toBeHidden();
 });
 
-test("validates channel changes, protects drafts and retries a failed save", async ({ page }) => {
+test("protects channel drafts and retries failed saves and archives", async ({ page }) => {
   await openOwner(page);
   await openTool(page, en.manageChannels);
   const panel = page.getByRole("region", { name: en.manageChannels });
@@ -155,10 +155,52 @@ test("validates channel changes, protects drafts and retries a failed save", asy
   await expect(
     form.getByRole("combobox", { name: en.category }).locator("option:checked"),
   ).toHaveText(category);
-  await panel.getByRole("button", { name: en.archiveChannel }).click();
-  await expect(panel.getByText(en.confirmArchive)).toBeVisible();
-  await panel.getByRole("button", { name: en.archiveChannel }).click();
+  const archivePath = `${channelsPath}/${await chooser.inputValue()}/archive`;
+  let archiveRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === archivePath) {
+      archiveRequests++;
+    }
+  });
+
+  await page.setViewportSize({ width: 390, height: 640 });
+  const archive = panel.getByRole("button", { name: en.archiveChannel });
+  const confirmation = page.getByRole("alertdialog", { name: en.confirmArchive });
+  const confirm = confirmation.getByRole("button", { name: en.archiveChannel });
+  await archive.click();
+  await expect(confirmation).toBeInViewport({ ratio: 1 });
+  await expect(confirmation.getByText(en.archiveVoiceDescription)).toBeVisible();
+  await expect(confirmation.getByRole("button", { name: en.cancel })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toBeHidden();
+  await expect(chooser).toBeFocused();
+  expect(archiveRequests).toBe(0);
+
+  await archive.click();
+  let releaseFailure!: () => void;
+  const allowFailure = new Promise<void>((resolve) => {
+    releaseFailure = resolve;
+  });
+  await page.route(
+    `**${archivePath}`,
+    async (route) => {
+      await allowFailure;
+      await route.fulfill({ status: 503, json: {} });
+    },
+    { times: 1 },
+  );
+  try {
+    await confirm.click();
+    await expect(confirmation.getByRole("button", { name: en.archivingChannel })).toBeDisabled();
+  } finally {
+    releaseFailure();
+  }
+  await expect(confirmation.getByRole("alert")).toHaveText(en.errorUnavailable);
+  await Promise.all([page.waitForResponse(apiResponse("POST", archivePath, 200)), confirm.click()]);
+  await expect(confirmation).toBeHidden();
   await expect(chooser.locator("option:checked")).toHaveText(`${renamed} (${en.archived})`);
+  await expect(chooser).toBeFocused();
+  expect(archiveRequests).toBe(2);
 });
 
 test("opens the specific channel editor from its context menu", async ({ page }) => {
@@ -183,6 +225,168 @@ test("opens the specific channel editor from its context menu", async ({ page })
   await page.getByRole("button", { name: "Lounge", exact: true }).click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: en.manageChannels })).toHaveCount(0);
   await expect(name).toHaveValue("Unsaved channel name");
+});
+
+test("archives a text channel and permanently deletes it for connected clients", async ({
+  page,
+  browser,
+}) => {
+  await openOwner(page);
+  await openTool(page, en.manageChannels);
+  const panel = page.getByRole("region", { name: en.manageChannels });
+  const form = panel.locator("#channel-editor");
+  const name = unique("Disposable channel");
+  await form.getByLabel(en.channelName).fill(name);
+  await form.getByRole("button", { name: en.create, exact: true }).click();
+  const channel = page.getByRole("button", { name, exact: true });
+  await expect(channel).toBeVisible();
+  await panel.getByRole("button", { name: en.close, exact: true }).click();
+  await channel.click();
+  const composer = page.getByRole("textbox", { name: en.messagePlaceholder });
+  await expect(composer).toHaveAttribute("placeholder", `${en.messagePlaceholder} #${name}`);
+  const channelId = new URL(page.url()).searchParams.get("channel");
+  expect(channelId).toBeTruthy();
+  const deletePath = `${channelsPath}/${channelId}/delete`;
+  const message = unique("Archived history");
+  await composer.fill(message);
+  await composer.press("Enter");
+  await expect(page.getByText(message, { exact: true })).toBeVisible();
+
+  const origin = new URL(page.url()).origin;
+  const code = await inviteGuests(page, 1);
+  const context = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  try {
+    const guest = await context.newPage();
+    await join(guest, unique("Archive reader"), code);
+    await guest.getByRole("button", { name, exact: true }).click();
+    await expect(guest.getByText(message, { exact: true })).toBeVisible();
+    const denied = await guest.request.post(deletePath, { headers: { Origin: origin }, data: {} });
+    expect(denied.status()).toBe(403);
+
+    await channel.click({ button: "right" });
+    await page.getByRole("menuitem", { name: en.manageChannels }).click();
+    await panel.getByRole("button", { name: en.archiveChannel }).click();
+    await page
+      .getByRole("alertdialog", { name: en.confirmArchive })
+      .getByRole("button", { name: en.archiveChannel })
+      .click();
+    await expect(guest.getByText(en.archivedNotice)).toBeVisible();
+    await expect(guest.getByText(message, { exact: true })).toBeVisible();
+    await expect(guest.getByRole("textbox", { name: en.messagePlaceholder })).toBeHidden();
+
+    const deleteButton = panel.getByRole("button", { name: en.deleteChannel });
+    const confirmation = page.getByRole("alertdialog", { name: en.confirmDeleteChannel });
+    await deleteButton.click();
+    await expect(confirmation).toBeInViewport({ ratio: 1 });
+    await expect(confirmation.getByText(name, { exact: true })).toBeVisible();
+    await confirmation.getByRole("button", { name: en.cancel }).click();
+    await expect(confirmation).toBeHidden();
+    await expect(guest.getByText(message, { exact: true })).toBeVisible();
+
+    await deleteButton.click();
+    await Promise.all([
+      page.waitForResponse(apiResponse("POST", deletePath, 200)),
+      confirmation.getByRole("button", { name: en.deleteChannel }).click(),
+    ]);
+    await expect(confirmation).toBeHidden();
+    await expect(panel.getByRole("combobox", { name: en.channel, exact: true })).toHaveValue("");
+    await expect(guest.getByRole("button", { name: "general", exact: true })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(guest.getByText(message, { exact: true })).toBeHidden();
+    await expect(guest.getByRole("button", { name, exact: true })).toHaveCount(0);
+    const history = await guest.request.get(`${channelsPath}/${channelId}/timeline`);
+    expect(history.ok()).toBe(true);
+    expect((await history.json()).messages).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("opens staff sign-in for guests and verifies a newly provisioned moderator account", async ({
+  page,
+  browser,
+  browserName,
+}) => {
+  await openOwner(page);
+  await openTool(page, en.moderation);
+  const panel = page.getByRole("region", { name: en.moderation });
+  await panel.locator("summary").filter({ hasText: en.provisionModerator }).click();
+  const username = `Mod_${randomUUID().slice(0, 8)}`;
+  const password = randomUUID();
+  await panel.getByLabel(en.username, { exact: true }).fill(username);
+  await panel.getByLabel(en.password, { exact: true }).fill("too short");
+  await panel.getByRole("button", { name: en.create, exact: true }).click();
+  await expect(panel.getByRole("alert")).toHaveText(en.moderatorPasswordInvalid);
+  await panel.getByLabel(en.password, { exact: true }).fill(password);
+  await Promise.all([
+    page.waitForResponse(apiResponse("POST", "/api/v1/moderators", 200)),
+    panel.getByRole("button", { name: en.create, exact: true }).click(),
+  ]);
+  await expect(panel.getByRole("status")).toContainText(en.moderatorAccountReady);
+  await expect(panel.getByRole("status")).toContainText(username);
+  await panel.getByLabel(en.username, { exact: true }).fill(username);
+  await panel.getByLabel(en.password, { exact: true }).fill(randomUUID());
+  await Promise.all([
+    page.waitForResponse(apiResponse("POST", "/api/v1/moderators", 409)),
+    panel.getByRole("button", { name: en.create, exact: true }).click(),
+  ]);
+  await expect(panel.getByRole("alert")).toHaveText(en.moderatorUsernameConflict);
+
+  const code = await inviteGuests(page, 1);
+  const context = await browser.newContext({
+    baseURL: new URL(page.url()).origin,
+    locale: "en-US",
+    viewport: { width: 390, height: 640 },
+  });
+  try {
+    const guest = await context.newPage();
+    await guest.goto("/");
+    const nickname = unique("Moderator guest");
+    await guest.getByLabel(en.nickname, { exact: true }).fill(nickname);
+    await guest.getByLabel(en.invitation, { exact: true }).fill(code);
+    await guest.getByRole("button", { name: en.joinAction }).click();
+    const draft = guest.getByRole("textbox", { name: en.messagePlaceholder });
+    await draft.fill("Guest draft");
+    const drawer = guest.getByRole("button", { name: `${en.channels}: general` });
+    await drawer.click();
+    const signIn = guest.getByRole("button", { name: en.staffSignIn });
+    const dialog = guest.getByRole("dialog", { name: en.staffSignIn });
+    await signIn.click();
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await dialog.getByRole("button", { name: en.cancel }).click();
+    await expect(dialog).toBeHidden();
+    await expect(signIn).toBeFocused();
+    await expect(draft).toHaveValue("Guest draft");
+
+    // AUTH limits username sign-ins for the shared loopback address.
+    if (browserName !== "chromium") return;
+    await signIn.click();
+    await dialog.getByLabel(en.username, { exact: true }).fill(username);
+    await dialog.getByLabel(en.password, { exact: true }).fill(password);
+    await Promise.all([
+      guest.waitForResponse(apiResponse("POST", "/api/auth/sign-in/username", 200)),
+      dialog.getByRole("button", { name: en.signIn, exact: true }).click(),
+    ]);
+    await expect(dialog).toBeHidden();
+    await drawer.click();
+    await expect(guest.locator("#workspace-profile")).toContainText(en.moderator);
+    await openTool(guest, en.moderation);
+    await expect(guest.getByRole("region", { name: en.moderation })).toBeVisible();
+    await expect(guest.locator("summary").filter({ hasText: en.provisionModerator })).toHaveCount(
+      0,
+    );
+
+    await drawer.click();
+    await guest.getByRole("button", { name: en.signOut }).click();
+    await expect(guest.getByRole("button", { name: en.staffSignIn })).toBeVisible();
+    await guest.reload();
+    await drawer.click();
+    await expect(guest.locator("#workspace-profile")).toContainText(nickname);
+  } finally {
+    await context.close();
+  }
 });
 
 test("delivers a message between sessions and restores history after reload", async ({

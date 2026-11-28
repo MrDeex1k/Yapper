@@ -174,7 +174,7 @@ let readChangesOverride:
   | ((channel: string, revision: number) => Promise<{ changes: typeof changes }>)
   | undefined;
 let changes: { id: string; revision: number; message: typeof sample | null }[] = [];
-const { restoreAccount, login } = await import("../src/api");
+const { restoreAccount, login, request: requestFromServer } = await import("../src/api");
 const readMembers = mock(async (): Promise<MemberPage> => ({ members: [], next: "" }));
 const readAudit = mock(async () => ({ events: [] }));
 const readTimeline = mock(async (channel: string) => ({
@@ -277,6 +277,36 @@ for (const { path, run } of [
     }
   });
 }
+
+test("a failed staff sign-in keeps guest requests on the guest session", async () => {
+  const membershipStarted = Promise.withResolvers<void>();
+  const membership = Promise.withResolvers<Response>();
+  const guest = { participant: { id: "guest" }, account: false };
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (path, init) => {
+    if (path === "/api/auth/token") return Response.json({ token: "staff-token" });
+    if (path === "/api/v1/me") {
+      if (new Headers(init?.headers).get("Authorization") === "Bearer staff-token") {
+        membershipStarted.resolve();
+        return membership.promise;
+      }
+      return Response.json(guest);
+    }
+    return Response.json({});
+  });
+  const signIn = login("moderator", "password");
+  try {
+    await membershipStarted.promise;
+    expect(await requestFromServer("/api/v1/me")).toEqual(guest);
+    membership.resolve(Response.json({ code: "service_unavailable" }, { status: 503 }));
+    await expect(signIn).rejects.toBeInstanceOf(Error);
+    expect(fetchMock).toHaveBeenCalledWith("/api/auth/sign-out", expect.anything());
+    expect(await requestFromServer("/api/v1/me")).toEqual(guest);
+  } finally {
+    membership.resolve(Response.json({}, { status: 503 }));
+    await signIn.catch(() => undefined);
+    fetchMock.mockRestore();
+  }
+});
 
 test("moderation retries a failed participant directory independently of the audit", async () => {
   const container = document.createElement("div");

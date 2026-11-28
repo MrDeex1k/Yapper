@@ -111,6 +111,15 @@ func (s *Service) Revoke(ctx context.Context, participantID string) error {
 
 // FinishRevocations removes the exact grants invalidated by a community transaction.
 func (s *Service) FinishRevocations(ctx context.Context, sessions []community.MediaSession) {
+	s.finishRemovals(ctx, sessions, s.store.ForgetVoice)
+}
+
+// FinishPendingRemovals performs the cleanup already queued by a channel deletion.
+func (s *Service) FinishPendingRemovals(ctx context.Context, sessions []community.MediaSession) {
+	s.finishRemovals(ctx, sessions, s.store.ForgetVoiceRemoval)
+}
+
+func (s *Service) finishRemovals(ctx context.Context, sessions []community.MediaSession, forget func(context.Context, string) error) {
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	for _, session := range sessions {
@@ -118,7 +127,7 @@ func (s *Service) FinishRevocations(ctx context.Context, sessions []community.Me
 			return
 		}
 		if s.remove(bounded, session) == nil {
-			_ = s.store.ForgetVoice(bounded, session.Identity)
+			_ = forget(bounded, session.Identity)
 		}
 	}
 }

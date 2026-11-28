@@ -60,16 +60,21 @@ function fetchAccount<T>(
   });
 }
 
-async function refreshAccount() {
+async function readAccountToken() {
   const body = await fetchAccount("/api/auth/token", {}, (response) => {
-    if (!response.ok) {
-      token = null;
-      throw new APIError("access_denied", response.status);
-    }
+    if (!response.ok) throw new APIError("access_denied", response.status);
     return response.json() as Promise<{ token: string }>;
   });
-  token = body.token;
-  refreshedAt = Date.now();
+  return body.token;
+}
+async function refreshAccount() {
+  try {
+    token = await readAccountToken();
+    refreshedAt = Date.now();
+  } catch (error) {
+    if (error instanceof APIError) token = null;
+    throw error;
+  }
 }
 export async function restoreAccount() {
   const session = await fetchAccount("/api/auth/get-session", {}, (response) => {
@@ -86,13 +91,22 @@ export async function request<T>(
   method = body === undefined ? "GET" : "POST",
 ): Promise<T> {
   if (token && Date.now() - refreshedAt > 240000) await refreshAccount();
+  return requestWithToken<T>(path, body, signal, method, token);
+}
+function requestWithToken<T>(
+  path: string,
+  body: unknown,
+  signal: AbortSignal | undefined,
+  method: string,
+  accountToken: string | null,
+): Promise<T> {
   return withDeadline(10000, signal, async (requestSignal) => {
     const response = await fetch(path, {
       method,
       credentials: "same-origin",
       headers: {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(accountToken ? { Authorization: `Bearer ${accountToken}` } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: requestSignal,
@@ -102,7 +116,7 @@ export async function request<T>(
     return result;
   });
 }
-export async function login(username: string, password: string) {
+export async function login(username: string, password: string): Promise<CurrentUser> {
   await fetchAccount(
     "/api/auth/sign-in/username",
     {
@@ -111,11 +125,30 @@ export async function login(username: string, password: string) {
       body: JSON.stringify({ username, password }),
     },
     (response) => {
+      if (response.status === 429) throw new APIError("try_later", response.status);
+      if (response.status >= 500) throw new APIError("service_unavailable", response.status);
       if (!response.ok) throw new APIError("login_failed", response.status);
     },
     10000,
   );
-  await refreshAccount();
+  try {
+    const nextToken = await readAccountToken();
+    const user = await requestWithToken<CurrentUser>(
+      "/api/v1/me",
+      undefined,
+      undefined,
+      "GET",
+      nextToken,
+    );
+    token = nextToken;
+    refreshedAt = Date.now();
+    return user;
+  } catch (error) {
+    // Keep the guest session usable if AUTH succeeds but membership cannot load.
+    token = null;
+    await logout().catch(() => undefined);
+    throw error;
+  }
 }
 export async function logout() {
   await fetchAccount(
@@ -152,6 +185,7 @@ export const api = {
   moveChannel: (id: string, direction: -1 | 1) =>
     request(`/api/v1/channels/${id}/move`, { direction }),
   archiveChannel: (id: string) => request(`/api/v1/channels/${id}/archive`, {}),
+  deleteChannel: (id: string) => request(`/api/v1/channels/${id}/delete`, {}),
   timeline: (channelId: string, beforeSequence: number, signal: AbortSignal) =>
     request<HistoryPage>(
       `/api/v1/channels/${channelId}/timeline?before=${beforeSequence}`,

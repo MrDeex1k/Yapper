@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 	"uuid"
 )
@@ -104,7 +105,7 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, channel := range []Channel{text, voice} {
-		if err := s.ArchiveChannel(ctx, owner.ID, channel.ID); err != nil {
+		if _, err := s.ArchiveChannel(ctx, owner.ID, channel.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,5 +121,92 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 	history, err := s.History(ctx, text.ID, 0)
 	if err != nil || len(history) != 1 || history[0].ID != message.ID {
 		t.Fatalf("archived history: %+v, %v", history, err)
+	}
+}
+
+func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	channels, err := s.Channels(ctx)
+	if err != nil || len(channels) != 2 {
+		t.Fatalf("default channels: %+v, %v", channels, err)
+	}
+	text, voice := channels[0], channels[1]
+	if text.Kind != "text" {
+		text, voice = voice, text
+	}
+	if err := s.ProvisionModerator(ctx, owner.ID, "staff", func(context.Context) (string, error) {
+		return "moderator-subject", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	moderator, err := s.AccountIdentity(ctx, "moderator-subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteChannel(ctx, moderator.ID, text.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("moderator channel deletion: %v", err)
+	}
+	message, _, err := s.Send(ctx, moderator.ID, text.ID, uuid.New().String(), "redacted message")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteMessage(ctx, owner.ID, text.ID, message.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "live message"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ArchiveChannel(ctx, owner.ID, text.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := s.DeleteChannel(ctx, owner.ID, text.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, err := s.MessageChanges(ctx, text.ID, 0)
+	if err != nil || len(history) != 0 {
+		t.Fatalf("deleted channel changes: %+v, %v", history, err)
+	}
+	audit, err := s.Audit(ctx, owner.ID)
+	if err != nil || len(audit) != 2 || audit[0].Action != "delete_message" || audit[0].MessageID != nil {
+		t.Fatalf("retained moderation record: %+v, %v", audit, err)
+	}
+	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "denied"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("deleted channel send: %v", err)
+	}
+
+	remove := func(context.Context, MediaSession) error { return nil }
+	session, err := s.StartVoice(ctx, moderator, voice.ID, "", "", "", netip.Addr{}, remove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool.Exec(ctx, `ALTER TABLE media_removals
+		ADD FOREIGN KEY (channel_id) REFERENCES channels(id),
+		ADD FOREIGN KEY (participant_id) REFERENCES participants(id)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool.Exec(ctx, "INSERT INTO media_removals VALUES('pending',$1,$2)", moderator.ID, voice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	removals, err := s.DeleteChannel(ctx, owner.ID, voice.ID)
+	if err != nil || len(removals) != 1 || removals[0].Identity != session.Identity {
+		t.Fatalf("deleted voice grants: %+v, %v", removals, err)
+	}
+	pending, err := s.PendingVoiceRemovals(ctx)
+	if err != nil || len(pending) != 2 || !slices.ContainsFunc(pending, func(removal MediaSession) bool {
+		return removal.Identity == "pending" && removal.ChannelID == voice.ID
+	}) {
+		t.Fatalf("durable voice cleanup: %+v, %v", pending, err)
+	}
+	if _, err := s.VoiceSession(ctx, session.Identity); !errors.Is(err, ErrDenied) {
+		t.Fatalf("deleted voice session: %v", err)
+	}
+	if channels, err := s.Channels(ctx); err != nil || len(channels) != 0 {
+		t.Fatalf("catalog after deletions: %+v, %v", channels, err)
 	}
 }

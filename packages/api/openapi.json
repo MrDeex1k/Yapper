@@ -1140,6 +1140,59 @@
         ]
       }
     },
+    "/api/v1/channels/{id}/delete": {
+      "post": {
+        "operationId": "deleteChannel",
+        "responses": {
+          "200": {
+            "description": "Channel and stored messages deleted, or channel already absent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSaved"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner or origin authorization failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "security": [
+          {
+            "accountJWT": []
+          }
+        ]
+      }
+    },
     "/api/v1/participants": {
       "get": {
         "operationId": "listMembers",

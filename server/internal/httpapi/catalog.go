@@ -16,6 +16,7 @@ func (a *CommunityAPI) catalogRoutes() {
 	a.mux.HandleFunc("PATCH /api/v1/channels/{id}", a.patchChannel)
 	a.mux.HandleFunc("POST /api/v1/channels/{id}/move", a.moveChannel)
 	a.mux.HandleFunc("POST /api/v1/channels/{id}/archive", a.archiveChannel)
+	a.mux.HandleFunc("POST /api/v1/channels/{id}/delete", a.deleteChannel)
 }
 
 func validCatalogName(value string) bool {
@@ -129,7 +130,28 @@ func (a *CommunityAPI) archiveChannel(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_request")
 		return
 	}
-	a.catalogResult(w, a.store.ArchiveChannel(r.Context(), p.participant.ID, id))
+	sessions, err := a.store.ArchiveChannel(r.Context(), p.participant.ID, id)
+	if err == nil && a.config.Media != nil {
+		a.config.Media.FinishRevocations(r.Context(), sessions)
+	}
+	a.catalogResult(w, err)
+}
+
+func (a *CommunityAPI) deleteChannel(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.require(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if !validID(id) {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	sessions, err := a.store.DeleteChannel(r.Context(), p.participant.ID, id)
+	if err == nil && a.config.Media != nil {
+		a.config.Media.FinishPendingRemovals(r.Context(), sessions)
+	}
+	a.catalogResult(w, err)
 }
 
 func (a *CommunityAPI) catalogResult(w http.ResponseWriter, err error) {

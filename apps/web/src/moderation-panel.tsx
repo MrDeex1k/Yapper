@@ -115,7 +115,7 @@ export function ModerationPanel({
     return () => controller.abort();
   }, [selected, generation, selectionKey]);
 
-  async function change(submit: () => Promise<unknown>) {
+  async function change(submit: () => Promise<unknown>, onError?: (error: unknown) => void) {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -123,9 +123,9 @@ export function ModerationPanel({
     try {
       await submit();
       setReload((value) => value + 1);
-      setSaved(true);
+      setSaved(!onError);
     } catch (e) {
-      setError(e);
+      (onError ?? setError)(e);
     } finally {
       setBusy(false);
     }
@@ -255,50 +255,92 @@ function ModeratorForm({
 }: {
   locale: Locale;
   busy: boolean;
-  onSubmit: (submit: () => Promise<unknown>) => Promise<void>;
+  onSubmit: (submit: () => Promise<unknown>, onError: (error: unknown) => void) => Promise<void>;
 }) {
   const t = messages[locale];
+  const [createdUsername, setCreatedUsername] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const passwordInvalid = error instanceof APIError && error.code === "invalid_moderator_password";
+  const usernameConflict = error instanceof APIError && error.status === 409;
+  const message = passwordInvalid
+    ? t.moderatorPasswordInvalid
+    : usernameConflict
+      ? t.moderatorUsernameConflict
+      : errorText(error, locale);
   function provision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
+    const username = String(data.get("username"));
+    const password = String(data.get("password"));
+    const length = Array.from(password).length;
+    setCreatedUsername("");
+    setError(null);
+    if (length < 12 || length > 128) {
+      setError(new APIError("invalid_moderator_password", 400));
+      const passwordField = form.elements.namedItem("password");
+      if (passwordField instanceof HTMLInputElement) passwordField.focus();
+      return;
+    }
     void onSubmit(async () => {
-      const password = String(data.get("password"));
-      const length = Array.from(password).length;
-      if (length < 12 || length > 128) throw new APIError("invalid_request", 400);
-      await api.provisionModerator({ username: String(data.get("username")), password });
+      await api.provisionModerator({ username, password });
       form.reset();
-    });
+      setCreatedUsername(username);
+    }, setError);
   }
   return (
     <details>
       <summary>{t.provisionModerator}</summary>
       <form className="moderator-form" onSubmit={provision}>
-        <label>
-          {t.username}
-          <Input
-            name="username"
-            required
-            pattern="[a-zA-Z0-9_]{3,32}"
-            maxLength={32}
-            autoComplete="off"
-            disabled={busy}
-          />
-        </label>
-        <label>
-          {t.password}
-          <Input
-            name="password"
-            type="password"
-            required
-            autoComplete="new-password"
-            disabled={busy}
-          />
-        </label>
+        <div>
+          <label>
+            {t.username}
+            <Input
+              name="username"
+              required
+              pattern="[a-zA-Z0-9_]{3,32}"
+              maxLength={32}
+              autoComplete="off"
+              disabled={busy}
+              aria-invalid={usernameConflict}
+              aria-describedby={
+                usernameConflict ? "moderator-form-error" : "moderator-username-hint"
+              }
+            />
+          </label>
+          <p id="moderator-username-hint">{t.moderatorUsernameHint}</p>
+        </div>
+        <div>
+          <label>
+            {t.password}
+            <Input
+              name="password"
+              type="password"
+              required
+              autoComplete="new-password"
+              disabled={busy}
+              aria-invalid={passwordInvalid}
+              aria-describedby={
+                passwordInvalid ? "moderator-form-error" : "moderator-password-hint"
+              }
+            />
+          </label>
+          <p id="moderator-password-hint">{t.moderatorPasswordHint}</p>
+        </div>
         <Button type="submit" disabled={busy}>
           {t.create}
         </Button>
+        {error !== null && (
+          <p className="error-message" id="moderator-form-error" role="alert">
+            {message}
+          </p>
+        )}
       </form>
+      {createdUsername && (
+        <output>
+          {t.moderatorAccountReady} <strong>{createdUsername}</strong>
+        </output>
+      )}
       <p>{t.moderatorCredentialsNotice}</p>
     </details>
   );

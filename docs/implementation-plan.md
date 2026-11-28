@@ -62,6 +62,12 @@ The Web invitation panel uses TanStack Query for its owner-scoped list and refre
 
 Target branch: `feat/stage-2-community`. See the [work sequence](stage-2-plan.md#change-sequence) and the [acceptance record](evidence/stage-2-acceptance.md) for results and platform limits.
 
+### Channel and moderator administration follow-up
+
+Web is the first rollout for permanent channel deletion, explicit archive confirmation, and moderator provisioning and sign-in. The [v1 catalog contract](contracts.md#channel-catalog) supports installed clients without a protocol version change. The Electron development shell uses the Web renderer.
+
+The native rollout still needs owner confirmation and deletion in macOS, Android and iOS/iPadOS staff views, and owner catalog and moderator provisioning surfaces for Windows/Linux GPUI. Verify staff sign-in from an existing guest session and refreshed channel state in each client. The terminal client's current scope excludes staff administration. Adding those controls there requires extending its product scope.
+
 ## Stage 3 — Operational reliability and capacity
 
 **Goal:** make a deployed instance recoverable and measurable.

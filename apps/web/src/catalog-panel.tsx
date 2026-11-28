@@ -47,8 +47,8 @@ export function CatalogPanel({
   const category = catalog.categories.find((item) => item.id === categoryId);
   const categoryIndex = catalog.categories.findIndex((item) => item.id === categoryId);
 
-  async function change(action: () => Promise<unknown>) {
-    if (locked) return;
+  async function change(action: () => Promise<unknown>, onError = setError): Promise<boolean> {
+    if (locked) return false;
     setBusy(true);
     setSaved(false);
     setError(null);
@@ -56,8 +56,10 @@ export function CatalogPanel({
       await action();
       setSaved(true);
       await refresh();
+      return true;
     } catch (e) {
-      setError(e);
+      onError(e);
+      return false;
     } finally {
       setBusy(false);
     }

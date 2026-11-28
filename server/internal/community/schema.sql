@@ -56,9 +56,14 @@ CREATE TABLE IF NOT EXISTS media_sessions (
 
 CREATE TABLE IF NOT EXISTS media_removals (
  identity text PRIMARY KEY,
- participant_id uuid NOT NULL REFERENCES participants(id),
- channel_id uuid NOT NULL REFERENCES channels(id)
+ participant_id uuid NOT NULL,
+ channel_id uuid NOT NULL
 );
+-- Cleanup records use the original grant's identifiers even after deletion.
+-- Avoid locking the participant when transferring a grant during a channel deletion.
+ALTER TABLE media_removals
+ DROP CONSTRAINT IF EXISTS media_removals_channel_id_fkey,
+ DROP CONSTRAINT IF EXISTS media_removals_participant_id_fkey;
 
 CREATE TABLE IF NOT EXISTS categories (
  id uuid PRIMARY KEY,
