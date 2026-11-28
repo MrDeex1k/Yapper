@@ -22,6 +22,7 @@ pub enum Failure {
     Data,
     Voice,
     Microphone,
+    VoiceTargetGone,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +38,10 @@ pub struct Participant {
     pub id: String,
     pub nickname: String,
     pub role: String,
+    #[serde(default)]
+    pub banned: bool,
+    #[serde(default, rename = "micMuted")]
+    pub mic_muted: bool,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -358,7 +363,17 @@ impl Session {
         path: &str,
         body: Value,
     ) -> Result<(), Failure> {
-        self.send(method, path, Some(body)).await?;
+        let response = self.send(method, path, Some(body)).await?;
+        if path.ends_with("/remove-from-voice") {
+            #[derive(Deserialize)]
+            struct Removal {
+                removed: bool,
+            }
+            let outcome: Removal = response.json().await.map_err(|_| Failure::Data)?;
+            if !outcome.removed {
+                return Err(Failure::VoiceTargetGone);
+            }
+        }
         Ok(())
     }
 

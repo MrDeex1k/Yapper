@@ -77,6 +77,10 @@ impl Language {
                 "Credential store unavailable. F3 switches to a temporary session.",
                 "Magazyn poświadczeń jest niedostępny. F3 przełącza na sesję tymczasową.",
             ),
+            Error::VoiceTargetGone => self.text(
+                "This participant has already left this voice session.",
+                "Uczestnik opuścił już tę sesję głosową.",
+            ),
             Error::Voice => self.text(
                 "Voice connection ended. Join again to reconnect.",
                 "Połączenie głosowe zakończone. Dołącz ponownie, aby je wznowić.",

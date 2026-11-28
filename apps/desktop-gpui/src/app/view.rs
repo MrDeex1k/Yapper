@@ -465,21 +465,7 @@ impl Yapper {
                             .flex()
                             .justify_between()
                             .items_center()
-                            .child(title.to_owned())
-                            .when(staff, |row| {
-                                let categories = &admission.membership.categories;
-                                let index = categories
-                                    .iter()
-                                    .position(|item| item.id == id)
-                                    .unwrap_or(0);
-                                row.child(self.category_actions(
-                                    id,
-                                    title,
-                                    index,
-                                    categories.len(),
-                                    cx,
-                                ))
-                            }),
+                            .child(title.to_owned()),
                     );
                 }
                 rows.extend(entries);
@@ -490,6 +476,26 @@ impl Yapper {
         }
 
         if staff {
+            let categories = &admission.membership.categories;
+            if !categories.is_empty() {
+                groups.push(channel_group(
+                    copy.categories,
+                    categories.iter().enumerate().map(|(index, category)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().truncate().child(category.name.clone()))
+                            .child(self.category_actions(
+                                &category.id,
+                                &category.name,
+                                index,
+                                categories.len(),
+                                cx,
+                            ))
+                    }),
+                ));
+            }
             let archived = admission
                 .membership
                 .channels

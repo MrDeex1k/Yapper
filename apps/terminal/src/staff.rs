@@ -85,10 +85,10 @@ pub(crate) async fn manage(
     lang: Language,
     session: &Session,
     member: &Membership,
-    voice: &Status,
+    voice: &tokio::sync::watch::Receiver<Status>,
     selected: Option<Uuid>,
 ) -> io::Result<Option<bool>> {
-    let mut choices = root(member, voice, selected, lang);
+    let mut choices = root(member, &voice.borrow(), selected, lang);
     let mut error = None;
     loop {
         let Some(event) = choose(terminal, input, lang, &choices, error.take()).await? else {
@@ -113,7 +113,7 @@ pub(crate) async fn manage(
                     Ok(rows) => choices = rows,
                     Err(problem) => {
                         error = Some(problem);
-                        choices = root(member, voice, selected, lang);
+                        choices = root(member, &voice.borrow(), selected, lang);
                     }
                 }
             }
@@ -126,7 +126,7 @@ pub(crate) async fn manage(
                     Entry::Text(search) => {
                         choices = role_filters(search, lang);
                     }
-                    Entry::Cancel => choices = root(member, voice, selected, lang),
+                    Entry::Cancel => choices = root(member, &voice.borrow(), selected, lang),
                     Entry::Quit => return Ok(None),
                 }
             }
@@ -138,7 +138,7 @@ pub(crate) async fn manage(
                 Ok(rows) => choices = rows,
                 Err(problem) => {
                     error = Some(problem);
-                    choices = root(member, voice, selected, lang);
+                    choices = root(member, &voice.borrow(), selected, lang);
                 }
             },
             Action::Change {
@@ -155,17 +155,23 @@ pub(crate) async fn manage(
                             }
                         }
                         Entry::Cancel => {
-                            choices = root(member, voice, selected, lang);
+                            choices = root(member, &voice.borrow(), selected, lang);
                             continue;
                         }
                         Entry::Quit => return Ok(None),
                     }
                 }
+                let body_identity = body["mediaIdentity"].as_str().map(str::to_owned);
                 match session.staff_mutation(method, &path, body).await {
                     Ok(()) => return Ok(Some(true)),
                     Err(problem) => {
                         error = Some(problem);
-                        choices = root(member, voice, selected, lang);
+                        choices = root(member, &voice.borrow(), selected, lang);
+                        if problem == Error::VoiceTargetGone
+                            && let Some(identity) = body_identity
+                        {
+                            choices.retain(|choice| !matches!(&choice.action, Action::Voice { identity: peer, .. } if peer == &identity));
+                        }
                     }
                 }
             }

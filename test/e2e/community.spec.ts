@@ -95,7 +95,8 @@ test("protects channel drafts and retries failed saves and archives", async ({ p
   await openTool(page, en.manageChannels);
   const panel = page.getByRole("region", { name: en.manageChannels });
   const form = panel.locator("#channel-editor");
-  const chooser = panel.getByRole("combobox", { name: en.channel, exact: true });
+  const channels = panel.getByRole("navigation", { name: en.channels, exact: true });
+  const lounge = channels.getByRole("button", { name: "Lounge", exact: true });
   const name = form.getByRole("textbox", { name: en.channelName });
   const submit = form.locator("button[type=submit]");
   let createRequests = 0;
@@ -112,23 +113,27 @@ test("protects channel drafts and retries failed saves and archives", async ({ p
   expect(createRequests).toBe(0);
 
   await name.fill("Draft only");
-  await chooser.selectOption({ label: "Lounge" });
+  await lounge.click();
   const discard = page.getByRole("alertdialog", { name: en.discardChannelChanges });
   await discard.getByRole("button", { name: en.keepEditingChannel }).click();
   await expect(discard).toBeHidden();
   await expect(name).toHaveValue("Draft only");
-  await expect(chooser).toBeFocused();
-  await chooser.selectOption({ label: "Lounge" });
+  await expect(lounge).toBeFocused();
+  await lounge.click();
   await discard.getByRole("button", { name: en.discardChannelEdits }).click();
   await expect(name).toHaveValue("Lounge");
 
   const category = unique("Browser category");
+  const secondCategory = unique("Second category");
+  await panel.locator("summary").filter({ hasText: en.category }).click();
   const categoryForm = panel.locator("form").filter({ has: page.getByLabel(en.categoryName) });
-  await categoryForm.getByLabel(en.categoryName).fill(category);
-  await categoryForm.getByRole("button", { name: en.create, exact: true }).click();
-  await expect(panel.locator("option").filter({ hasText: category }).first()).toBeAttached();
+  for (const label of [category, secondCategory]) {
+    await categoryForm.getByLabel(en.categoryName).fill(label);
+    await categoryForm.getByRole("button", { name: en.create, exact: true }).click();
+    await expect(panel.locator("option").filter({ hasText: label }).first()).toBeAttached();
+  }
 
-  await chooser.selectOption("");
+  await channels.getByRole("button", { name: en.newChannel }).click();
   const title = unique("Browser voice");
   await name.fill(`  ${title}  `);
   await form.getByRole("combobox", { name: en.channelKind }).selectOption("voice");
@@ -140,22 +145,76 @@ test("protects channel drafts and retries failed saves and archives", async ({ p
   await expect(name).toHaveValue(`  ${title}  `);
   await Promise.all([page.waitForResponse(apiResponse("POST", channelsPath, 200)), submit.click()]);
   await expect(name).toHaveValue("");
-  await chooser.selectOption({ label: title });
+  await channels.getByRole("button", { name: title, exact: true }).click();
   await expect(name).toHaveValue(title);
 
   const renamed = unique("Renamed voice");
   await name.fill(renamed);
+  await expect(name).toHaveValue(renamed);
+  await expect(submit).toBeEnabled();
   await form
     .getByRole("combobox", { name: en.category, exact: true })
     .selectOption({ label: category });
-  await submit.click();
-  await expect(chooser.locator("option:checked")).toHaveText(renamed);
-  await chooser.selectOption({ label: "Lounge" });
-  await chooser.selectOption({ label: renamed });
+  const [patch] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname.startsWith(`${channelsPath}/`),
+    ),
+    submit.click(),
+  ]);
+  expect(patch.ok()).toBe(true);
+  const renamedRow = channels.getByRole("button", { name: `${renamed} ${category}`, exact: true });
+  await expect(renamedRow).toHaveAttribute("aria-pressed", "true");
+  await lounge.click();
+  await renamedRow.click();
   await expect(
     form.getByRole("combobox", { name: en.category }).locator("option:checked"),
   ).toHaveText(category);
-  const archivePath = `${channelsPath}/${await chooser.inputValue()}/archive`;
+
+  await name.fill("Unsaved voice name");
+  const categoryTrigger = page.getByRole("button", {
+    name: `${en.categoryActions}: ${category}`,
+    exact: true,
+  });
+  await categoryTrigger.click();
+  await page.getByRole("menuitem", { name: en.rename, exact: true }).click();
+  const renameCategory = page.getByRole("dialog", { name: en.rename, exact: true });
+  await expect(renameCategory.getByLabel(en.categoryName)).toHaveValue(category);
+  const newCategoryName = unique("Renamed category");
+  await renameCategory.getByLabel(en.categoryName).fill(newCategoryName);
+  await renameCategory.getByRole("button", { name: en.save, exact: true }).click();
+  await expect(name).toHaveValue("Unsaved voice name");
+
+  const categorySelect = panel.getByRole("combobox", { name: en.category, exact: true }).first();
+  const options = categorySelect.locator("option");
+  const order = () => options.allTextContents();
+  await expect.poll(order).toEqual(expect.arrayContaining([newCategoryName, secondCategory]));
+  const before = await order();
+  const index = before.indexOf(newCategoryName);
+  expect(before[index + 1]).toBe(secondCategory);
+  let moveRequests = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      /\/api\/v1\/categories\/[^/]+\/move$/.test(new URL(request.url()).pathname)
+    )
+      moveRequests++;
+  });
+  await page
+    .getByRole("button", { name: `${en.categoryActions}: ${newCategoryName}`, exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: en.moveDown }).click();
+  await expect.poll(async () => (await order())[index]).toBe(secondCategory);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(moveRequests).toBe(1);
+  await expect(name).toHaveValue("Unsaved voice name");
+  await name.fill(renamed);
+  const currentRow = channels.getByRole("button", {
+    name: `${renamed} ${newCategoryName}`,
+    exact: true,
+  });
+  const archivePath = `${new URL(patch.url()).pathname}/archive`;
   let archiveRequests = 0;
   page.on("request", (request) => {
     if (request.method() === "POST" && new URL(request.url()).pathname === archivePath) {
@@ -164,6 +223,11 @@ test("protects channel drafts and retries failed saves and archives", async ({ p
   });
 
   await page.setViewportSize({ width: 390, height: 640 });
+  const detail = panel.getByRole("heading", { name: renamed, exact: true });
+  await panel.getByRole("button", { name: en.back, exact: true }).click();
+  await expect(currentRow).toBeFocused();
+  await currentRow.press("Enter");
+  await expect(detail).toBeFocused();
   const archive = panel.getByRole("button", { name: en.archiveChannel });
   const confirmation = page.getByRole("alertdialog", { name: en.confirmArchive });
   const confirm = confirmation.getByRole("button", { name: en.archiveChannel });
@@ -173,7 +237,7 @@ test("protects channel drafts and retries failed saves and archives", async ({ p
   await expect(confirmation.getByRole("button", { name: en.cancel })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(confirmation).toBeHidden();
-  await expect(chooser).toBeFocused();
+  await expect(archive).toBeFocused();
   expect(archiveRequests).toBe(0);
 
   await archive.click();
@@ -198,35 +262,33 @@ test("protects channel drafts and retries failed saves and archives", async ({ p
   await expect(confirmation.getByRole("alert")).toHaveText(en.errorUnavailable);
   await Promise.all([page.waitForResponse(apiResponse("POST", archivePath, 200)), confirm.click()]);
   await expect(confirmation).toBeHidden();
-  await expect(chooser.locator("option:checked")).toHaveText(`${renamed} (${en.archived})`);
-  await expect(chooser).toBeFocused();
+  await expect(detail).toBeFocused();
+  await panel.getByRole("button", { name: en.back, exact: true }).click();
+  await expect(currentRow).toBeFocused();
+  await expect(currentRow).toHaveAttribute("aria-pressed", "true");
   expect(archiveRequests).toBe(2);
 });
 
-test("opens the specific channel editor from its context menu", async ({ page }) => {
+test("opens a targeted rename from the channel context menu", async ({ page }) => {
   await openOwner(page);
-  const trigger = page
-    .getByRole("navigation", { name: en.textChannels })
-    .getByRole("button", { name: en.channelActions })
-    .first();
+  const trigger = page.getByRole("button", { name: `${en.channelActions}: general`, exact: true });
   await trigger.focus();
   await page.keyboard.press("ArrowDown");
-  const menuItem = page.getByRole("menuitem", { name: en.manageChannels });
-  await expect(menuItem).toBeFocused();
-  await expect(menuItem).toHaveCSS("outline-style", "solid");
+  const rename = page.getByRole("menuitem", { name: en.rename, exact: true });
+  await expect(rename).toBeFocused();
+  await expect(rename).toHaveCSS("outline-style", "solid");
   await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
 
   await page.getByRole("button", { name: "general", exact: true }).click({ button: "right" });
-  await menuItem.click();
-  const panel = page.getByRole("region", { name: en.manageChannels });
-  const name = panel.locator("#channel-editor").getByLabel(en.channelName);
-  await expect(name).toHaveValue("general");
-  await name.fill("Unsaved channel name");
-  await page.getByRole("button", { name: "Lounge", exact: true }).click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: en.manageChannels })).toHaveCount(0);
-  await expect(name).toHaveValue("Unsaved channel name");
+  await rename.click();
+  const editor = page.getByRole("dialog", { name: en.rename, exact: true });
+  await expect(editor.getByLabel(en.channelName)).toHaveValue("general");
+  await editor.getByLabel(en.channelName).fill("Unsaved channel name");
+  await editor.getByRole("button", { name: en.cancel }).click();
+  await expect(editor).toBeHidden();
+  await expect(page.getByRole("button", { name: "general", exact: true })).toBeVisible();
 });
-
 test("archives a text channel and permanently deletes it for connected clients", async ({
   page,
   browser,
@@ -238,7 +300,9 @@ test("archives a text channel and permanently deletes it for connected clients",
   const name = unique("Disposable channel");
   await form.getByLabel(en.channelName).fill(name);
   await form.getByRole("button", { name: en.create, exact: true }).click();
-  const channel = page.getByRole("button", { name, exact: true });
+  const channel = page
+    .getByRole("navigation", { name: en.textChannels })
+    .getByRole("button", { name, exact: true });
   await expect(channel).toBeVisible();
   await panel.getByRole("button", { name: en.close, exact: true }).click();
   await channel.click();
@@ -264,8 +328,7 @@ test("archives a text channel and permanently deletes it for connected clients",
     expect(denied.status()).toBe(403);
 
     await channel.click({ button: "right" });
-    await page.getByRole("menuitem", { name: en.manageChannels }).click();
-    await panel.getByRole("button", { name: en.archiveChannel }).click();
+    await page.getByRole("menuitem", { name: en.archiveChannel }).click();
     await page
       .getByRole("alertdialog", { name: en.confirmArchive })
       .getByRole("button", { name: en.archiveChannel })
@@ -274,6 +337,10 @@ test("archives a text channel and permanently deletes it for connected clients",
     await expect(guest.getByText(message, { exact: true })).toBeVisible();
     await expect(guest.getByRole("textbox", { name: en.messagePlaceholder })).toBeHidden();
 
+    await openTool(page, en.manageChannels);
+    const channels = panel.getByRole("navigation", { name: en.channels, exact: true });
+    await channels.getByRole("button", { name, exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 640 });
     const deleteButton = panel.getByRole("button", { name: en.deleteChannel });
     const confirmation = page.getByRole("alertdialog", { name: en.confirmDeleteChannel });
     await deleteButton.click();
@@ -289,7 +356,8 @@ test("archives a text channel and permanently deletes it for connected clients",
       confirmation.getByRole("button", { name: en.deleteChannel }).click(),
     ]);
     await expect(confirmation).toBeHidden();
-    await expect(panel.getByRole("combobox", { name: en.channel, exact: true })).toHaveValue("");
+    await expect(channels.getByRole("button", { pressed: true })).toBeFocused();
+    await expect(channels.getByRole("button", { name, exact: true })).toHaveCount(0);
     await expect(guest.getByRole("button", { name: "general", exact: true })).toHaveAttribute(
       "aria-current",
       "page",
@@ -395,9 +463,10 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     await drawer.click();
     await expect(guest.locator("#workspace-profile")).toContainText(nickname);
 
-    await panel.getByRole("combobox", { name: en.chooseParticipant }).selectOption({
-      label: `${username} (${en.moderator})`,
-    });
+    await openTool(page, en.membersAndRoles);
+    const roles = page.getByRole("region", { name: en.membersAndRoles });
+    await roles.getByRole("searchbox", { name: en.searchRoles }).fill(username);
+    const account = roles.getByRole("listitem").filter({ hasText: username });
     await Promise.all([
       page.waitForResponse(
         (response) =>
@@ -405,8 +474,11 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
           /\/api\/v1\/participants\/[^/]+\/moderate$/.test(new URL(response.url()).pathname) &&
           response.ok(),
       ),
-      panel.getByRole("button", { name: en.revokeModerator }).click(),
+      account.getByRole("button", { name: en.revokeModerator }).click(),
     ]);
+    await expect(account.getByRole("button", { name: en.grantModerator })).toBeVisible();
+    await openTool(page, en.moderation);
+    await panel.locator("summary").filter({ hasText: en.provisionModerator }).click();
     await panel.getByLabel(en.username, { exact: true }).fill(username);
     await panel.getByLabel(en.password, { exact: true }).fill(password);
     await panel.getByRole("button", { name: en.create, exact: true }).click();
@@ -450,6 +522,61 @@ test("delivers a message between sessions and restores history after reload", as
     }
   } finally {
     await first.close();
+  }
+});
+
+test("refreshes an open moderation audit after a scoped voice removal", async ({
+  page,
+  browser,
+}) => {
+  await openOwner(page);
+  const origin = new URL(page.url()).origin;
+  const code = await inviteGuests(page, 1);
+  const context = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  try {
+    const guest = await context.newPage();
+    const nickname = unique("Voice audit guest");
+    await join(guest, nickname, code);
+    const membership = await guest.request.get("/api/v1/me");
+    expect(membership.ok()).toBe(true);
+    const { participant, channels } = await membership.json();
+    const channelId = channels.find((channel: { name: string }) => channel.name === "Lounge").id;
+    const grant = await guest.request.post("/api/v1/voice/grant", {
+      headers: { Origin: origin },
+      data: { channelId },
+    });
+    expect(grant.ok()).toBe(true);
+    const { identity } = await grant.json();
+
+    const auditResponse = apiResponse("GET", "/api/v1/moderation/audit", 200);
+    await Promise.all([page.waitForResponse(auditResponse), openTool(page, en.moderation)]);
+    const audit = page
+      .locator("details")
+      .filter({ has: page.getByText(en.moderationAudit, { exact: true }) });
+    await audit.getByText(en.moderationAudit, { exact: true }).click();
+    const removal = audit
+      .getByRole("listitem")
+      .filter({ hasText: en.removeFromVoice })
+      .filter({ has: page.locator(`span[title$=" → ${participant.id}"]`) });
+    await expect(removal).toHaveCount(0);
+
+    const auth = await page.request.get("/api/auth/token");
+    expect(auth.ok()).toBe(true);
+    const { token } = await auth.json();
+    const remove = () =>
+      page.request.post(`/api/v1/participants/${participant.id}/remove-from-voice`, {
+        headers: { Origin: origin, Authorization: `Bearer ${token}` },
+        data: { channelId, mediaIdentity: identity },
+      });
+    const [result] = await Promise.all([remove(), page.waitForResponse(auditResponse)]);
+    expect(result.ok()).toBe(true);
+    expect(await result.json()).toMatchObject({ removed: true });
+    await expect(removal).toBeVisible();
+    const stale = await remove();
+    expect(stale.ok()).toBe(true);
+    expect(await stale.json()).toMatchObject({ removed: false });
+  } finally {
+    await context.close();
   }
 });
 

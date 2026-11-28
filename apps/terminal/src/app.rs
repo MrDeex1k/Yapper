@@ -84,7 +84,7 @@ async fn interact(
                     Some(Shortcut::Microphone) => voice.microphone(),
                     Some(Shortcut::Leave) => voice.leave(),
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
-                        match crate::staff::manage(terminal, input, *language, session, &snapshot.membership, &voice, model.cursor).await? {
+                        match crate::staff::manage(terminal, input, *language, session, &snapshot.membership, &work.voice, model.cursor).await? {
                             Some(true) => { let _ = work.actions.try_send(Action::Refresh); }
                             Some(false) => {}
                             None => return Ok(false),

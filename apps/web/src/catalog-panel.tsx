@@ -24,22 +24,18 @@ export function groupedChannels(catalog: Catalog, kind: Channel["kind"]) {
 export function CatalogPanel({
   catalog,
   canDelete,
-  initialCategory,
-  initialChannel,
   locale,
   onChanged,
   onClose,
 }: {
   catalog: Catalog;
   canDelete: boolean;
-  initialCategory?: string;
-  initialChannel?: string;
   locale: Locale;
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
   const t = messages[locale];
-  const [categoryId, setCategoryId] = useState(initialCategory ?? "");
+  const [categoryId, setCategoryId] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -101,7 +97,7 @@ export function CatalogPanel({
         </Button>
       </div>
       <div className="catalog-forms">
-        <details open={initialCategory !== undefined}>
+        <details>
           <summary>{t.category}</summary>
           <label>
             {t.category}
@@ -168,7 +164,6 @@ export function CatalogPanel({
         </details>
         <ChannelEditor
           canDelete={canDelete}
-          initialChannel={initialChannel}
           catalog={catalog}
           locale={locale}
           busy={locked}

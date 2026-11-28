@@ -230,7 +230,19 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
         else -> if (option.key.startsWith("mod:")) "/api/v1/participants/$id/moderate" else return
     }
     staffRequest(path, body.toString(), method) { reply, error ->
-        val code = if (option.key == "invite" && reply != null) wire.parseToJsonElement(reply).jsonObject.text("token") else null
-        completion(StaffResult(code, error))
+        val result = when {
+            error != null || reply == null -> StaffResult(error = error ?: "network_error")
+            option.key == "removeFromVoice" -> {
+                val removed = runCatching { wire.parseToJsonElement(reply).jsonObject["removed"]?.jsonPrimitive?.booleanOrNull }.getOrNull()
+                StaffResult(error = when (removed) {
+                    true -> null
+                    false -> "voiceTargetGone"
+                    null -> "invalid_request"
+                })
+            }
+            option.key == "invite" -> StaffResult(wire.parseToJsonElement(reply).jsonObject.text("token"))
+            else -> StaffResult()
+        }
+        completion(result)
     }
 }

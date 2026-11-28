@@ -8,7 +8,6 @@ import {
   type FormEvent,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { Menu } from "@base-ui/react/menu";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   RouterProvider,
@@ -40,7 +39,7 @@ import { CatalogPanel, groupedChannels } from "./catalog-panel";
 import { ModerationPanel, isStaff } from "./moderation-panel";
 import { MessageHistory } from "./message-history";
 import { AdmissionPanel } from "./admission-panel";
-import { ChannelRowMenu, RolesPanel, RowMenu, MemberMenu } from "./server-actions";
+import { CategoryRowMenu, ChannelRowMenu, RolesPanel, MemberMenu } from "./server-actions";
 import { AccountFields, StaffSignIn } from "./staff-sign-in";
 import brandIcon from "./assets/yapper-icon.jpg";
 import "./style.css";
@@ -365,7 +364,6 @@ function EntryFields({ state, locale }: { state: CommunityState; locale: Locale 
   );
 }
 
-type CatalogTarget = { category?: string; channel?: string };
 type ConversationPanel = "admission" | "catalog" | "moderation" | "roles";
 
 function Conversation({
@@ -420,7 +418,6 @@ function Conversation({
   const conversation = useConversation(channelId, refreshCommunity);
   const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
   const [error, setError] = useState<unknown>(null);
-  const [catalogTarget, setCatalogTarget] = useState<CatalogTarget>({});
   const [panel, setPanel] = useState<ConversationPanel | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
   const [channelsOpen, setChannelsOpen] = useState(false);
@@ -443,15 +440,9 @@ function Conversation({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [channelsOpen, closeChannels]);
-  function openCatalog(target: CatalogTarget) {
-    closeChannels();
-    setCatalogTarget(target);
-    setPanel("catalog");
-  }
   function togglePanel(next: ConversationPanel) {
     closeChannels();
     setModerationTarget((target) => ({ ...target, id: "" }));
-    if (next === "catalog") setCatalogTarget({});
     setPanel((visible) => (visible === next ? null : next));
   }
   function closePanel() {
@@ -512,7 +503,6 @@ function Conversation({
         onClose={closeChannels}
         panel={panel}
         onPanel={togglePanel}
-        onCatalog={openCatalog}
         onChanged={refreshCommunity}
         onError={setError}
         kicked={conversation.status === "kicked"}
@@ -529,7 +519,6 @@ function Conversation({
         <QueryClientProvider client={queryClient}>
           <ConversationPanels
             panel={panel}
-            catalogTarget={catalogTarget}
             user={user}
             openAdmission={state.openAdmission}
             locale={locale}
@@ -607,7 +596,6 @@ function ConnectionStatus({
 
 function ConversationPanels({
   panel,
-  catalogTarget,
   user,
   locale,
   openAdmission,
@@ -618,7 +606,6 @@ function ConversationPanels({
   memberRevision,
 }: {
   panel: ConversationPanel | null;
-  catalogTarget: CatalogTarget;
   user: CurrentUser;
   locale: Locale;
   openAdmission: boolean;
@@ -662,9 +649,6 @@ function ConversationPanels({
   if (panel === "catalog" && isStaff(user.participant))
     return (
       <CatalogPanel
-        key={catalogTarget.category ?? catalogTarget.channel ?? ""}
-        initialCategory={catalogTarget.category}
-        initialChannel={catalogTarget.channel}
         catalog={user}
         canDelete={owner}
         locale={locale}
@@ -769,7 +753,6 @@ function ConversationSidebar({
   panel,
   kicked,
   onPanel,
-  onCatalog,
   onChanged,
   onError,
 }: {
@@ -784,7 +767,6 @@ function ConversationSidebar({
   panel: ConversationPanel | null;
   kicked: boolean;
   onPanel: (panel: ConversationPanel) => void;
-  onCatalog: (target: CatalogTarget) => void;
   onChanged: () => Promise<void>;
   onError: (error: unknown) => void;
 }) {
@@ -863,33 +845,13 @@ function ConversationSidebar({
                       >
                         <span className="channel-category">{group.name}</span>
                         {showCatalogActions && (
-                          <RowMenu label={`${t.categoryActions}: ${group.name}`}>
-                            <Menu.Item onClick={() => onCatalog({ category: group.id })}>
-                              {t.rename}
-                            </Menu.Item>
-                            {([-1, 1] as const).map((direction) => {
-                              const index = user.categories.findIndex(
-                                (category) => category.id === group.id,
-                              );
-                              return (
-                                <Menu.Item
-                                  key={direction}
-                                  disabled={
-                                    index + direction < 0 ||
-                                    index + direction >= user.categories.length
-                                  }
-                                  onClick={() => {
-                                    void api
-                                      .moveCategory(group.id, direction)
-                                      .then(onChanged)
-                                      .catch(onError);
-                                  }}
-                                >
-                                  {direction === -1 ? t.moveUp : t.moveDown}
-                                </Menu.Item>
-                              );
-                            })}
-                          </RowMenu>
+                          <CategoryRowMenu
+                            group={group}
+                            categories={user.categories}
+                            locale={locale}
+                            onChanged={onChanged}
+                            onError={onError}
+                          />
                         )}
                       </div>
                     )}

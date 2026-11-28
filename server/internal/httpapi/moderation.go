@@ -166,8 +166,11 @@ func (a *CommunityAPI) removeFromVoice(w http.ResponseWriter, r *http.Request) {
 		resultError(w, err)
 		return
 	}
-	if a.config.Media != nil {
-		a.config.Media.FinishPendingRemovals(r.Context(), removed)
+	if len(removed) != 0 {
+		a.broadcast("members.changed", struct{}{})
+		if a.config.Media != nil {
+			a.config.Media.FinishPendingRemovals(r.Context(), removed)
+		}
 	}
 	writeJSON(w, 200, map[string]bool{"saved": true, "removed": len(removed) != 0})
 }

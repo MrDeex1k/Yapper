@@ -28,6 +28,7 @@ pub(crate) enum Error {
     Vault,
     Voice,
     Microphone,
+    VoiceTargetGone,
     Kicked,
 }
 
@@ -440,7 +441,17 @@ impl Session {
         path: &str,
         body: Value,
     ) -> Result<(), Error> {
-        self.send(method, path, Some(body)).await?;
+        let response = self.send(method, path, Some(body)).await?;
+        if path.ends_with("/remove-from-voice") {
+            #[derive(Deserialize)]
+            struct Removal {
+                removed: bool,
+            }
+            let outcome: Removal = decode(response).await?;
+            if !outcome.removed {
+                return Err(Error::VoiceTargetGone);
+            }
+        }
         Ok(())
     }
 

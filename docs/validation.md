@@ -54,6 +54,13 @@ The [channel administration verification](evidence/stage-2-channels.md#administr
 
 Platform acceptance still needs interactive keyboard, touch, and role-action checks in the clients, a Windows GPUI build and run, and a linked macOS terminal build and run, and a Windows terminal build and run. The LiveKit test exercises real signaling and removal. It does not exercise physical two-way audio.
 
+### Contextual administration review fixes
+
+- All 24 Web acceptance checks passed against a disposable PostgreSQL and LiveKit fixture. Chromium and WebKit passed on macOS. Firefox passed in the pinned Linux browser image after the bundled macOS browser failed to open its profile. The scenarios cover category moves, draft preservation, focus after Back, archiving and deletion, role changes, and updates to an open audit after voice removal.
+- `pnpm check` passed. React Doctor reported no findings in the changed React files.
+- Android compilation, the shared Gradle suite, and Debug builds for the arm64 iOS Simulator and macOS passed. The shared test checks both values of the voice removal response.
+- Linux GPUI and terminal each passed 11 unit tests and Clippy with warnings denied. Windows builds and interactive native UI checks remain open.
+
 ## Capacity gate
 
 Prepare 100 persisted participant records, including test privileged accounts. Exercise 30 concurrent online participants and 20 voice participants across at least two channels with no more than 10 participants in each tested channel. Include text sends, joins/leaves, and reconnects while voice is active.

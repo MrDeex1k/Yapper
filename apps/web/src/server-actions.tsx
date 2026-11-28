@@ -238,6 +238,119 @@ export function RolesPanel({
   );
 }
 
+export function CategoryRowMenu({
+  group,
+  categories,
+  locale,
+  onChanged,
+  onError,
+}: {
+  group: CurrentUser["categories"][number];
+  categories: CurrentUser["categories"];
+  locale: Locale;
+  onChanged: () => Promise<void>;
+  onError: (error: unknown) => void;
+}) {
+  const t = messages[locale];
+  const [renaming, setRenaming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const index = categories.findIndex((category) => category.id === group.id);
+
+  async function save(action: () => Promise<unknown>, rename = false) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      setRenaming(false);
+      await onChanged().catch(onError);
+    } catch (failure) {
+      if (rename) setError(failure);
+      else onError(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <RowMenu label={`${t.categoryActions}: ${group.name}`}>
+        <Menu.Item
+          disabled={busy}
+          onClick={() => {
+            setError(null);
+            setRenaming(true);
+          }}
+        >
+          {t.rename}
+        </Menu.Item>
+        <Menu.Item
+          disabled={busy || index <= 0}
+          onClick={() => void save(() => api.moveCategory(group.id, -1))}
+        >
+          {t.moveUp}
+        </Menu.Item>
+        <Menu.Item
+          disabled={busy || index >= categories.length - 1}
+          onClick={() => void save(() => api.moveCategory(group.id, 1))}
+        >
+          {t.moveDown}
+        </Menu.Item>
+      </RowMenu>
+      <Dialog.Root
+        open={renaming}
+        onOpenChange={(open) => {
+          if (!open && !busy) setRenaming(false);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="voice-sheet-backdrop" />
+          <Dialog.Popup className="channel-confirm-dialog">
+            <Dialog.Title>{t.rename}</Dialog.Title>
+            <Dialog.Description>{group.name}</Dialog.Description>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                const parsed = catalogName.safeParse(new FormData(event.currentTarget).get("name"));
+                if (!parsed.success) {
+                  setError(new APIError("invalid_request", 400));
+                  return;
+                }
+                void save(() => api.saveCategory(group.id, parsed.data), true);
+              }}
+            >
+              <label>
+                {t.categoryName}
+                <Input
+                  name="name"
+                  defaultValue={group.name}
+                  maxLength={64}
+                  required
+                  disabled={busy}
+                />
+              </label>
+              {error !== null && (
+                <p className="error-message" role="alert">
+                  {errorText(error, locale)}
+                </p>
+              )}
+              <div className="panel-actions">
+                <Dialog.Close render={<Button type="button" variant="outline" disabled={busy} />}>
+                  {t.cancel}
+                </Dialog.Close>
+                <Button type="submit" disabled={busy}>
+                  {t.save}
+                </Button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
+  );
+}
+
 export function ChannelRowMenu({
   channel,
   catalog,
@@ -271,17 +384,11 @@ export function ChannelRowMenu({
     setError(null);
     try {
       await update();
+      setAction(null);
+      await onChanged().catch(onError);
     } catch (failure) {
       if (inDialog) setError(failure);
       else onError(failure);
-      setBusy(false);
-      return;
-    }
-    setAction(null);
-    try {
-      await onChanged();
-    } catch (failure) {
-      onError(failure);
     } finally {
       setBusy(false);
     }

@@ -11,6 +11,7 @@ struct AudioSettings: View {
     @State private var selectedInput = ""
     @State private var selectedOutput = ""
     @State private var routeError: String?
+    @State private var voiceStaffTarget: VoiceStaffTarget?
     private let session = AVAudioSession.sharedInstance()
 
     private func t(_ key: String) -> String { model.text(key) }
@@ -51,7 +52,7 @@ struct AudioSettings: View {
                             Text(peer.local ? "\(peer.name) · \(t("you"))" : peer.name)
                             if !peer.local, let channel = model.state.voice?.channel.id {
                                 Spacer()
-                                VoiceStaffButton(target: VoiceStaffTarget(identity: peer.mediaIdentity, channel: channel, name: peer.name))
+                                VoiceStaffButton(target: VoiceStaffTarget(identity: peer.mediaIdentity, channel: channel, name: peer.name)) { voiceStaffTarget = $0 }
                             }
                         }
                             .accessibilityElement(children: .combine)
@@ -71,6 +72,7 @@ struct AudioSettings: View {
                 Button(t("closeAudioSettings")) { dismiss() }
             } }
         }
+        .sheet(item: $voiceStaffTarget) { StaffSettings(voiceTarget: $0) }
         .presentationDetents([.medium, .large])
         .onAppear(perform: refreshRoutes)
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in

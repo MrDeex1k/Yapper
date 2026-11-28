@@ -85,6 +85,8 @@ pub struct Copy {
     pub new_text_channel: &'static str,
     pub new_voice_channel: &'static str,
     pub new_category: &'static str,
+    pub categories: &'static str,
+    pub no_voice_actions: &'static str,
     pub members_and_roles: &'static str,
     pub rename: &'static str,
     pub move_to_category: &'static str,
@@ -181,6 +183,8 @@ const EN: Copy = Copy {
     new_text_channel: "New text channel",
     new_voice_channel: "New voice channel",
     new_category: "New category",
+    categories: "Categories",
+    no_voice_actions: "No moderation actions are available for this participant.",
     members_and_roles: "Members and roles",
     rename: "Rename",
     move_to_category: "Move to category",
@@ -277,6 +281,8 @@ const PL: Copy = Copy {
     new_text_channel: "Nowy kanał tekstowy",
     new_voice_channel: "Nowy kanał głosowy",
     new_category: "Nowa kategoria",
+    categories: "Kategorie",
+    no_voice_actions: "Brak dostępnych działań moderacyjnych dla tego uczestnika.",
     members_and_roles: "Uczestnicy i role",
     rename: "Zmień nazwę",
     move_to_category: "Przenieś do kategorii",
@@ -338,6 +344,10 @@ impl Language {
             Failure::Data => (
                 "The server returned an unexpected response.",
                 "Serwer zwrócił nieoczekiwaną odpowiedź.",
+            ),
+            Failure::VoiceTargetGone => (
+                "This participant has already left this voice session.",
+                "Uczestnik opuścił już tę sesję głosową.",
             ),
             Failure::Voice => (
                 "The voice connection could not be established or was interrupted.",

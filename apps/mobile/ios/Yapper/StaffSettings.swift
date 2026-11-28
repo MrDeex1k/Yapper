@@ -41,7 +41,8 @@ struct StaffSettings: View {
                             if page.items.isEmpty && page.error == nil { Text(t("noResults")).foregroundStyle(muted) }
                             ForEach(Array(page.items.enumerated()), id: \.offset) { staffRow($0.element) }
                         } else {
-                            ProgressView().task {
+                            ProgressView().task(id: model.state.busy) {
+                                guard !model.state.busy else { return }
                                 model.client.voiceStaffActions(identity: voiceTarget.identity, channel: voiceTarget.channel, locale: model.language) { page = $0 }
                             }
                         }
@@ -189,7 +190,10 @@ struct StaffSettings: View {
             error = result.error
             invitationAfterDismissal = result.value
             pending = nil
-            if result.error == nil { page = nil }
+            if result.error == "voiceTargetGone" {
+                page = StaffPage(items: [], error: "voiceTargetGone")
+                error = nil
+            } else if result.error == nil { page = nil }
         }
     }
 
@@ -199,21 +203,21 @@ struct StaffSettings: View {
     }
 }
 
-struct VoiceStaffTarget {
+struct VoiceStaffTarget: Identifiable {
     let identity, channel, name: String
+    var id: String { identity }
 }
 
 struct VoiceStaffButton: View {
     @EnvironmentObject var model: CommunityModel
     let target: VoiceStaffTarget
-    @State private var showing = false
+    let onOpen: (VoiceStaffTarget) -> Void
 
     var body: some View {
         if ["owner", "moderator"].contains(model.state.membership?.participant.role ?? "") {
-            Button { showing = true } label: { Image(systemName: "ellipsis").frame(minWidth: 34, minHeight: 34) }
+            Button { onOpen(target) } label: { Image(systemName: "ellipsis").frame(minWidth: 34, minHeight: 34) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(t("participantActions") + " · " + target.name)
-                .sheet(isPresented: $showing) { StaffSettings(voiceTarget: target) }
         }
     }
 

@@ -234,6 +234,30 @@ class MobileClientTest {
     }
 
     @Test
+    fun voiceRemovalReportsWhetherTheSelectedSessionWasRemoved() = runTest {
+        val backend = Fixture()
+        var removed = false
+        backend.intercept = { path ->
+            if (path == "/api/v1/participants/peer/remove-from-voice") Reply("""{"saved":true,"removed":$removed}""")
+            else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            val action = StaffOption("Remove", "removeFromVoice", "peer",
+                listOf(StaffField("", "voice", "hidden"), StaffField("", "peer:session", "hidden")))
+            val outcomes = mutableListOf<StaffResult>()
+            client.applyStaff(action, emptyList(), outcomes::add)
+            runCurrent()
+            removed = true
+            client.applyStaff(action, emptyList(), outcomes::add)
+            runCurrent()
+            assertEquals(listOf(StaffResult(error = "voiceTargetGone"), StaffResult()), outcomes)
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun deletedChannelsResetHistoryAndSelectAnAvailableTextChannel() = runTest {
         val events = EventQueue<Event>(EventQueue.UNLIMITED)
         val backend = Fixture()

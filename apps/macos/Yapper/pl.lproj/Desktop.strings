@@ -155,6 +155,7 @@
 "channelActions" = "Akcje kanału";
 "participantActions" = "Akcje uczestnika";
 "removeFromVoice" = "Usuń z kanału głosowego";
+"voiceTargetGone" = "Uczestnik opuścił już tę sesję głosową.";
 "deleteChannel" = "Usuń trwale";
 "deleteChannelWarning" = "To trwale usuwa kanał i zapisane w nim wiadomości.";
 "archiveChannelWarning" = "To kończy aktywne rozmowy głosowe lub ustawia historię tekstową w trybie tylko do odczytu.";

@@ -243,6 +243,7 @@ private fun Workspace(model: MobileModel) {
     val member = state.membership ?: return
     var drawer by rememberSaveable { mutableStateOf(false) }
     var audioPanel by rememberSaveable { mutableStateOf(false) }
+    var voiceStaffTarget by remember { mutableStateOf<VoiceStaffTarget?>(null) }
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val microphonePermission = rememberLauncherForActivityResult(
@@ -357,7 +358,12 @@ private fun Workspace(model: MobileModel) {
                 }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.size(7.dp).background(color, CircleShape))
                     Text(if (peer.local) "${peer.name} · ${copy("you")}" else peer.name, Modifier.weight(1f))
-                    if (!peer.local) VoiceStaffActions(model, audio.channel.id, peer.mediaIdentity, peer.name)
+                    if (!peer.local && peer.mediaIdentity.isNotEmpty() && state.membership?.participant?.role in setOf("owner", "moderator")) {
+                        val actionsLabel = "${copy("participantActions")} · ${peer.name}"
+                        IconButton(enabled = !state.busy, onClick = {
+                            voiceStaffTarget = VoiceStaffTarget(audio.channel.id, peer.mediaIdentity, peer.name)
+                        }) { Text("⋯", Modifier.semantics { contentDescription = actionsLabel }) }
+                    }
                 }
                 if (!peer.local) {
                     var level by remember(peer.id) { mutableFloatStateOf(model.volume(peer.id)) }
@@ -368,6 +374,9 @@ private fun Workspace(model: MobileModel) {
             }
             if (audio.peers.isEmpty()) Text(copy("noResults"), color = Muted, modifier = Modifier.padding(vertical = 12.dp))
         }
+    }
+    voiceStaffTarget?.let { target ->
+        VoiceStaffActions(model, target, onDismiss = { voiceStaffTarget = null })
     }
 }
 
@@ -596,22 +605,20 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     }
 }
 
+private data class VoiceStaffTarget(val channel: String, val identity: String, val name: String)
+
 @Composable
-private fun VoiceStaffActions(model: MobileModel, channel: String, identity: String, name: String) {
-    if (identity.isEmpty() || model.state.membership?.participant?.role !in setOf("owner", "moderator")) return
-    var open by remember(identity) { mutableStateOf(false) }
-    var page by remember(identity) { mutableStateOf<StaffPage?>(null) }
-    var error by remember(identity) { mutableStateOf<String?>(null) }
-    val actionsLabel = "${copy("participantActions")} · $name"
-    IconButton(enabled = !model.state.busy, onClick = {
-        open = true
-        page = null
-        error = null
-        model.client.voiceStaffActions(identity, channel, model.locale) { page = it }
-    }) { Text("⋯", Modifier.semantics { contentDescription = actionsLabel }) }
-    if (open) AlertDialog(
-        onDismissRequest = { open = false },
-        title = { Text(name) },
+private fun VoiceStaffActions(model: MobileModel, target: VoiceStaffTarget, onDismiss: () -> Unit) {
+    var page by remember(target) { mutableStateOf<StaffPage?>(null) }
+    var error by remember(target) { mutableStateOf<String?>(null) }
+    LaunchedEffect(target, model.state.busy) {
+        if (page == null && !model.state.busy) {
+            model.client.voiceStaffActions(target.identity, target.channel, model.locale) { page = it }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(target.name) },
         text = {
             Column {
                 val current = page
@@ -620,8 +627,13 @@ private fun VoiceStaffActions(model: MobileModel, channel: String, identity: Str
                 else current.items.flatMap { it.actions }.forEach { action ->
                     TextButton(enabled = !model.state.busy, onClick = {
                         model.client.applyStaff(action, emptyList()) { result ->
-                            error = result.error
-                            if (result.error == null) open = false
+                            if (result.error == "voiceTargetGone") {
+                                page = StaffPage(emptyList(), result.error)
+                                error = null
+                            } else {
+                                error = result.error
+                                if (result.error == null) onDismiss()
+                            }
                         }
                     }) { Text(action.label) }
                     if (action.key == "mod:mute" || action.key == "mod:unmute") Text(copy("forcedMuteScope"))
@@ -629,6 +641,6 @@ private fun VoiceStaffActions(model: MobileModel, channel: String, identity: Str
                 error?.let { Text(copy(it), color = Danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { open = false }) { Text(copy("dismiss")) } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(copy("dismiss")) } },
     )
 }

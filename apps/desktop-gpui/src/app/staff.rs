@@ -1,7 +1,7 @@
 use super::Yapper;
 use crate::server::{Channel, Failure, MemberPage};
 use gpui::prelude::*;
-use gpui::{AppContext, Context, Corner, Div, WeakEntity, div, px};
+use gpui::{AppContext, Context, Corner, Div, WeakEntity, Window, div, px};
 use gpui_component::{
     WindowExt,
     button::{Button, ButtonVariants},
@@ -218,12 +218,9 @@ impl Yapper {
         channel: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let app = cx.entity().downgrade();
         let copy = self.language.copy();
-        let id = identity.split(':').next().unwrap_or_default();
-        let target = format!("/api/v1/participants/{id}");
-        let channel = channel.to_owned();
         let identity = identity.to_owned();
+        let channel = channel.to_owned();
         Button::new(gpui::SharedString::from(format!(
             "voice-actions-{identity}"
         )))
@@ -231,29 +228,109 @@ impl Yapper {
         .compact()
         .label("⋯")
         .tooltip(copy.participant_actions)
-        .dropdown_menu_with_anchor(Corner::BottomLeft, move |menu, _, _| {
-            menu.item(mutation_item(
-                copy.force_mute,
-                format!("{target}/moderate"),
-                Method::POST,
-                json!({"action":"mute"}),
-                app.clone(),
-            ))
-            .item(mutation_item(
-                copy.remove_mute,
-                format!("{target}/moderate"),
-                Method::POST,
-                json!({"action":"unmute"}),
-                app.clone(),
-            ))
-            .item(mutation_item(
-                copy.remove_from_voice,
-                format!("{target}/remove-from-voice"),
-                Method::POST,
-                json!({"channelId":channel,"mediaIdentity":identity}),
-                app.clone(),
-            ))
+        .on_click(cx.listener(move |app, _, window, cx| {
+            app.load_voice_actions(identity.clone(), channel.clone(), window, cx);
+        }))
+    }
+
+    fn load_voice_actions(
+        &mut self,
+        identity: String,
+        channel: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((target, _)) = identity.split_once(':') else {
+            return;
+        };
+        let Ok(target) = uuid::Uuid::parse_str(target) else {
+            return;
+        };
+        let Some(admission) = self.admission.as_ref() else {
+            return;
+        };
+        let session = admission.session.clone();
+        let origin = session.origin();
+        let actor = admission.membership.participant.id.clone();
+        self.voice_actions_request = self.voice_actions_request.wrapping_add(1);
+        let request = self.voice_actions_request;
+        let job = self.runtime.spawn(async move {
+            session
+                .staff_members(&format!("/api/v1/participants?target={target}"))
+                .await
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await.unwrap_or(Err(Failure::Network));
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.voice_actions_request != request {
+                    return;
+                }
+                let Some(admission) = app.admission.as_ref().filter(|admission| {
+                    admission.session.origin() == origin
+                        && admission.membership.participant.id == actor
+                }) else {
+                    return;
+                };
+                let role = admission.membership.participant.role.as_str();
+                if !staff(role)
+                    || !app.call.as_ref().is_some_and(|call| {
+                        call.channel_id == channel
+                            && call.peers.iter().any(|peer| peer.identity == identity)
+                    })
+                {
+                    return;
+                }
+                let member = match result {
+                    Ok(page) => page.members.into_iter().find(|member| {
+                        !member.banned
+                            && member.id != actor
+                            && member.role != "owner"
+                            && (role == "owner" || member.role == "participant")
+                    }),
+                    Err(error) => {
+                        app.error = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let copy = app.language.copy();
+                let app = cx.entity().downgrade();
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let Some(member) = &member else {
+                        return dialog
+                            .title(copy.participant_actions)
+                            .child(copy.no_voice_actions);
+                    };
+                    let (label, action) = if member.mic_muted {
+                        (copy.remove_mute, "unmute")
+                    } else {
+                        (copy.force_mute, "mute")
+                    };
+                    let target = format!("/api/v1/participants/{}", member.id);
+                    dialog.title(member.nickname.clone()).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(voice_action_button(
+                                "voice-mute-action",
+                                label,
+                                format!("{target}/moderate"),
+                                json!({"action":action}),
+                                app.clone(),
+                            ))
+                            .child(voice_action_button(
+                                "voice-remove-action",
+                                copy.remove_from_voice,
+                                format!("{target}/remove-from-voice"),
+                                json!({"channelId":channel,"mediaIdentity":identity}),
+                                app.clone(),
+                            )),
+                    )
+                });
+            });
         })
+        .detach();
     }
 
     pub(super) fn roles_view(&self, cx: &mut Context<Self>) -> Div {
@@ -434,6 +511,10 @@ impl Yapper {
         let session = admission.session.clone();
         let origin = session.origin();
         let id = admission.membership.participant.id.clone();
+        let voice_target = body["channelId"]
+            .as_str()
+            .zip(body["mediaIdentity"].as_str())
+            .map(|(channel, identity)| (channel.to_owned(), identity.to_owned()));
         let job = self
             .runtime
             .spawn(async move { session.staff_mutation(method, &path, body).await });
@@ -453,13 +534,40 @@ impl Yapper {
                             app.load_roles("", cx);
                         }
                     }
-                    Err(error) => app.error = Some(error),
+                    Err(error) => {
+                        if error == Failure::VoiceTargetGone
+                            && let Some((channel, identity)) = voice_target
+                            && let Some(call) =
+                                app.call.as_mut().filter(|call| call.channel_id == channel)
+                        {
+                            call.peers.retain(|peer| peer.identity != identity);
+                        }
+                        app.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+fn voice_action_button(
+    id: &'static str,
+    label: &'static str,
+    path: String,
+    body: Value,
+    app: App,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .label(label)
+        .on_click(move |_, window, cx| {
+            window.close_dialog(cx);
+            let _ = app.update(cx, |app, cx| {
+                app.staff_mutation(path.clone(), Method::POST, body.clone(), cx);
+            });
+        })
 }
 
 fn mutation_item(

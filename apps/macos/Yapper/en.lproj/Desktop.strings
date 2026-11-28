@@ -155,6 +155,7 @@
 "channelActions" = "Channel actions";
 "participantActions" = "Participant actions";
 "removeFromVoice" = "Remove from voice channel";
+"voiceTargetGone" = "This participant has already left this voice session.";
 "deleteChannel" = "Delete permanently";
 "deleteChannelWarning" = "This permanently deletes the channel and its stored messages.";
 "archiveChannelWarning" = "This ends active voice sessions or makes text history read-only.";
