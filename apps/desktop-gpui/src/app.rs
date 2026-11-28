@@ -32,6 +32,7 @@ mod chat_view;
 mod events;
 mod preferences;
 mod push_to_talk;
+mod staff;
 mod view;
 
 pub fn run() -> gpui::Result<()> {
@@ -85,6 +86,9 @@ struct Yapper {
     nickname: Entity<InputState>,
     invitation: Entity<InputState>,
     message_input: Entity<InputState>,
+    staff_search: Entity<InputState>,
+    roles: Option<staff::Roles>,
+    staff_revision: u64,
     workspace_focus: FocusHandle,
     installation: Option<(Server, Installation)>,
     admission: Option<Admission>,
@@ -179,6 +183,10 @@ impl Yapper {
             nickname,
             invitation,
             message_input,
+            staff_search: cx
+                .new(|cx| InputState::new(window, cx).placeholder(language.copy().search_roles)),
+            roles: None,
+            staff_revision: 0,
             workspace_focus: cx.focus_handle(),
             installation: None,
             admission: None,
@@ -513,6 +521,7 @@ impl Yapper {
 
     fn clear_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.admission = None;
+        self.roles = None;
         self.pending_admission = None;
         self.catalog_task = None;
         self.event_task = None;

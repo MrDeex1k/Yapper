@@ -1,0 +1,554 @@
+use super::Yapper;
+use crate::server::{Channel, Failure, MemberPage};
+use gpui::prelude::*;
+use gpui::{AppContext, Context, Corner, Div, WeakEntity, div, px};
+use gpui_component::{
+    WindowExt,
+    button::{Button, ButtonVariants},
+    dialog::DialogButtonProps,
+    input::{Input, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
+};
+use reqwest::Method;
+use serde_json::{Value, json};
+
+type App = WeakEntity<Yapper>;
+
+pub(super) fn staff(role: &str) -> bool {
+    matches!(role, "owner" | "moderator")
+}
+
+#[derive(Default)]
+pub(super) struct Roles {
+    page: Option<MemberPage>,
+    pending: bool,
+    filter: &'static str,
+    search: String,
+    request: u64,
+}
+
+impl Yapper {
+    pub(super) fn catalog_menu(&self, role: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let copy = self.language.copy();
+        let app = cx.entity().downgrade();
+        let owner = role == "owner";
+        Button::new("staff-catalog")
+            .ghost()
+            .label(copy.manage_channels)
+            .dropdown_menu_with_anchor(Corner::BottomLeft, move |mut menu, _, _| {
+                for (label, path, kind) in [
+                    (copy.new_text_channel, "/api/v1/channels", Some("text")),
+                    (copy.new_voice_channel, "/api/v1/channels", Some("voice")),
+                    (copy.new_category, "/api/v1/categories", None),
+                ] {
+                    menu = menu.item(name_item(
+                        label,
+                        "",
+                        path.into(),
+                        Method::POST,
+                        kind,
+                        copy,
+                        app.clone(),
+                    ));
+                }
+                if owner {
+                    let app = app.clone();
+                    menu = menu.item(PopupMenuItem::new(copy.members_and_roles).on_click(
+                        move |_, _, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                if app.roles.is_none() {
+                                    app.roles = Some(Roles::default());
+                                    app.load_roles("", cx);
+                                }
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
+    pub(super) fn category_actions(
+        &self,
+        id: &str,
+        name: &str,
+        index: usize,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let copy = self.language.copy();
+        let app = cx.entity().downgrade();
+        let path = format!("/api/v1/categories/{id}");
+        let title = name.to_owned();
+        Button::new(gpui::SharedString::from(format!("category-actions-{id}")))
+            .ghost()
+            .compact()
+            .label("⋯")
+            .tooltip(copy.manage_channels)
+            .dropdown_menu_with_anchor(Corner::BottomLeft, move |mut menu, _, _| {
+                menu = menu.item(name_item(
+                    copy.rename,
+                    &title,
+                    path.clone(),
+                    Method::POST,
+                    None,
+                    copy,
+                    app.clone(),
+                ));
+                for (direction, label, enabled) in [
+                    (-1, copy.move_up, index > 0),
+                    (1, copy.move_down, index + 1 < count),
+                ] {
+                    if enabled {
+                        menu = menu.item(mutation_item(
+                            label,
+                            format!("{path}/move"),
+                            Method::POST,
+                            json!({"direction":direction}),
+                            app.clone(),
+                        ));
+                    }
+                }
+                menu
+            })
+    }
+
+    pub(super) fn channel_actions(
+        &self,
+        channel: &Channel,
+        role: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let copy = self.language.copy();
+        let app = cx.entity().downgrade();
+        let membership = &self
+            .admission
+            .as_ref()
+            .expect("workspace requires membership")
+            .membership;
+        let siblings: Vec<_> = membership
+            .channels
+            .iter()
+            .filter(|item| item.kind == channel.kind && item.category_id == channel.category_id)
+            .collect();
+        let index = siblings
+            .iter()
+            .position(|item| item.id == channel.id)
+            .unwrap_or(0);
+        let count = siblings.len();
+        let categories: Vec<_> = std::iter::once((String::new(), copy.uncategorized.to_owned()))
+            .chain(
+                membership
+                    .categories
+                    .iter()
+                    .map(|category| (category.id.clone(), category.name.clone())),
+            )
+            .filter(|(id, _)| id != &channel.category_id)
+            .collect();
+        let path = format!("/api/v1/channels/{}", channel.id);
+        let title = channel.name.clone();
+        let archived = channel.archived;
+        let owner = role == "owner";
+        Button::new(gpui::SharedString::from(format!(
+            "channel-actions-{}",
+            channel.id
+        )))
+        .ghost()
+        .compact()
+        .label("⋯")
+        .tooltip(copy.manage_channels)
+        .dropdown_menu_with_anchor(Corner::BottomLeft, move |mut menu, _, _| {
+            menu = menu.item(name_item(
+                copy.rename,
+                &title,
+                path.clone(),
+                Method::PATCH,
+                None,
+                copy,
+                app.clone(),
+            ));
+            for (category, name) in &categories {
+                menu = menu.item(mutation_item(
+                    format!("{} · {name}", copy.move_to_category),
+                    path.clone(),
+                    Method::PATCH,
+                    json!({"categoryId":category}),
+                    app.clone(),
+                ));
+            }
+            for (direction, label, enabled) in [
+                (-1, copy.move_up, index > 0),
+                (1, copy.move_down, index + 1 < count),
+            ] {
+                if enabled {
+                    menu = menu.item(mutation_item(
+                        label,
+                        format!("{path}/move"),
+                        Method::POST,
+                        json!({"direction":direction}),
+                        app.clone(),
+                    ));
+                }
+            }
+            if !archived {
+                menu = menu.item(confirm_item(
+                    copy.archive_channel,
+                    &title,
+                    format!("{path}/archive"),
+                    copy,
+                    app.clone(),
+                ));
+            }
+            if owner {
+                menu = menu.item(confirm_item(
+                    copy.delete_channel,
+                    &title,
+                    format!("{path}/delete"),
+                    copy,
+                    app.clone(),
+                ));
+            }
+            menu
+        })
+    }
+
+    pub(super) fn voice_peer_actions(
+        &self,
+        identity: &str,
+        channel: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let app = cx.entity().downgrade();
+        let copy = self.language.copy();
+        let id = identity.split(':').next().unwrap_or_default();
+        let target = format!("/api/v1/participants/{id}");
+        let channel = channel.to_owned();
+        let identity = identity.to_owned();
+        Button::new(gpui::SharedString::from(format!(
+            "voice-actions-{identity}"
+        )))
+        .ghost()
+        .compact()
+        .label("⋯")
+        .tooltip(copy.participant_actions)
+        .dropdown_menu_with_anchor(Corner::BottomLeft, move |menu, _, _| {
+            menu.item(mutation_item(
+                copy.force_mute,
+                format!("{target}/moderate"),
+                Method::POST,
+                json!({"action":"mute"}),
+                app.clone(),
+            ))
+            .item(mutation_item(
+                copy.remove_mute,
+                format!("{target}/moderate"),
+                Method::POST,
+                json!({"action":"unmute"}),
+                app.clone(),
+            ))
+            .item(mutation_item(
+                copy.remove_from_voice,
+                format!("{target}/remove-from-voice"),
+                Method::POST,
+                json!({"channelId":channel,"mediaIdentity":identity}),
+                app.clone(),
+            ))
+        })
+    }
+
+    pub(super) fn roles_view(&self, cx: &mut Context<Self>) -> Div {
+        let copy = self.language.copy();
+        let mut body = div()
+            .id("staff-role-directory")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(copy.members_and_roles)
+                    .child(
+                        Button::new("close-roles")
+                            .ghost()
+                            .label(copy.cancel)
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.roles = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(Input::new(&self.staff_search));
+        if let Some(roles) = &self.roles {
+            body = body.child(
+                div().flex().gap(px(6.)).children(
+                    [
+                        ("", copy.search_roles),
+                        ("participant", copy.participant),
+                        ("moderator", copy.moderator),
+                    ]
+                    .into_iter()
+                    .map(|(filter, label)| {
+                        Button::new(gpui::SharedString::from(format!("roles-filter-{filter}")))
+                            .ghost()
+                            .label(label)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(roles) = &mut app.roles {
+                                    roles.filter = filter;
+                                    roles.search =
+                                        app.staff_search.read(cx).value().trim().to_owned();
+                                    roles.page = None;
+                                }
+                                app.load_roles("", cx);
+                            }))
+                    }),
+                ),
+            );
+            if !roles.pending
+                && let Some(page) = &roles.page
+            {
+                body = body.children(page.members.iter().map(|member| {
+                    let app = cx.entity().downgrade();
+                    let path = format!("/api/v1/participants/{}/moderate", member.id);
+                    let moderator = member.role == "moderator";
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(member.nickname.clone())
+                                .child(format!(
+                                    "{} · {}",
+                                    if moderator {
+                                        copy.moderator
+                                    } else {
+                                        copy.participant
+                                    },
+                                    member.id
+                                )),
+                        )
+                        .child(
+                            Button::new(gpui::SharedString::from(format!(
+                                "role-action-{}",
+                                member.id
+                            )))
+                            .ghost()
+                            .label(if moderator {
+                                copy.revoke_moderator
+                            } else {
+                                copy.grant_moderator
+                            })
+                            .on_click(move |_, _, cx| {
+                                let action = if moderator {
+                                    "revoke_moderator"
+                                } else {
+                                    "grant_moderator"
+                                };
+                                let _ = app.update(cx, |app, cx| {
+                                    app.staff_mutation(
+                                        path.clone(),
+                                        Method::POST,
+                                        json!({"action":action}),
+                                        cx,
+                                    )
+                                });
+                            }),
+                        )
+                }));
+                if !page.next.is_empty() {
+                    let next = page.next.clone();
+                    body = body.child(
+                        Button::new("more-roles")
+                            .ghost()
+                            .label(copy.more_roles)
+                            .on_click(cx.listener(move |app, _, _, cx| app.load_roles(&next, cx))),
+                    );
+                }
+            }
+        }
+        div().flex().flex_col().flex_1().min_h(px(0.)).child(body)
+    }
+
+    fn load_roles(&mut self, cursor: &str, cx: &mut Context<Self>) {
+        let (Some(admission), Some(roles)) = (&self.admission, &mut self.roles) else {
+            return;
+        };
+        if admission.membership.participant.role != "owner" {
+            self.roles = None;
+            cx.notify();
+            return;
+        }
+        self.staff_revision += 1;
+        let request = self.staff_revision;
+        roles.request = request;
+        roles.pending = true;
+        let session = admission.session.clone();
+        let mut params = url::form_urlencoded::Serializer::new(String::new());
+        params
+            .append_pair("view", "roles")
+            .append_pair("after", cursor)
+            .append_pair("q", &roles.search)
+            .append_pair("role", roles.filter);
+        let path = format!("/api/v1/participants?{}", params.finish());
+        let job = self
+            .runtime
+            .spawn(async move { session.staff_members(&path).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await.unwrap_or(Err(Failure::Network));
+            let _ = this.update(cx, |app, cx| {
+                let Some(roles) = &mut app.roles else { return };
+                if roles.request != request {
+                    return;
+                }
+                roles.pending = false;
+                match result {
+                    Ok(page) => roles.page = Some(page),
+                    Err(error) => app.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn staff_mutation(
+        &mut self,
+        path: String,
+        method: Method,
+        body: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(admission) = &self.admission else {
+            return;
+        };
+        let session = admission.session.clone();
+        let origin = session.origin();
+        let id = admission.membership.participant.id.clone();
+        let job = self
+            .runtime
+            .spawn(async move { session.staff_mutation(method, &path, body).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await.unwrap_or(Err(Failure::Network));
+            let _ = this.update(cx, |app, cx| {
+                if !app.admission.as_ref().is_some_and(|admission| {
+                    admission.session.origin() == origin
+                        && admission.membership.participant.id == id
+                }) {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        app.catalog_refresh.notify_one();
+                        if app.roles.is_some() {
+                            app.load_roles("", cx);
+                        }
+                    }
+                    Err(error) => app.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn mutation_item(
+    label: impl Into<gpui::SharedString>,
+    path: String,
+    method: Method,
+    body: Value,
+    app: App,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        let _ = app.update(cx, |app, cx| {
+            app.staff_mutation(path.clone(), method.clone(), body.clone(), cx)
+        });
+    })
+}
+
+fn confirm_item(
+    label: &'static str,
+    name: &str,
+    path: String,
+    copy: &'static crate::copy::Copy,
+    app: App,
+) -> PopupMenuItem {
+    let name = name.to_owned();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let (app, path, name) = (app.clone(), path.clone(), name.clone());
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (app, path) = (app.clone(), path.clone());
+            dialog
+                .title(format!("{label} · {name}"))
+                .confirm()
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(copy.confirm)
+                        .cancel_text(copy.cancel),
+                )
+                .on_ok(move |_, _, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        app.staff_mutation(path.clone(), Method::POST, json!({}), cx)
+                    });
+                    true
+                })
+        });
+    })
+}
+
+fn name_item(
+    label: &'static str,
+    name: &str,
+    path: String,
+    method: Method,
+    kind: Option<&'static str>,
+    copy: &'static crate::copy::Copy,
+    app: App,
+) -> PopupMenuItem {
+    let name = name.to_owned();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name.clone(), window, cx);
+            state
+        });
+        let (app, path, method) = (app.clone(), path.clone(), method.clone());
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (app, path, method, field) =
+                (app.clone(), path.clone(), method.clone(), input.clone());
+            dialog
+                .title(label)
+                .child(Input::new(&input))
+                .confirm()
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(copy.confirm)
+                        .cancel_text(copy.cancel),
+                )
+                .on_ok(move |_, _, cx| {
+                    let name = field.read(cx).value().trim().to_owned();
+                    if name.is_empty() || name.chars().count() > 64 {
+                        return false;
+                    }
+                    let body = match kind {
+                        Some(kind) => json!({"name":name,"kind":kind}),
+                        None => json!({"name":name}),
+                    };
+                    let _ = app.update(cx, |app, cx| {
+                        app.staff_mutation(path.clone(), method.clone(), body, cx)
+                    });
+                    true
+                })
+        });
+    })
+}

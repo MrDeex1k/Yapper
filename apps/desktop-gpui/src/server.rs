@@ -77,6 +77,12 @@ pub struct Message {
 }
 
 #[derive(Deserialize)]
+pub struct MemberPage {
+    pub members: Vec<Participant>,
+    pub next: String,
+}
+
+#[derive(Deserialize)]
 pub struct Timeline {
     pub messages: Vec<Message>,
     pub before: i64,
@@ -336,6 +342,24 @@ impl Session {
             .json()
             .await
             .map_err(|_| Failure::Data)
+    }
+
+    pub fn origin(&self) -> String {
+        self.server.origin()
+    }
+
+    pub async fn staff_members(&self, path: &str) -> Result<MemberPage, Failure> {
+        self.request(Method::GET, path, None).await
+    }
+
+    pub async fn staff_mutation(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<(), Failure> {
+        self.send(method, path, Some(body)).await?;
+        Ok(())
     }
 
     pub async fn membership(&self) -> Result<Membership, Failure> {

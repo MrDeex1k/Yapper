@@ -343,16 +343,20 @@ impl Yapper {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let body = match (&self.chat, self.selected_text(admission)) {
-            (Some(chat), Some(channel)) => self.chat_view(
-                admission,
-                chat,
-                channel,
-                (width * 0.03).clamp(18., 34.),
-                window,
-                cx,
-            ),
-            _ => self.workspace_body(admission),
+        let body = if self.roles.is_some() && admission.membership.participant.role == "owner" {
+            self.roles_view(cx)
+        } else {
+            match (&self.chat, self.selected_text(admission)) {
+                (Some(chat), Some(channel)) => self.chat_view(
+                    admission,
+                    chat,
+                    channel,
+                    (width * 0.03).clamp(18., 34.),
+                    window,
+                    cx,
+                ),
+                _ => self.workspace_body(admission),
+            }
         };
         let scale = f32::from(self.preferences.message_size()) / 14.;
         if width <= COMPACT_WIDTH * scale.max(1.) {
@@ -361,6 +365,7 @@ impl Yapper {
                 .flex()
                 .flex_col()
                 .child(self.topbar(admission, WorkspaceLayout::Compact, width, cx))
+                .children(self.render_error())
                 .when(self.channels_open, |workspace| {
                     workspace
                         .child(self.sidebar(name, admission, WorkspaceLayout::Compact, cx))
@@ -401,6 +406,7 @@ impl Yapper {
                         .flex_1()
                         .min_w(px(0.))
                         .child(self.topbar(admission, WorkspaceLayout::Desktop, width, cx))
+                        .children(self.render_error())
                         .child(body),
                 )
         }
@@ -416,6 +422,8 @@ impl Yapper {
         let compact = layout == WorkspaceLayout::Compact;
         let copy = self.language.copy();
         let mut groups = Vec::new();
+        let role = admission.membership.participant.role.as_str();
+        let staff = super::staff::staff(role);
         for (kind, heading) in [("text", copy.text_channels), ("voice", copy.voice_channels)] {
             let mut rows = Vec::new();
             let categories = std::iter::once(("", "")).chain(
@@ -433,11 +441,18 @@ impl Yapper {
                 });
                 let entries = channels
                     .map(|channel| {
-                        if kind == "text" {
+                        let action = if kind == "text" {
                             self.text_channel(channel, if compact { 40. } else { 36. }, cx)
                         } else {
                             self.voice_channel(channel, &admission.session, layout, cx)
-                        }
+                        };
+                        div()
+                            .flex()
+                            .items_start()
+                            .child(div().flex_1().min_w(px(0.)).child(action))
+                            .when(staff, |row| {
+                                row.child(self.channel_actions(channel, role, cx))
+                            })
                     })
                     .collect::<Vec<_>>();
                 if !entries.is_empty() && !title.is_empty() {
@@ -447,13 +462,50 @@ impl Yapper {
                             .pt(px(7.))
                             .text_size(text_length(11.))
                             .text_color(rgb(MUTED))
-                            .child(title.to_owned()),
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(title.to_owned())
+                            .when(staff, |row| {
+                                let categories = &admission.membership.categories;
+                                let index = categories
+                                    .iter()
+                                    .position(|item| item.id == id)
+                                    .unwrap_or(0);
+                                row.child(self.category_actions(
+                                    id,
+                                    title,
+                                    index,
+                                    categories.len(),
+                                    cx,
+                                ))
+                            }),
                     );
                 }
                 rows.extend(entries);
             }
             if !rows.is_empty() {
                 groups.push(channel_group(heading, rows));
+            }
+        }
+
+        if staff {
+            let archived = admission
+                .membership
+                .channels
+                .iter()
+                .filter(|channel| channel.kind == "voice" && channel.archived)
+                .map(|channel| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().truncate().child(channel.name.clone()))
+                        .child(self.channel_actions(channel, role, cx))
+                })
+                .collect::<Vec<_>>();
+            if !archived.is_empty() {
+                groups.push(channel_group(copy.archived_channels, archived));
             }
         }
 
@@ -481,6 +533,7 @@ impl Yapper {
                     })
                     .when(!compact, gpui::Styled::flex_col)
                     .child(brand())
+                    .when(staff, |header| header.child(self.catalog_menu(role, cx)))
                     .child(
                         div()
                             .truncate()
@@ -593,6 +646,21 @@ impl Yapper {
                                     },
                                 ))
                                 .child(div().flex_1().truncate().child(peer.name.clone()))
+                                .when(
+                                    !peer.local
+                                        && self.admission.as_ref().is_some_and(|admission| {
+                                            super::staff::staff(
+                                                &admission.membership.participant.role,
+                                            )
+                                        }),
+                                    |row| {
+                                        row.child(self.voice_peer_actions(
+                                            &peer.identity,
+                                            &call.channel_id,
+                                            cx,
+                                        ))
+                                    },
+                                )
                                 .when(!peer.local, |row| {
                                     row.child(
                                         Button::new(gpui::SharedString::from(format!("peer-{id}")))
