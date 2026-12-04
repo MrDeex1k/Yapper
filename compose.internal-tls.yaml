@@ -1,0 +1,101 @@
+# TLS for application and database traffic on the private Compose network.
+x-internal-ca: &internal-ca
+  type: bind
+  source: ${YAPPER_INTERNAL_TLS_DIR:?Required}/ca.crt
+  target: /run/yapper-tls/ca.crt
+  read_only: true
+  bind: { create_host_path: false }
+x-database-tls: &database-tls
+  type: bind
+  source: ${YAPPER_INTERNAL_TLS_DIR:?Required}/postgres
+  target: /run/yapper-tls/postgres
+  read_only: true
+  bind: { create_host_path: false }
+x-auth-db-tls: &auth-db-tls
+  AUTH_DATABASE_URL: postgres://yapper_auth@postgres:5432/yapper_auth?sslmode=verify-full&sslrootcert=/run/yapper-tls/ca.crt
+x-server-db-tls: &server-db-tls
+  DATABASE_URL: postgres://yapper_app@postgres:5432/yapper_app?sslmode=verify-full&sslrootcert=/run/yapper-tls/ca.crt
+services:
+  ingress:
+    environment:
+      YAPPER_AUTH_UPSTREAM: https://auth:3001
+      YAPPER_SERVER_UPSTREAM: https://server:8080
+    volumes:
+      - *internal-ca
+      - ./deploy/caddy-upstream-tls.caddyfile:/etc/caddy/upstream.d/tls.caddyfile:ro
+  postgres:
+    command:
+      [
+        postgres,
+        -c,
+        ssl=on,
+        -c,
+        ssl_min_protocol_version=TLSv1.3,
+        -c,
+        ssl_groups=X25519MLKEM768,
+        -c,
+        ssl_cert_file=/run/yapper-tls/postgres/tls.crt,
+        -c,
+        ssl_key_file=/run/yapper-tls/postgres/tls.key,
+        -c,
+        hba_file=/etc/postgresql/yapper-pg-hba.conf,
+      ]
+    volumes:
+      - *database-tls
+      - ./deploy/pg-hba-tls.conf:/etc/postgresql/yapper-pg-hba.conf:ro
+  auth-migrate:
+    environment: *auth-db-tls
+    volumes: [*internal-ca]
+  auth:
+    environment:
+      <<: *auth-db-tls
+      AUTH_TLS_CERT_FILE: /run/yapper-tls/auth/tls.crt
+      AUTH_TLS_KEY_FILE: /run/yapper-tls/auth/tls.key
+      NODE_EXTRA_CA_CERTS: /run/yapper-tls/ca.crt
+      LIVEKIT_DIAGNOSTICS_URL: https://livekit:9443/
+    healthcheck:
+      test: [CMD, bun, -e, "const r=await fetch('https://auth:3001/readyz');process.exit(r.ok?0:1)"]
+    volumes:
+      - *internal-ca
+      - type: bind
+        source: ${YAPPER_INTERNAL_TLS_DIR:?Required}/auth
+        target: /run/yapper-tls/auth
+        read_only: true
+        bind: { create_host_path: false }
+  server-migrate:
+    environment: *server-db-tls
+    volumes: [*internal-ca]
+  server:
+    environment:
+      <<: *server-db-tls
+      HTTP_TLS_CERT_FILE: /run/yapper-tls/server/tls.crt
+      HTTP_TLS_KEY_FILE: /run/yapper-tls/server/tls.key
+      AUTH_JWKS_URL: https://auth:3001/api/auth/jwks
+      AUTH_INTERNAL_URL: https://auth:3001
+      LIVEKIT_INTERNAL_URL: https://livekit:9443
+      SSL_CERT_FILE: /run/yapper-tls/ca.crt
+    depends_on:
+      livekit-tls: { condition: service_started }
+    volumes:
+      - *internal-ca
+      - type: bind
+        source: ${YAPPER_INTERNAL_TLS_DIR:?Required}/server
+        target: /run/yapper-tls/server
+        read_only: true
+        bind: { create_host_path: false }
+  livekit:
+    command: ["--bind", "127.0.0.1"]
+  livekit-tls:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    logging: { driver: local, options: { max-size: "10m", max-file: "3" } }
+    network_mode: service:livekit
+    depends_on:
+      livekit: { condition: service_started, restart: true }
+    volumes:
+      - ./deploy/caddy-livekit-tls.caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${YAPPER_INTERNAL_TLS_DIR:?Required}/livekit
+        target: /run/yapper-tls/livekit
+        read_only: true
+        bind: { create_host_path: false }

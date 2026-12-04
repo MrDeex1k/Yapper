@@ -1,0 +1,5 @@
+# Require hybrid key exchange on the public application hostname.
+services:
+  ingress:
+    volumes:
+      - ./deploy/caddy-pqc.caddyfile:/etc/caddy/site.d/pqc.caddyfile:ro

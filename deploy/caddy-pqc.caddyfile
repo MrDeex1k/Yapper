@@ -1,0 +1,4 @@
+tls {
+  protocols tls1.3 tls1.3
+  curves x25519mlkem768
+}

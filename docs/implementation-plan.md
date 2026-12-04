@@ -147,6 +147,12 @@ See the [terminal build instructions](../apps/terminal/README.md), [Stage 8 plan
 
 **Completion gate:** the [terminal acceptance checks](validation.md#terminal-client-acceptance) pass on macOS, Linux, and Windows against the existing protocol and authorization contracts.
 
+## Post-quantum transport and recovery follow-up
+
+The [operator profiles](operations.md#post-quantum-transport) provide hybrid-only public HTTPS/WSS, authenticated hybrid TLS across the Compose network, and an encrypted backup option for off-host storage. The Rust desktop and terminal clients prefer hybrid TLS. The [verification record](validation.md#post-quantum-transport-and-recovery) tracks tested flows and platform coverage.
+
+The remaining work includes validating the profiles on deployment hosts and supported clients, checking TURN/TLS and WebRTC independently, and migrating authentication signatures when the issuer and verifier support the chosen format. Live database storage encryption remains a deployment concern.
+
 ## Later feature backlog
 
 Attachments, direct messages, screen sharing, camera, search, reactions, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.

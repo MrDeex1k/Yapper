@@ -86,6 +86,14 @@ Before executing the acceptance run, set quantitative latency/reconnect/resource
 - Test expired TLS material and unreachable JWKS/media endpoints as controlled failure cases. The client must report a meaningful error without accepting invalid credentials or certificates.
 - Confirm backup files and diagnostic exports are not anonymously accessible. Ensure logs/exports omit tokens, passwords, and message bodies.
 
+### Post-quantum transport and recovery
+
+- On a disposable Linux arm64 Compose installation, Caddy negotiated TLS 1.3 with `X25519MLKEM768` using a trusted fixture CA. The hybrid-only listener rejected X25519-only TLS 1.3 and TLS 1.2. The HTTPS smoke exercised owner and staff login, WSS authorization changes, durable message history, and gated LiveKit signaling and Room Service. The baseline loopback HTTP smoke also passed.
+- PostgreSQL reported TLS 1.3 for both application roles with `X25519MLKEM768` as its sole enabled group and rejected plaintext TCP. The LiveKit control listener was unreachable in plaintext across the Compose bridge. The diagnostics client rejected the LiveKit TLS proxy without the fixture CA.
+- With `age` 1.3.0 and a hybrid recipient, the backup destination contained ciphertext only. Unseal rejected a damaged database ciphertext and removed partial decrypted output. Restoring both databases in a fresh Compose project preserved a guest identity and its committed message.
+- On Linux arm64 with Rust 1.100.0 and the checksum-verified WebRTC SDK, GPUI and terminal both passed formatting, Clippy, and 11 unit tests each. The separate GPUI integration test used the hybrid-only ingress to admit a guest, connect to a LiveKit room, and release the grant on the restored installation. Windows and macOS package and handshake checks remain open.
+- Repository lint and format checks, AUTH and script type checks, the AUTH unit suite, and `go test ./...` passed. The existing TURN deployment test passed, and the combined TURN, PQC and internal TLS overlays passed Compose validation. Raspberry Pi deployment, physical client handshakes and audio, and hybrid negotiation on TURN/TLS and WebRTC media remain unverified.
+
 ## Platform matrix
 
 At Stage 0, populate exact versions, CPU architectures, and available test devices. At Stage 4, every claimed platform needs recorded evidence.

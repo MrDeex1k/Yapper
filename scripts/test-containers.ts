@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { writeFile, readFile, mkdir } from "node:fs/promises";
 import assert from "node:assert/strict";
 import type { components } from "../packages/api/src/generated.ts";
@@ -13,7 +14,7 @@ type RequestOptions = {
   clientIpHeader?: string;
 };
 await mkdir(".tmp", { recursive: true });
-const base = "http://127.0.0.1:8090";
+const base = process.env.YAPPER_SMOKE_ORIGIN ?? "http://127.0.0.1:8090";
 const password = randomBytes(24).toString("hex");
 const call = async <T = Record<string, unknown>>(
   path: string,
@@ -437,7 +438,32 @@ const issued = await call<{ ticket: string }>("/api/v1/events/ticket", {
 const NodeWebSocket = WebSocket as typeof WebSocket & {
   new (url: string, options: { protocols: string[]; headers: HeadersInit }): WebSocket;
 };
-const moderatorSocket = new NodeWebSocket("ws://127.0.0.1:8090/api/v1/events", {
+const voiceChannel = me.channels.find((item) => item.kind === "voice");
+assert(voiceChannel, "Default voice channel is required");
+const voice = await call<Schemas["VoiceGrant"]>("/api/v1/voice/grant", {
+  body: { channelId: voiceChannel.id },
+  token,
+});
+expect(voice.response.status, 201, "voice grant");
+const voiceUrl = new URL(voice.data.url + "/rtc");
+voiceUrl.searchParams.set("access_token", voice.data.token);
+voiceUrl.searchParams.set("protocol", "15");
+const voiceSocket = new NodeWebSocket(voiceUrl.href, {
+  protocols: [],
+  headers: { Origin: base },
+});
+try {
+  await once(voiceSocket, "message", { signal: AbortSignal.timeout(5000) });
+  const left = await call("/api/v1/voice/leave", {
+    body: { identity: voice.data.identity },
+    token,
+  });
+  expect(left.response.status, 200, "voice leave through LiveKit Room Service");
+  console.info("PASS: gated LiveKit signaling and Room Service through the configured transport.");
+} finally {
+  voiceSocket.close();
+}
+const moderatorSocket = new NodeWebSocket(base.replace(/^http/, "ws") + "/api/v1/events", {
   protocols: ["yapper.v1", `yapper.ticket.${issued.data.ticket}`],
   headers: { Origin: base },
 });
