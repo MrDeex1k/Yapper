@@ -68,7 +68,7 @@ JWT verification establishes identity; Go checks current roles, bans, and channe
 
 Public registration is disabled initially. Host-authorized setup creates the owner; the owner provisions local moderator accounts through Go and the private AUTH API. Future Google sign-in and participant accounts are extensions, not active features. No central account provider is required.
 
-mTLS is deferred. Internal AUTH/Go communication uses the private Compose network; public access is routed through HTTPS. Databases and internal management endpoints are not exposed as public ports.
+mTLS is deferred. Public access is routed through HTTPS. The optional [internal TLS profile](operations.md#post-quantum-transport) requires TLS 1.3 with hybrid key exchange on the private Compose network for application, authentication, signaling, and database traffic. Its LiveKit TLS proxy forwards only over loopback within LiveKit's network namespace. Databases and internal management endpoints are not exposed as public ports.
 
 ## Application protocols and persistence
 

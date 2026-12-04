@@ -18,6 +18,7 @@ deploy/secrets
 deploy/certs
 deploy/data
 **/*.key
+**/*.agekey
 **/*.p12
 **/*.pfx
 **/*.log

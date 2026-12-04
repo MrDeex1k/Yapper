@@ -1,0 +1,5 @@
+transport http {
+  tls_trust_pool file /run/yapper-tls/ca.crt
+  tls_curves x25519mlkem768
+}
+header_up Host {http.request.hostport}

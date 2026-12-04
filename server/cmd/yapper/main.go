@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -92,6 +93,20 @@ func run() error {
 	}
 	defer api.Close()
 	server := &http.Server{Addr: address, Handler: api, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	certFile, keyFile := os.Getenv("HTTP_TLS_CERT_FILE"), os.Getenv("HTTP_TLS_KEY_FILE")
+	serve := server.ListenAndServe
+	if certFile != "" || keyFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return errors.New("invalid HTTP TLS certificate or key")
+		}
+		server.TLSConfig = &tls.Config{
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			Certificates:     []tls.Certificate{cert},
+		}
+		serve = func() error { return server.ListenAndServeTLS("", "") }
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	var workers sync.WaitGroup
@@ -99,7 +114,7 @@ func run() error {
 	workers.Go(func() { api.RunMessageRetention(ctx) })
 	defer func() { stop(); workers.Wait() }()
 	done := make(chan error, 1)
-	go func() { done <- server.ListenAndServe() }()
+	go func() { done <- serve() }()
 	slog.Info("server listening", "address", address)
 	select {
 	case err := <-done:
