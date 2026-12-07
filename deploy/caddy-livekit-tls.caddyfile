@@ -1,0 +1,12 @@
+{
+  admin off
+  auto_https disable_redirects
+}
+
+https://livekit:9443 {
+  tls /run/yapper-tls/livekit/tls.crt /run/yapper-tls/livekit/tls.key {
+    protocols tls1.3 tls1.3
+    curves x25519mlkem768
+  }
+  reverse_proxy 127.0.0.1:7880
+}

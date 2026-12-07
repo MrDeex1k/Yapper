@@ -47,6 +47,9 @@ fn restore_terminal() {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("install the TLS provider before starting Yapper networking");
     let args = match Arguments::parse() {
         Ok(Some(args)) => args,
         Ok(None) => return ExitCode::SUCCESS,

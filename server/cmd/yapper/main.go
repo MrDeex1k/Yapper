@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -92,6 +94,16 @@ func run() error {
 	}
 	defer api.Close()
 	server := &http.Server{Addr: address, Handler: api, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	certFile, keyFile := os.Getenv("HTTP_TLS_CERT_FILE"), os.Getenv("HTTP_TLS_KEY_FILE")
+	serve := server.ListenAndServe
+	if certFile != "" || keyFile != "" {
+		tlsConfig, err := loadHTTPServerTLS(certFile, keyFile)
+		if err != nil {
+			return err
+		}
+		server.TLSConfig = tlsConfig
+		serve = func() error { return server.ListenAndServeTLS("", "") }
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	var workers sync.WaitGroup
@@ -99,7 +111,7 @@ func run() error {
 	workers.Go(func() { api.RunMessageRetention(ctx) })
 	defer func() { stop(); workers.Wait() }()
 	done := make(chan error, 1)
-	go func() { done <- server.ListenAndServe() }()
+	go func() { done <- serve() }()
 	slog.Info("server listening", "address", address)
 	select {
 	case err := <-done:
@@ -121,6 +133,21 @@ func run() error {
 		}
 		return err
 	}
+}
+
+func loadHTTPServerTLS(certFile, keyFile string) (*tls.Config, error) {
+	if certFile == "" || keyFile == "" {
+		return nil, errors.New("HTTP_TLS_CERT_FILE and HTTP_TLS_KEY_FILE must both be set")
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load HTTP TLS keypair: %w", err)
+	}
+	return &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		Certificates:     []tls.Certificate{cert},
+	}, nil
 }
 
 func requestRate(name string, fallback int) (int, error) {

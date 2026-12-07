@@ -155,8 +155,6 @@ impl PendingAdmission {
 impl Server {
     pub async fn connect(address: &str) -> Result<(Self, Installation), Failure> {
         let origin = parse_origin(address, cfg!(debug_assertions))?;
-        // Keep reqwest and LiveKit on the same process-wide TLS provider.
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(10))

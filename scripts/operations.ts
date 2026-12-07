@@ -1,16 +1,18 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
   createReadStream,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
+  rmSync,
   rmdirSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -23,14 +25,23 @@ const { values, positionals } = parseArgs({
     "env-file": { type: "string", default: ".env" },
     smoke: { type: "boolean" },
     turn: { type: "boolean" },
+    pqc: { type: "boolean" },
+    "internal-tls": { type: "boolean" },
+    recipient: { type: "string" },
+    identity: { type: "string" },
     "leave-stopped": { type: "boolean" },
   },
 });
-const [command, archive] = positionals;
+const [command, archive, output] = positionals;
 const project = values.project;
-const profile = values.turn ? "turn" : values.smoke ? "smoke" : "base";
-const overlay = profile === "base" ? undefined : "compose." + profile + ".yaml";
-const files = ["compose.yaml", ...(overlay ? [overlay] : [])];
+const profiles = [
+  ...(values.turn ? ["turn"] : []),
+  ...(values.smoke ? ["smoke"] : []),
+  ...(values.pqc ? ["pqc"] : []),
+  ...(values["internal-tls"] ? ["internal-tls"] : []),
+];
+const profile = profiles.join("+") || "base";
+const files = ["compose.yaml", ...profiles.map((name) => "compose." + name + ".yaml")];
 const databases = [
   { name: "yapper_auth", password: "AUTH_DB_PASSWORD" },
   { name: "yapper_app", password: "APP_DB_PASSWORD" },
@@ -43,11 +54,13 @@ const archiveFiles = [
   ...turnFiles,
   ...databases.map(({ name }) => name + ".dump"),
 ];
+const manifestName = "manifest.json";
 const maintenance = [
   "ingress",
   "server",
   "auth",
   "livekit",
+  ...(values["internal-tls"] ? ["livekit-tls"] : []),
   ...(values.turn ? ["tls-router", "turn-proxy"] : []),
 ];
 let envFile = resolve(values["env-file"]);
@@ -104,9 +117,33 @@ type Manifest = {
 
 type ComposeService = {
   image?: string;
+  command?: string[] | null;
   environment?: Record<string, string | null>;
   volumes?: { source: string; target: string }[];
 };
+
+// The internal TLS overlay changes PostgreSQL only through its command and mounts.
+const postgresTlsTargets = ["/run/yapper-tls/postgres", "/etc/postgresql/yapper-pg-hba.conf"];
+const postgresImageCommand = ["postgres"];
+
+async function withInterruption<T>(operation: string, run: (signal: AbortSignal) => Promise<T>) {
+  const interruption = new AbortController();
+  const interrupt = (signal: NodeJS.Signals) => {
+    interruption.abort(new Error(operation + " interrupted by " + signal));
+    process.exitCode = signal === "SIGINT" ? 130 : 143;
+  };
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  try {
+    // Callers clean up inside run, while the handlers still keep signals from terminating Node.
+    return await run(interruption.signal);
+  } catch (error) {
+    throw interruption.signal.reason ?? error;
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
+}
 
 const migrationServices = ["auth-migrate", "server-migrate"];
 function checkMigrations() {
@@ -139,7 +176,7 @@ function sourceConfiguration() {
     .filter(Boolean);
   if (containers.length === 0) throw new Error("The backup project has no containers");
   const installed = JSON.parse(docker("inspect", ...containers)) as {
-    Config: { Env: string[]; Image: string; Labels: Record<string, string> };
+    Config: { Cmd: string[] | null; Env: string[]; Image: string; Labels: Record<string, string> };
     Mounts: { Source: string; Destination: string }[];
   }[];
   for (const { Config: config, Mounts } of installed) {
@@ -152,6 +189,35 @@ function sourceConfiguration() {
       throw new Error("The selected profile omits the installed " + service + " service");
     if (expected.image && config.Image !== expected.image) {
       throw new Error("The installed " + service + " image differs from the archive configuration");
+    }
+    if (service === "ingress") {
+      const pqcTarget = "/etc/caddy/site.d/pqc.caddyfile";
+      const expectedPath = expected.volumes?.find(({ target }) => target === pqcTarget)?.source;
+      const mount = Mounts.find(({ Destination }) => Destination === pqcTarget);
+      if (values.pqc) {
+        if (!expectedPath || mount?.Source !== expectedPath) {
+          throw new Error(
+            "The installed ingress PQC configuration differs from the selected profile",
+          );
+        }
+      } else if (mount) {
+        throw new Error("The selected profile omits the installed ingress PQC configuration");
+      }
+    }
+    if (service === "postgres") {
+      for (const target of postgresTlsTargets) {
+        const expectedPath = expected.volumes?.find((volume) => volume.target === target)?.source;
+        const mount = Mounts.find(({ Destination }) => Destination === target);
+        if (expectedPath ? mount?.Source !== expectedPath : mount) {
+          throw new Error(
+            "The installed PostgreSQL TLS configuration differs from the selected profile",
+          );
+        }
+      }
+      const expectedCommand = expected.command ?? postgresImageCommand;
+      if (JSON.stringify(config.Cmd ?? []) !== JSON.stringify(expectedCommand)) {
+        throw new Error("The installed PostgreSQL command differs from the selected profile");
+      }
     }
     if (service === "livekit" && values.turn) {
       const expectedPath = expected.volumes?.find(({ target }) => target === "/turn-certs")?.source;
@@ -183,8 +249,8 @@ function sourceConfiguration() {
   return model;
 }
 
-async function verify(directory: string) {
-  const manifest = JSON.parse(readFileSync(join(directory, "manifest.json"), "utf8")) as Manifest;
+async function verify(directory: string, signal?: AbortSignal) {
+  const manifest = JSON.parse(readFileSync(join(directory, manifestName), "utf8")) as Manifest;
   if (
     manifest.format !== 1 ||
     manifest.profile !== profile ||
@@ -194,11 +260,126 @@ async function verify(directory: string) {
     throw new Error("Archive format, revision, or Compose profile is invalid");
   }
   for (const name of archiveFiles) {
-    if ((await checksum(join(directory, name))) !== manifest.files[name]) {
+    if ((await checksum(join(directory, name), signal)) !== manifest.files[name]) {
       throw new Error("Archive checksum mismatch for " + name);
     }
   }
   return manifest;
+}
+
+const MAX_AGE_STDERR_BYTES = 4096;
+
+function classifyAgeFailure(
+  mode: "encrypt" | "decrypt",
+  stderr: string,
+  entryName?: string,
+): string {
+  const action = mode === "encrypt" ? "encryption" : "decryption";
+  const suffix = entryName ? " (" + basename(entryName) + ")" : "";
+  if (mode === "decrypt" && /no identity matched/i.test(stderr)) {
+    return "age decryption failed: identity does not match backup recipient" + suffix;
+  }
+  if (
+    mode === "decrypt" &&
+    /failed to parse|unknown identity|no identities found|passphrase/i.test(stderr)
+  ) {
+    return "age decryption failed: identity file is invalid or unsupported" + suffix;
+  }
+  if (mode === "encrypt" && /malformed recipient|unknown recipient|bech32/i.test(stderr)) {
+    return (
+      "age encryption failed: recipient is invalid or unsupported by this age version" + suffix
+    );
+  }
+  if (
+    mode === "decrypt" &&
+    /decrypt and authenticate|header mac|invalid header|not an age file|unexpected eof|truncated/i.test(
+      stderr,
+    )
+  ) {
+    return "age decryption failed: ciphertext is damaged or not a valid age file" + suffix;
+  }
+  if (mode === "decrypt" && /failed to open identity/i.test(stderr)) {
+    return "age decryption failed: identity file not found or unreadable" + suffix;
+  }
+  if (/permission denied/i.test(stderr)) {
+    return "age " + action + " failed: permission denied" + suffix;
+  }
+  if (/no such file|failed to open/i.test(stderr)) {
+    return "age " + action + " failed: input file not found or unreadable" + suffix;
+  }
+  return "age " + action + " failed" + suffix;
+}
+
+async function ageFile(
+  mode: "encrypt" | "decrypt",
+  args: string[],
+  output: string,
+  entryName: string,
+  signal?: AbortSignal,
+) {
+  const fd = openSync(output, "wx", 0o600);
+  try {
+    await new Promise<void>((done, fail) => {
+      const child = spawn("age", args, { stdio: ["ignore", fd, "pipe"], signal });
+      let spawnErrorCode: string | undefined;
+      let failedToRun = false;
+      const chunks: Buffer[] = [];
+      let capturedBytes = 0;
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (capturedBytes >= MAX_AGE_STDERR_BYTES) return;
+        const remaining = MAX_AGE_STDERR_BYTES - capturedBytes;
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        chunks.push(slice);
+        capturedBytes += slice.length;
+      });
+      child.once("error", (error: NodeJS.ErrnoException) => {
+        failedToRun = true;
+        spawnErrorCode = error.code;
+      });
+      child.once("close", (status) => {
+        if (status === 0) {
+          done();
+        } else if (failedToRun) {
+          fail(
+            new Error(
+              spawnErrorCode === "ENOENT"
+                ? "Could not run age: binary not found"
+                : "Could not run age",
+            ),
+          );
+        } else {
+          const stderr = Buffer.concat(chunks).toString("utf8");
+          fail(new Error(classifyAgeFailure(mode, stderr, entryName)));
+        }
+      });
+    });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function unseal(directory: string, destination: string, identity: string) {
+  mkdirSync(destination, { mode: 0o700 });
+  await withInterruption("Unsealing", async (signal) => {
+    let complete = false;
+    try {
+      for (const name of [...archiveFiles, manifestName]) {
+        await ageFile(
+          "decrypt",
+          ["--decrypt", "--identity", identity, join(directory, name + ".age")],
+          join(destination, name),
+          name,
+          signal,
+        );
+      }
+      await verify(destination, signal);
+      signal.throwIfAborted();
+      complete = true;
+    } finally {
+      // ageFile settles only after age closes, so no child still writes plaintext here.
+      if (!complete) rmSync(destination, { recursive: true, force: true });
+    }
+  });
 }
 
 function databaseCommand(database: (typeof databases)[number], program: string, args: string[]) {
@@ -212,7 +393,7 @@ function databaseCommand(database: (typeof databases)[number], program: string, 
     "database",
     program,
     "-h",
-    "127.0.0.1",
+    values["internal-tls"] ? "/var/run/postgresql" : "127.0.0.1",
     "-U",
     database.name,
     ...args,
@@ -253,7 +434,30 @@ function transferDatabase(
   }
 }
 
-async function backup(directory: string) {
+async function backup(destination: string, recipient?: string) {
+  if (recipient) {
+    const probe = spawnSync("age", ["--encrypt", "--recipient", recipient], {
+      input: "",
+      stdio: ["pipe", "ignore", "pipe"],
+      maxBuffer: MAX_AGE_STDERR_BYTES,
+    });
+    if (probe.error) {
+      throw new Error(
+        (probe.error as NodeJS.ErrnoException).code === "ENOENT"
+          ? "Could not run age: binary not found"
+          : "Could not run age",
+      );
+    }
+    if (probe.status !== 0) {
+      const stderr =
+        typeof probe.stderr === "string"
+          ? probe.stderr
+          : probe.stderr
+            ? probe.stderr.subarray(0, MAX_AGE_STDERR_BYTES).toString("utf8")
+            : "";
+      throw new Error(classifyAgeFailure("encrypt", stderr));
+    }
+  }
   checkMigrations();
   const running = services();
   const paused = maintenance.filter((service) => running.includes(service));
@@ -262,86 +466,93 @@ async function backup(directory: string) {
   const config = sourceConfiguration();
   if (!environment.equals(readFileSync(envFile)))
     throw new Error("The environment file changed during backup validation");
-  mkdirSync(directory, { mode: 0o700 });
-  const interruption = new AbortController();
-  const interrupt = (signal: NodeJS.Signals) => {
-    interruption.abort(new Error("Backup interrupted by " + signal));
-    process.exitCode = signal === "SIGINT" ? 130 : 143;
-  };
-  process.on("SIGINT", interrupt);
-  process.on("SIGTERM", interrupt);
-  let needsResume = paused.length > 0;
-  let complete = false;
-  try {
-    if (needsResume) docker(...compose("stop", ...paused));
-    await setImmediate(undefined, { signal: interruption.signal });
-    checkMigrations();
-    const manifest: Manifest = {
-      format: 1,
-      project,
-      profile,
-      createdAt: new Date().toISOString(),
-      dirtySource: Boolean(
-        execFileSync("git", ["status", "--porcelain"], {
+  mkdirSync(destination, { mode: 0o700 });
+  await withInterruption("Backup", async (signal) => {
+    let needsResume = paused.length > 0;
+    let complete = false;
+    let directory = destination;
+    try {
+      if (recipient) directory = mkdtempSync(join(dirname(destination), ".yapper-backup-"));
+      if (needsResume) docker(...compose("stop", ...paused));
+      await setImmediate(undefined, { signal });
+      checkMigrations();
+      const manifest: Manifest = {
+        format: 1,
+        project,
+        profile,
+        createdAt: new Date().toISOString(),
+        dirtySource: Boolean(
+          execFileSync("git", ["status", "--porcelain"], {
+            cwd: root,
+            encoding: "utf8",
+          }).trim(),
+        ),
+        revision: execFileSync("git", ["rev-parse", "HEAD"], {
           cwd: root,
           encoding: "utf8",
         }).trim(),
-      ),
-      revision: execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: root,
-        encoding: "utf8",
-      }).trim(),
-      files: {},
-    };
-    writeFileSync(join(directory, ".env"), environment, { mode: 0o600 });
-    writeFileSync(
-      join(directory, "images.json"),
-      docker(...compose("images", "--format", "json")),
-      { mode: 0o600 },
-    );
-    for (const name of files) {
-      writeFileSync(join(directory, name), readFileSync(join(root, name)), {
-        mode: 0o600,
-      });
-    }
-    if (turnFiles.length > 0) {
-      const mount = config.services.livekit?.volumes?.find(
-        ({ target }) => target === "/turn-certs",
+        files: {},
+      };
+      writeFileSync(join(directory, ".env"), environment, { mode: 0o600 });
+      writeFileSync(
+        join(directory, "images.json"),
+        docker(...compose("images", "--format", "json")),
+        { mode: 0o600 },
       );
-      if (!mount) throw new Error("TURN certificate mount is missing");
-      for (const name of turnFiles) {
-        writeFileSync(join(directory, name), readFileSync(join(mount.source, name)), {
+      for (const name of files) {
+        writeFileSync(join(directory, name), readFileSync(join(root, name)), {
           mode: 0o600,
         });
       }
-    }
-    for (const db of databases) {
-      transferDatabase(directory, db, "dump");
-      transferDatabase(directory, db, "list");
-      await setImmediate(undefined, { signal: interruption.signal });
-    }
-    if (needsResume && !values["leave-stopped"]) {
-      docker(...compose("start", ...paused));
-      needsResume = false;
-    }
-    for (const name of archiveFiles) {
-      manifest.files[name] = await checksum(join(directory, name), interruption.signal);
-    }
-    writeFileSync(join(directory, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", {
-      mode: 0o600,
-    });
-    complete = true;
-  } catch (error) {
-    throw interruption.signal.reason ?? error;
-  } finally {
-    try {
-      if (needsResume && !complete) docker(...compose("start", ...paused));
+      if (turnFiles.length > 0) {
+        const mount = config.services.livekit?.volumes?.find(
+          ({ target }) => target === "/turn-certs",
+        );
+        if (!mount) throw new Error("TURN certificate mount is missing");
+        for (const name of turnFiles) {
+          writeFileSync(join(directory, name), readFileSync(join(mount.source, name)), {
+            mode: 0o600,
+          });
+        }
+      }
+      for (const db of databases) {
+        transferDatabase(directory, db, "dump");
+        transferDatabase(directory, db, "list");
+        await setImmediate(undefined, { signal });
+      }
+      if (needsResume && !values["leave-stopped"]) {
+        docker(...compose("start", ...paused));
+        needsResume = false;
+      }
+      for (const name of archiveFiles) {
+        manifest.files[name] = await checksum(join(directory, name), signal);
+      }
+      writeFileSync(join(directory, manifestName), JSON.stringify(manifest, null, 2) + "\n", {
+        mode: 0o600,
+      });
+      if (recipient) {
+        for (const name of [...archiveFiles, manifestName]) {
+          await ageFile(
+            "encrypt",
+            ["--encrypt", "--recipient", recipient, join(directory, name)],
+            join(destination, name + ".age"),
+            name,
+            signal,
+          );
+        }
+      }
+      signal.throwIfAborted();
+      complete = true;
     } finally {
-      process.off("SIGINT", interrupt);
-      process.off("SIGTERM", interrupt);
+      try {
+        if (needsResume && !complete) docker(...compose("start", ...paused));
+      } finally {
+        if (directory !== destination) rmSync(directory, { recursive: true, force: true });
+        if (recipient && !complete) rmSync(destination, { recursive: true, force: true });
+      }
     }
-  }
-  console.info("Verified coordinated backup written to " + directory);
+  });
+  console.info("Verified coordinated backup written to " + destination);
 }
 
 async function restore(directory: string) {
@@ -432,12 +643,13 @@ function diagnostics() {
               .map(([key]) => [key, body[key]]));
           } catch { return { ready: false }; }
         };
+        const protocol = process.env.AUTH_TLS_CERT_FILE ? "https:" : "http:";
         const [application, auth, media] = await Promise.all([
-          read("http://server:8080/internal/diagnostics", {
+          read(protocol + "//server:8080/internal/diagnostics", {
             ready: "boolean", database: "boolean", eventStreams: "number", activeGrants: "number",
           }),
-          read("http://auth:3001/readyz", { ready: "boolean" }),
-          fetch("http://livekit:7880/", { signal: AbortSignal.timeout(2500) }).then(
+          read(protocol + "//auth:3001/readyz", { ready: "boolean" }),
+          fetch(process.env.LIVEKIT_DIAGNOSTICS_URL ?? "http://livekit:7880/", { signal: AbortSignal.timeout(2500) }).then(
             (response) => ({ ready: response.ok }), () => ({ ready: false }),
           ),
         ]);
@@ -472,12 +684,31 @@ async function withOperatorLock(run: () => void | Promise<void>) {
 
 try {
   if (values.smoke && values.turn) throw new Error("Choose one Compose profile");
+  if (values.smoke && values.pqc) throw new Error("The HTTP smoke profile cannot use public PQC");
+  if (
+    values.recipient !== undefined &&
+    (command !== "backup" || !/^age1pq1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(values.recipient))
+  ) {
+    throw new Error("Use --recipient with backup and supply a hybrid age recipient");
+  }
+  if (values.identity !== undefined && command !== "unseal-backup") {
+    throw new Error("Use --identity with unseal-backup");
+  }
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error("Invalid Compose project name");
   const directory = archive ? resolve(archive) : undefined;
   switch (command) {
     case "backup":
       if (!directory) throw new Error("Provide a new backup directory");
-      await withOperatorLock(() => backup(directory));
+      await withOperatorLock(() => backup(directory, values.recipient));
+      break;
+    case "unseal-backup":
+      if (!directory || !output || !values.identity) {
+        throw new Error(
+          "Provide an encrypted backup directory, a new output directory and --identity",
+        );
+      }
+      await unseal(directory, resolve(output), resolve(values.identity));
+      console.info("Decrypted backup checksums verified.");
       break;
     case "verify":
       if (!directory) throw new Error("Provide a backup directory");
@@ -495,7 +726,9 @@ try {
       diagnostics();
       break;
     default:
-      throw new Error("Expected backup, verify, restore, recover-owner or diagnostics");
+      throw new Error(
+        "Expected backup, unseal-backup, verify, restore, recover-owner or diagnostics",
+      );
   }
 } catch (error) {
   // Docker can include interpolated configuration in stderr. Only defined errors are safe to print.

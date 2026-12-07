@@ -54,6 +54,16 @@ Use a Linux host with Docker and Compose 2.24.4 or newer. Build for the host arc
 
 Set `YAPPER_AUTH_IMAGE`, `YAPPER_SERVER_IMAGE`, and `YAPPER_INGRESS_IMAGE` to release-specific references and retain the corresponding images or reproducible source. Record the installed source revision and all image IDs. The Web client is served by the same installation.
 
+## Post-quantum transport
+
+The base ingress prefers hybrid key exchange when the client supports it. Add `-f compose.pqc.yaml` after the base file to require TLS 1.3 with `X25519MLKEM768` on the application hostname. Keep the existing trusted public certificate and ACME renewal. This policy applies to HTTPS and application WebSockets. On the TURN overlay, the TURN listener and WebRTC media retain their own negotiation.
+
+Add `-f compose.internal-tls.yaml` independently to secure Caddy → Go/AUTH, Go → AUTH/JWKS, Go → LiveKit signaling and Room Service, and both database connections. This also covers the database migration containers. The LiveKit TLS proxy shares its network namespace and forwards to LiveKit's loopback listener. A supervisor inside the LiveKit container restarts a crashed LiveKit process with bounded backoff, so the shared network namespace and the proxy stay in place. If the LiveKit container itself is restarted or recreated, the proxy detects the detached namespace and exits so Docker's restart policy reattaches it. Configure an absolute `YAPPER_INTERNAL_TLS_DIR` in the protected environment file. Provide the public CA certificate as `ca.crt` and a separate `tls.crt` and `tls.key` for each of the directories `auth`, `server`, `postgres`, and `livekit`. Each leaf needs a DNS subject alternative name matching its directory name. Keep the CA signing key offline. Protect each private key and grant read access only to its service. The pinned containers run AUTH as UID 1000, Go as UID 10001, PostgreSQL Alpine as UID 70, and the LiveKit TLS proxy as root. PostgreSQL accepts a key owned by its service account with mode `0600`, or a root-owned key readable by the service group with mode `0640`. Restart each affected service after a certificate replacement. Supply replacement internal service certificates before restoring to another host.
+
+Validate one installation with each overlay before enforcing it on the public hostname. Record the negotiated TLS group for public HTTPS, WSS, and the protected internal legs. Check that a classical-only client and TLS 1.2 fail on the strict public profile. Verify that database connections reject plaintext and that service clients reject untrusted certificates. Keep Go, AUTH, PostgreSQL, and LiveKit signaling unexposed. Protect the live PostgreSQL volume with host-side encryption if offline disk confidentiality is required.
+
+Use the same Compose files for startup, update, and diagnostics. Pass the corresponding `--pqc` and/or `--internal-tls` flags to the operator script. The internal overlay also works with loopback HTTP smoke testing. The public hybrid-only overlay requires HTTPS.
+
 ## Coordinated backup and restore
 
 Run operator commands with Node 26 and the repository checked out. Supply the installed project's name and environment file when backing it up. Use the same profile flag for backup, verification, and restore. Choose `--turn` for an installation using the TURN overlay or `--smoke` for a disposable loopback drill.
@@ -71,6 +81,16 @@ Backup pauses the running application, AUTH, ingress and media services while bo
 Only accept an archive from protected operator storage. Checksums detect corruption. Keep backup copies off the host, restrict their access, and expire them under the installation's retention policy, including copies containing expired chat history. Keep the archive out of version control.
 
 Restore validates the checksums and Compose configuration before provisioning a separate, empty project. On the destination, check out the source used for backup, retain the recorded images, and restore any TURN certificate files to the directory referenced in the archived environment. If import is interrupted, investigate and use a fresh destination project. The command leaves application services stopped until both databases are present. To resume on the clean destination, start the matching images using the archived environment and verify owner login, the prior guest identity, message history, roles, and voice admission.
+
+Use a pinned `age` release with hybrid recipient support (1.3 or later) for off-host copies. Generate a hybrid identity on a protected recovery system with `age-keygen -pq` and transfer its public `age1pq1…` recipient to the backup host. A backup with `--recipient` writes only encrypted files to its destination. It uses a private staging directory alongside that destination, so use a protected local filesystem and upload the completed ciphertext directory after a successful exit. The staging directory can survive an abrupt host or process failure. Review and remove any abandoned staging directory before transferring files.
+
+```sh
+node scripts/operations.ts backup --project yapper --recipient "$BACKUP_RECIPIENT" /protected/backup.age
+node scripts/operations.ts unseal-backup --identity /protected/recovery.agekey /protected/backup.age /protected/restored-backup
+node scripts/operations.ts restore --project yapper-restore /protected/restored-backup
+```
+
+Pass the same overlay flags to backup, unseal, and restore. Unseal validates decrypted checksums before returning a directory usable by restore. Accept encrypted archives from authenticated operator storage and retain access to old identities until their backups expire. Keep decrypted recovery material on a protected filesystem and remove it after the recovered installation has been configured.
 
 ## Manual update and rollback
 

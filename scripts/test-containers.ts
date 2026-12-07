@@ -1,5 +1,9 @@
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { writeFile, readFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import type { components } from "../packages/api/src/generated.ts";
 type Schemas = components["schemas"];
@@ -13,7 +17,7 @@ type RequestOptions = {
   clientIpHeader?: string;
 };
 await mkdir(".tmp", { recursive: true });
-const base = "http://127.0.0.1:8090";
+const base = process.env.YAPPER_SMOKE_ORIGIN ?? "http://127.0.0.1:8090";
 const password = randomBytes(24).toString("hex");
 const call = async <T = Record<string, unknown>>(
   path: string,
@@ -68,6 +72,15 @@ const waitForEvent = (socket: WebSocket, type: string) =>
       { signal },
     );
     socket.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timeout);
+        controller.abort();
+        reject(new Error(`WebSocket error before ${type}`));
+      },
+      { signal },
+    );
+    socket.addEventListener(
       "close",
       () => {
         clearTimeout(timeout);
@@ -77,6 +90,356 @@ const waitForEvent = (socket: WebSocket, type: string) =>
       { signal },
     );
   });
+
+const readVarint = (bytes: Uint8Array, start: number): [number, number] => {
+  let result = 0;
+  let shift = 0;
+  let offset = start;
+  while (offset < bytes.length) {
+    const byte = bytes[offset++]!;
+    result += (byte & 0x7f) * 2 ** shift;
+    if ((byte & 0x80) === 0) return [result, offset];
+    shift += 7;
+    if (shift > 53) throw new Error("Protobuf varint exceeds safe integer range");
+  }
+  throw new Error("Truncated protobuf varint");
+};
+
+const readProtobufFields = (bytes: Uint8Array): Map<number, Uint8Array[]> => {
+  const fields = new Map<number, Uint8Array[]>();
+  let offset = 0;
+  while (offset < bytes.length) {
+    const [tag, afterTag] = readVarint(bytes, offset);
+    offset = afterTag;
+    const fieldNumber = Math.floor(tag / 8);
+    const wireType = tag & 7;
+    if (fieldNumber <= 0) throw new Error("Invalid protobuf field number");
+    if (wireType === 0) {
+      [, offset] = readVarint(bytes, offset);
+    } else if (wireType === 1) {
+      offset += 8;
+    } else if (wireType === 2) {
+      const [length, afterLen] = readVarint(bytes, offset);
+      offset = afterLen;
+      if (offset + length > bytes.length)
+        throw new Error("Truncated protobuf length-delimited field");
+      const slice = bytes.subarray(offset, offset + length);
+      offset += length;
+      const list = fields.get(fieldNumber) ?? [];
+      list.push(slice);
+      fields.set(fieldNumber, list);
+    } else if (wireType === 5) {
+      offset += 4;
+    } else {
+      throw new Error(`Unsupported protobuf wire type: ${wireType}`);
+    }
+    if (offset > bytes.length) throw new Error("Truncated protobuf field");
+  }
+  return fields;
+};
+
+const utf8 = new TextDecoder();
+
+// Canonical livekit.SignalResponse (field 1 = join: JoinResponse { 1: Room { 2: name }, 2: ParticipantInfo { 2: identity } }).
+const decodeLiveKitJoin = (bytes: Uint8Array): { roomName: string; identity: string } | null => {
+  const signal = readProtobufFields(bytes);
+  const joinPayload = signal.get(1)?.[0];
+  if (!joinPayload) return null;
+  const join = readProtobufFields(joinPayload);
+  const roomPayload = join.get(1)?.[0];
+  const participantPayload = join.get(2)?.[0];
+  const roomName = roomPayload
+    ? utf8.decode(readProtobufFields(roomPayload).get(2)?.[0] ?? new Uint8Array())
+    : "";
+  const identity = participantPayload
+    ? utf8.decode(readProtobufFields(participantPayload).get(2)?.[0] ?? new Uint8Array())
+    : "";
+  return { roomName, identity };
+};
+
+const waitForLiveKitJoin = (socket: WebSocket, expectedRoom: string, expectedIdentity: string) =>
+  new Promise<{ roomName: string; identity: string }>((resolveJoin, rejectJoin) => {
+    socket.binaryType = "arraybuffer";
+    const controller = new AbortController();
+    const { signal } = controller;
+    const finish = (fn: () => void) => {
+      clearTimeout(timeout);
+      controller.abort();
+      fn();
+    };
+    const timeout = setTimeout(() => {
+      finish(() => rejectJoin(new Error("LiveKit signaling timeout waiting for JoinResponse")));
+    }, 5000);
+    socket.addEventListener(
+      "message",
+      (event) => {
+        if (!(event.data instanceof ArrayBuffer)) return;
+        try {
+          const joined = decodeLiveKitJoin(new Uint8Array(event.data));
+          if (!joined) return;
+          expect(joined.roomName, expectedRoom, "LiveKit JoinResponse room name");
+          expect(joined.identity, expectedIdentity, "LiveKit JoinResponse participant identity");
+          finish(() => resolveJoin(joined));
+        } catch (error) {
+          finish(() => rejectJoin(error instanceof Error ? error : new Error(String(error))));
+        }
+      },
+      { signal },
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        finish(() =>
+          rejectJoin(new Error("LiveKit signaling WebSocket error before JoinResponse")),
+        );
+      },
+      { signal },
+    );
+    socket.addEventListener(
+      "close",
+      (event) => {
+        finish(() =>
+          rejectJoin(
+            new Error(`LiveKit signaling closed before JoinResponse (code ${event.code})`),
+          ),
+        );
+      },
+      { signal },
+    );
+  });
+
+const verifyInternalTls = () => {
+  const project = process.env.YAPPER_SMOKE_PROJECT ?? "yapper";
+  const tlsDir = process.env.YAPPER_INTERNAL_TLS_DIR;
+  assert(tlsDir, "YAPPER_INTERNAL_TLS_DIR is required for --verify-internal-tls");
+  const caFile = join(resolve(tlsDir), "ca.crt");
+  const runDocker = (args: string[], label: string) => {
+    const out = spawnSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    if (out.error || out.status !== 0) {
+      throw new Error(
+        `${label} failed (${out.status ?? (out.error as NodeJS.ErrnoException | undefined)?.code}): ${(out.stderr || out.stdout || "").trim()}`,
+      );
+    }
+    return out.stdout.trim();
+  };
+  const authContainer = runDocker(
+    [
+      "ps",
+      "--quiet",
+      "--filter",
+      `label=com.docker.compose.project=${project}`,
+      "--filter",
+      "label=com.docker.compose.service=auth",
+    ],
+    "locate auth container",
+  ).split(/\s+/)[0];
+  assert(authContainer, `No running auth container in Compose project ${project}`);
+  const authImage = runDocker(
+    ["inspect", "-f", "{{.Config.Image}}", authContainer],
+    "inspect auth image",
+  );
+  const pgContainer = runDocker(
+    [
+      "ps",
+      "--quiet",
+      "--filter",
+      `label=com.docker.compose.project=${project}`,
+      "--filter",
+      "label=com.docker.compose.service=postgres",
+    ],
+    "locate postgres container",
+  ).split(/\s+/)[0];
+  assert(pgContainer, `No running postgres container in Compose project ${project}`);
+
+  const probeScript = `
+    import tls from "node:tls";
+    import { readFileSync } from "node:fs";
+    const ca = readFileSync("/run/yapper-tls/ca.crt", "utf8");
+    const handshake = (opts) =>
+      new Promise((resolve, reject) => {
+        const socket = tls.connect({ timeout: 3000, ...opts }, () => {
+          const protocol = socket.getProtocol();
+          socket.end();
+          resolve(protocol);
+        });
+        socket.once("error", (err) => { socket.destroy(); reject(err); });
+        socket.once("timeout", () => { socket.destroy(); reject(new Error("TLS timeout")); });
+      });
+    // Every classical TLS 1.3 group offered by Bun's BoringSSL must be refused by the server.
+    // Go and BoringSSL servers cannot negotiate X448 or FFDHE, and PostgreSQL's groups are read below.
+    const classicalGroups = ["X25519", "P-256", "P-384", "P-521"];
+    const targets = [
+      { host: "server", port: 8080, plainPath: "/api/v1/health" },
+      { host: "auth", port: 3001, plainPath: "/readyz" },
+      { host: "livekit", port: 9443, plainPath: "/" },
+    ];
+    for (const { host, port, plainPath } of targets) {
+      const proto = await handshake({
+        host,
+        port,
+        servername: host,
+        ca,
+        minVersion: "TLSv1.3",
+        ecdhCurve: "X25519MLKEM768",
+      });
+      if (proto !== "TLSv1.3") throw new Error(host + " negotiated " + proto);
+      for (const group of classicalGroups) {
+        let classicalAccepted = false;
+        try {
+          await handshake({ host, port, servername: host, ca, minVersion: "TLSv1.3", ecdhCurve: group });
+          classicalAccepted = true;
+        } catch (error) {
+          // A local configuration error would mean the group was never offered.
+          if (!/ALERT_HANDSHAKE_FAILURE/.test(String(error?.code))) {
+            throw new Error(host + " did not refuse " + group + " with a handshake failure: " + (error?.code ?? error));
+          }
+        }
+        if (classicalAccepted) throw new Error(host + " accepted classical-only " + group);
+      }
+      let tls12Accepted = false;
+      try {
+        await handshake({ host, port, servername: host, ca, maxVersion: "TLSv1.2" });
+        tls12Accepted = true;
+      } catch {}
+      if (tls12Accepted) throw new Error(host + " accepted TLS 1.2");
+      let untrustedAccepted = false;
+      try {
+        await handshake({ host, port, servername: host, minVersion: "TLSv1.3", ecdhCurve: "X25519MLKEM768" });
+        untrustedAccepted = true;
+      } catch {}
+      if (untrustedAccepted) throw new Error(host + " accepted without fixture CA");
+      const plaintextResponse = await fetch("http://" + host + ":" + port + plainPath, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(2000),
+      }).catch(() => undefined);
+      // Go's TLS listener can respond in plaintext to explain that it requires HTTPS.
+      if (plaintextResponse && (plaintextResponse.status !== 400 ||
+          (await plaintextResponse.text()).trim() !== "Client sent an HTTP request to an HTTPS server.")) {
+        throw new Error(host + " served an HTTP response without TLS (" + plaintextResponse.status + ")");
+      }
+    }
+    let livekitPlain = false;
+    try {
+      await fetch("http://livekit:7880/", { signal: AbortSignal.timeout(2000) });
+      livekitPlain = true;
+    } catch {}
+    if (livekitPlain) throw new Error("livekit accepted plaintext port 7880");
+    console.log("internal-tls-services-ok");
+  `;
+  const probeOut = runDocker(
+    [
+      "run",
+      "--rm",
+      "--network",
+      `${project}_default`,
+      "-v",
+      `${caFile}:/run/yapper-tls/ca.crt:ro`,
+      "--entrypoint",
+      "bun",
+      authImage,
+      "-e",
+      probeScript,
+    ],
+    "internal TLS service probe",
+  );
+  assert(
+    probeOut.includes("internal-tls-services-ok"),
+    `Unexpected internal TLS probe output: ${probeOut}`,
+  );
+
+  const pgImage = runDocker(
+    ["inspect", "-f", "{{.Config.Image}}", pgContainer],
+    "inspect postgres image",
+  );
+  const pgPassword = process.env.APP_DB_PASSWORD;
+  assert(pgPassword, "APP_DB_PASSWORD is required for --verify-internal-tls");
+  // A valid CA that did not issue the PostgreSQL certificate must fail certificate verification.
+  const untrustedDir = mkdtempSync(join(tmpdir(), "yapper-untrusted-ca-"));
+  const untrustedCa = join(untrustedDir, "ca.crt");
+  let pgCheck: SpawnSyncReturns<string>;
+  try {
+    const generated = spawnSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Yapper untrusted smoke CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign",
+        "-keyout",
+        join(untrustedDir, "ca.key"),
+        "-out",
+        untrustedCa,
+      ],
+      { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] },
+    );
+    if (generated.error || generated.status !== 0) {
+      throw new Error(`Could not create the untrusted CA fixture: ${generated.stderr?.trim()}`);
+    }
+    // PostgreSQL TLS checks over TCP from a disposable container on the project network (never printing passwords).
+    pgCheck = spawnSync(
+      "docker",
+      [
+        "run",
+        "--rm",
+        "--network",
+        `${project}_default`,
+        "-v",
+        `${caFile}:/run/yapper-tls/ca.crt:ro`,
+        "-v",
+        `${untrustedCa}:/run/yapper-tls/untrusted-ca.crt:ro`,
+        "-e",
+        "PGPASSWORD",
+        "--entrypoint",
+        "sh",
+        pgImage,
+        "-ec",
+        [
+          'if PGSSLMODE=disable psql -h postgres -p 5432 -U yapper_app -d yapper_app -c "SELECT 1" >/dev/null 2>&1; then echo "plaintext-accepted"; exit 1; fi',
+          'if untrusted=$(PGSSLMODE=verify-full PGSSLROOTCERT=/run/yapper-tls/untrusted-ca.crt psql -h postgres -p 5432 -U yapper_app -d yapper_app -c "SELECT 1" 2>&1); then echo "untrusted-accepted"; exit 1; fi',
+          'case "$untrusted" in *"certificate verify failed"*) ;; *) echo "untrusted-ca-unexpected: $untrusted"; exit 1 ;; esac',
+          'PGSSLMODE=verify-full PGSSLROOTCERT=/run/yapper-tls/ca.crt psql -h postgres -p 5432 -U yapper_app -d yapper_app -tAc "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()"',
+        ].join("\n"),
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PGPASSWORD: pgPassword },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } finally {
+    rmSync(untrustedDir, { recursive: true, force: true });
+  }
+  if (pgCheck.error || pgCheck.status !== 0) {
+    throw new Error(
+      `PostgreSQL internal TLS check failed: ${(pgCheck.stderr || pgCheck.stdout || "").trim()}`,
+    );
+  }
+  expect(pgCheck.stdout.trim(), "t|TLSv1.3", "PostgreSQL internal TLS state");
+  const pgGroups = runDocker(
+    ["exec", "-u", "postgres", pgContainer, "psql", "-U", "postgres", "-tAc", "SHOW ssl_groups"],
+    "inspect PostgreSQL ssl_groups",
+  );
+  expect(pgGroups, "X25519MLKEM768", "PostgreSQL ssl_groups");
+  console.info(
+    "PASS: internal TLS verified (hybrid-only X25519MLKEM768, CA trust, plaintext rejection, PostgreSQL TLS 1.3).",
+  );
+};
+
+if (process.argv.includes("--internal-tls-only")) {
+  verifyInternalTls();
+  process.exit(0);
+}
 // Restart returns before PostgreSQL and dependent services are necessarily ready.
 const deadline = Date.now() + 30_000;
 for (;;) {
@@ -102,6 +465,7 @@ if (process.argv.includes("--verify-persistence")) {
   );
   expect(history.data.messages.length, 1, "restored history");
   console.info("PASS: guest identity and committed message survived container restart.");
+  if (process.argv.includes("--verify-internal-tls")) verifyInternalTls();
   process.exit(0);
 }
 const setup = {
@@ -429,15 +793,44 @@ expect(
   403,
   "guest cannot read audit",
 );
-const issued = await call<{ ticket: string }>("/api/v1/events/ticket", {
-  body: {},
-  token: modToken,
-});
 // Node's WebSocket supports request headers for a non-browser smoke probe.
 const NodeWebSocket = WebSocket as typeof WebSocket & {
   new (url: string, options: { protocols: string[]; headers: HeadersInit }): WebSocket;
 };
-const moderatorSocket = new NodeWebSocket("ws://127.0.0.1:8090/api/v1/events", {
+const voiceChannel = me.channels.find((item) => item.kind === "voice");
+assert(voiceChannel, "Default voice channel is required");
+const voice = await call<Schemas["VoiceGrant"]>("/api/v1/voice/grant", {
+  body: { channelId: voiceChannel.id },
+  token,
+});
+expect(voice.response.status, 201, "voice grant");
+const voiceUrl = new URL(voice.data.url + "/rtc");
+voiceUrl.searchParams.set("access_token", voice.data.token);
+voiceUrl.searchParams.set("protocol", "15");
+const voiceSocket = new NodeWebSocket(voiceUrl.href, {
+  protocols: [],
+  headers: { Origin: base },
+});
+try {
+  // Go uses the voice channel ID as the LiveKit room name in the grant.
+  await waitForLiveKitJoin(voiceSocket, voiceChannel.id, voice.data.identity);
+  const left = await call("/api/v1/voice/leave", {
+    body: { identity: voice.data.identity },
+    token,
+  });
+  expect(left.response.status, 200, "voice leave through LiveKit Room Service");
+  console.info(
+    "PASS: gated LiveKit signaling join and Room Service through the configured transport.",
+  );
+} finally {
+  voiceSocket.close();
+}
+// Event tickets expire after 10 seconds, so issue this one only when its socket opens.
+const issued = await call<{ ticket: string }>("/api/v1/events/ticket", {
+  body: {},
+  token: modToken,
+});
+const moderatorSocket = new NodeWebSocket(base.replace(/^http/, "ws") + "/api/v1/events", {
   protocols: ["yapper.v1", `yapper.ticket.${issued.data.ticket}`],
   headers: { Origin: base },
 });
@@ -671,6 +1064,9 @@ expect(
 await writeFile(".tmp/container-smoke-state.json", JSON.stringify({ channel, guest: firstGuest }), {
   mode: 0o600,
 });
+if (process.argv.includes("--verify-internal-tls")) {
+  verifyInternalTls();
+}
 console.info(
   "PASS: complete container setup/login, two guest identities, invitations, shared durable chat, concurrent retry deduplication, ban, revoked JWT and private ingress.",
 );

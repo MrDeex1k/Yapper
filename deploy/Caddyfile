@@ -3,6 +3,7 @@
 }
 
 {$YAPPER_DOMAIN} {
+  import site.d/*
   encode zstd gzip
   header {
     X-Content-Type-Options nosniff
@@ -12,11 +13,14 @@
   }
   @auth path /api/auth/*
   handle @auth {
-    reverse_proxy auth:3001
+    reverse_proxy {$YAPPER_AUTH_UPSTREAM:auth:3001} {
+      import upstream.d/*
+    }
   }
   @application path /api/* /livekit/*
   handle @application {
-    reverse_proxy server:8080 {
+    reverse_proxy {$YAPPER_SERVER_UPSTREAM:server:8080} {
+      import upstream.d/*
       header_up X-Yapper-Client-IP {http.request.remote.host}
     }
   }
