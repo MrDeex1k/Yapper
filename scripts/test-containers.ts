@@ -1,6 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { writeFile, readFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import type { components } from "../packages/api/src/generated.ts";
@@ -155,7 +157,7 @@ const decodeLiveKitJoin = (bytes: Uint8Array): { roomName: string; identity: str
   return { roomName, identity };
 };
 
-const waitForLiveKitJoin = (socket: WebSocket, expectedIdentity: string) =>
+const waitForLiveKitJoin = (socket: WebSocket, expectedRoom: string, expectedIdentity: string) =>
   new Promise<{ roomName: string; identity: string }>((resolveJoin, rejectJoin) => {
     socket.binaryType = "arraybuffer";
     const controller = new AbortController();
@@ -175,7 +177,7 @@ const waitForLiveKitJoin = (socket: WebSocket, expectedIdentity: string) =>
         try {
           const joined = decodeLiveKitJoin(new Uint8Array(event.data));
           if (!joined) return;
-          assert(joined.roomName.length > 0, "LiveKit JoinResponse missing room name");
+          expect(joined.roomName, expectedRoom, "LiveKit JoinResponse room name");
           expect(joined.identity, expectedIdentity, "LiveKit JoinResponse participant identity");
           finish(() => resolveJoin(joined));
         } catch (error) {
@@ -263,6 +265,9 @@ const verifyInternalTls = () => {
         socket.once("error", (err) => { socket.destroy(); reject(err); });
         socket.once("timeout", () => { socket.destroy(); reject(new Error("TLS timeout")); });
       });
+    // Every classical TLS 1.3 group offered by Bun's BoringSSL must be refused by the server.
+    // Go and BoringSSL servers cannot negotiate X448 or FFDHE, and PostgreSQL's groups are read below.
+    const classicalGroups = ["X25519", "P-256", "P-384", "P-521"];
     const targets = [
       { host: "server", port: 8080, plainPath: "/api/v1/health" },
       { host: "auth", port: 3001, plainPath: "/readyz" },
@@ -278,12 +283,19 @@ const verifyInternalTls = () => {
         ecdhCurve: "X25519MLKEM768",
       });
       if (proto !== "TLSv1.3") throw new Error(host + " negotiated " + proto);
-      let classicalAccepted = false;
-      try {
-        await handshake({ host, port, servername: host, ca, minVersion: "TLSv1.3", ecdhCurve: "X25519" });
-        classicalAccepted = true;
-      } catch {}
-      if (classicalAccepted) throw new Error(host + " accepted classical-only X25519");
+      for (const group of classicalGroups) {
+        let classicalAccepted = false;
+        try {
+          await handshake({ host, port, servername: host, ca, minVersion: "TLSv1.3", ecdhCurve: group });
+          classicalAccepted = true;
+        } catch (error) {
+          // A local configuration error would mean the group was never offered.
+          if (!/ALERT_HANDSHAKE_FAILURE/.test(String(error?.code))) {
+            throw new Error(host + " did not refuse " + group + " with a handshake failure: " + (error?.code ?? error));
+          }
+        }
+        if (classicalAccepted) throw new Error(host + " accepted classical-only " + group);
+      }
       let tls12Accepted = false;
       try {
         await handshake({ host, port, servername: host, ca, maxVersion: "TLSv1.2" });
@@ -341,34 +353,73 @@ const verifyInternalTls = () => {
   );
   const pgPassword = process.env.APP_DB_PASSWORD;
   assert(pgPassword, "APP_DB_PASSWORD is required for --verify-internal-tls");
-  // PostgreSQL TLS checks over TCP from a disposable container on the project network (never printing passwords).
-  const pgCheck = spawnSync(
-    "docker",
-    [
-      "run",
-      "--rm",
-      "--network",
-      `${project}_default`,
-      "-v",
-      `${caFile}:/run/yapper-tls/ca.crt:ro`,
-      "-e",
-      "PGPASSWORD",
-      "--entrypoint",
-      "sh",
-      pgImage,
-      "-ec",
+  // A valid CA that did not issue the PostgreSQL certificate must fail certificate verification.
+  const untrustedDir = mkdtempSync(join(tmpdir(), "yapper-untrusted-ca-"));
+  const untrustedCa = join(untrustedDir, "ca.crt");
+  let pgCheck: SpawnSyncReturns<string>;
+  try {
+    const generated = spawnSync(
+      "openssl",
       [
-        'if PGSSLMODE=disable psql -h postgres -p 5432 -U yapper_app -d yapper_app -c "SELECT 1" >/dev/null 2>&1; then echo "plaintext-accepted"; exit 1; fi',
-        'if PGSSLMODE=verify-full PGSSLROOTCERT=/dev/null psql -h postgres -p 5432 -U yapper_app -d yapper_app -c "SELECT 1" >/dev/null 2>&1; then echo "untrusted-accepted"; exit 1; fi',
-        'PGSSLMODE=verify-full PGSSLROOTCERT=/run/yapper-tls/ca.crt psql -h postgres -p 5432 -U yapper_app -d yapper_app -tAc "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()"',
-      ].join("\n"),
-    ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, PGPASSWORD: pgPassword },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Yapper untrusted smoke CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign",
+        "-keyout",
+        join(untrustedDir, "ca.key"),
+        "-out",
+        untrustedCa,
+      ],
+      { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] },
+    );
+    if (generated.error || generated.status !== 0) {
+      throw new Error(`Could not create the untrusted CA fixture: ${generated.stderr?.trim()}`);
+    }
+    // PostgreSQL TLS checks over TCP from a disposable container on the project network (never printing passwords).
+    pgCheck = spawnSync(
+      "docker",
+      [
+        "run",
+        "--rm",
+        "--network",
+        `${project}_default`,
+        "-v",
+        `${caFile}:/run/yapper-tls/ca.crt:ro`,
+        "-v",
+        `${untrustedCa}:/run/yapper-tls/untrusted-ca.crt:ro`,
+        "-e",
+        "PGPASSWORD",
+        "--entrypoint",
+        "sh",
+        pgImage,
+        "-ec",
+        [
+          'if PGSSLMODE=disable psql -h postgres -p 5432 -U yapper_app -d yapper_app -c "SELECT 1" >/dev/null 2>&1; then echo "plaintext-accepted"; exit 1; fi',
+          'if untrusted=$(PGSSLMODE=verify-full PGSSLROOTCERT=/run/yapper-tls/untrusted-ca.crt psql -h postgres -p 5432 -U yapper_app -d yapper_app -c "SELECT 1" 2>&1); then echo "untrusted-accepted"; exit 1; fi',
+          'case "$untrusted" in *"certificate verify failed"*) ;; *) echo "untrusted-ca-unexpected: $untrusted"; exit 1 ;; esac',
+          'PGSSLMODE=verify-full PGSSLROOTCERT=/run/yapper-tls/ca.crt psql -h postgres -p 5432 -U yapper_app -d yapper_app -tAc "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()"',
+        ].join("\n"),
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PGPASSWORD: pgPassword },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } finally {
+    rmSync(untrustedDir, { recursive: true, force: true });
+  }
   if (pgCheck.error || pgCheck.status !== 0) {
     throw new Error(
       `PostgreSQL internal TLS check failed: ${(pgCheck.stderr || pgCheck.stdout || "").trim()}`,
@@ -414,6 +465,7 @@ if (process.argv.includes("--verify-persistence")) {
   );
   expect(history.data.messages.length, 1, "restored history");
   console.info("PASS: guest identity and committed message survived container restart.");
+  if (process.argv.includes("--verify-internal-tls")) verifyInternalTls();
   process.exit(0);
 }
 const setup = {
@@ -741,10 +793,6 @@ expect(
   403,
   "guest cannot read audit",
 );
-const issued = await call<{ ticket: string }>("/api/v1/events/ticket", {
-  body: {},
-  token: modToken,
-});
 // Node's WebSocket supports request headers for a non-browser smoke probe.
 const NodeWebSocket = WebSocket as typeof WebSocket & {
   new (url: string, options: { protocols: string[]; headers: HeadersInit }): WebSocket;
@@ -764,7 +812,8 @@ const voiceSocket = new NodeWebSocket(voiceUrl.href, {
   headers: { Origin: base },
 });
 try {
-  await waitForLiveKitJoin(voiceSocket, voice.data.identity);
+  // Go uses the voice channel ID as the LiveKit room name in the grant.
+  await waitForLiveKitJoin(voiceSocket, voiceChannel.id, voice.data.identity);
   const left = await call("/api/v1/voice/leave", {
     body: { identity: voice.data.identity },
     token,
@@ -776,6 +825,11 @@ try {
 } finally {
   voiceSocket.close();
 }
+// Event tickets expire after 10 seconds, so issue this one only when its socket opens.
+const issued = await call<{ ticket: string }>("/api/v1/events/ticket", {
+  body: {},
+  token: modToken,
+});
 const moderatorSocket = new NodeWebSocket(base.replace(/^http/, "ws") + "/api/v1/events", {
   protocols: ["yapper.v1", `yapper.ticket.${issued.data.ticket}`],
   headers: { Origin: base },

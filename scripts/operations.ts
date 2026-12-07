@@ -117,9 +117,33 @@ type Manifest = {
 
 type ComposeService = {
   image?: string;
+  command?: string[] | null;
   environment?: Record<string, string | null>;
   volumes?: { source: string; target: string }[];
 };
+
+// The internal TLS overlay changes PostgreSQL only through its command and mounts.
+const postgresTlsTargets = ["/run/yapper-tls/postgres", "/etc/postgresql/yapper-pg-hba.conf"];
+const postgresImageCommand = ["postgres"];
+
+async function withInterruption<T>(operation: string, run: (signal: AbortSignal) => Promise<T>) {
+  const interruption = new AbortController();
+  const interrupt = (signal: NodeJS.Signals) => {
+    interruption.abort(new Error(operation + " interrupted by " + signal));
+    process.exitCode = signal === "SIGINT" ? 130 : 143;
+  };
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  try {
+    // Callers clean up inside run, while the handlers still keep signals from terminating Node.
+    return await run(interruption.signal);
+  } catch (error) {
+    throw interruption.signal.reason ?? error;
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
+}
 
 const migrationServices = ["auth-migrate", "server-migrate"];
 function checkMigrations() {
@@ -152,7 +176,7 @@ function sourceConfiguration() {
     .filter(Boolean);
   if (containers.length === 0) throw new Error("The backup project has no containers");
   const installed = JSON.parse(docker("inspect", ...containers)) as {
-    Config: { Env: string[]; Image: string; Labels: Record<string, string> };
+    Config: { Cmd: string[] | null; Env: string[]; Image: string; Labels: Record<string, string> };
     Mounts: { Source: string; Destination: string }[];
   }[];
   for (const { Config: config, Mounts } of installed) {
@@ -178,6 +202,21 @@ function sourceConfiguration() {
         }
       } else if (mount) {
         throw new Error("The selected profile omits the installed ingress PQC configuration");
+      }
+    }
+    if (service === "postgres") {
+      for (const target of postgresTlsTargets) {
+        const expectedPath = expected.volumes?.find((volume) => volume.target === target)?.source;
+        const mount = Mounts.find(({ Destination }) => Destination === target);
+        if (expectedPath ? mount?.Source !== expectedPath : mount) {
+          throw new Error(
+            "The installed PostgreSQL TLS configuration differs from the selected profile",
+          );
+        }
+      }
+      const expectedCommand = expected.command ?? postgresImageCommand;
+      if (JSON.stringify(config.Cmd ?? []) !== JSON.stringify(expectedCommand)) {
+        throw new Error("The installed PostgreSQL command differs from the selected profile");
       }
     }
     if (service === "livekit" && values.turn) {
@@ -210,7 +249,7 @@ function sourceConfiguration() {
   return model;
 }
 
-async function verify(directory: string) {
+async function verify(directory: string, signal?: AbortSignal) {
   const manifest = JSON.parse(readFileSync(join(directory, manifestName), "utf8")) as Manifest;
   if (
     manifest.format !== 1 ||
@@ -221,7 +260,7 @@ async function verify(directory: string) {
     throw new Error("Archive format, revision, or Compose profile is invalid");
   }
   for (const name of archiveFiles) {
-    if ((await checksum(join(directory, name))) !== manifest.files[name]) {
+    if ((await checksum(join(directory, name), signal)) !== manifest.files[name]) {
       throw new Error("Archive checksum mismatch for " + name);
     }
   }
@@ -321,20 +360,26 @@ async function ageFile(
 
 async function unseal(directory: string, destination: string, identity: string) {
   mkdirSync(destination, { mode: 0o700 });
-  try {
-    for (const name of [...archiveFiles, manifestName]) {
-      await ageFile(
-        "decrypt",
-        ["--decrypt", "--identity", identity, join(directory, name + ".age")],
-        join(destination, name),
-        name,
-      );
+  await withInterruption("Unsealing", async (signal) => {
+    let complete = false;
+    try {
+      for (const name of [...archiveFiles, manifestName]) {
+        await ageFile(
+          "decrypt",
+          ["--decrypt", "--identity", identity, join(directory, name + ".age")],
+          join(destination, name),
+          name,
+          signal,
+        );
+      }
+      await verify(destination, signal);
+      signal.throwIfAborted();
+      complete = true;
+    } finally {
+      // ageFile settles only after age closes, so no child still writes plaintext here.
+      if (!complete) rmSync(destination, { recursive: true, force: true });
     }
-    await verify(destination);
-  } catch (error) {
-    rmSync(destination, { recursive: true, force: true });
-    throw error;
-  }
+  });
 }
 
 function databaseCommand(database: (typeof databases)[number], program: string, args: string[]) {
@@ -422,99 +467,91 @@ async function backup(destination: string, recipient?: string) {
   if (!environment.equals(readFileSync(envFile)))
     throw new Error("The environment file changed during backup validation");
   mkdirSync(destination, { mode: 0o700 });
-  const interruption = new AbortController();
-  const interrupt = (signal: NodeJS.Signals) => {
-    interruption.abort(new Error("Backup interrupted by " + signal));
-    process.exitCode = signal === "SIGINT" ? 130 : 143;
-  };
-  process.on("SIGINT", interrupt);
-  process.on("SIGTERM", interrupt);
-  let needsResume = paused.length > 0;
-  let complete = false;
-  let directory = destination;
-  try {
-    if (recipient) directory = mkdtempSync(join(dirname(destination), ".yapper-backup-"));
-    if (needsResume) docker(...compose("stop", ...paused));
-    await setImmediate(undefined, { signal: interruption.signal });
-    checkMigrations();
-    const manifest: Manifest = {
-      format: 1,
-      project,
-      profile,
-      createdAt: new Date().toISOString(),
-      dirtySource: Boolean(
-        execFileSync("git", ["status", "--porcelain"], {
+  await withInterruption("Backup", async (signal) => {
+    let needsResume = paused.length > 0;
+    let complete = false;
+    let directory = destination;
+    try {
+      if (recipient) directory = mkdtempSync(join(dirname(destination), ".yapper-backup-"));
+      if (needsResume) docker(...compose("stop", ...paused));
+      await setImmediate(undefined, { signal });
+      checkMigrations();
+      const manifest: Manifest = {
+        format: 1,
+        project,
+        profile,
+        createdAt: new Date().toISOString(),
+        dirtySource: Boolean(
+          execFileSync("git", ["status", "--porcelain"], {
+            cwd: root,
+            encoding: "utf8",
+          }).trim(),
+        ),
+        revision: execFileSync("git", ["rev-parse", "HEAD"], {
           cwd: root,
           encoding: "utf8",
         }).trim(),
-      ),
-      revision: execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: root,
-        encoding: "utf8",
-      }).trim(),
-      files: {},
-    };
-    writeFileSync(join(directory, ".env"), environment, { mode: 0o600 });
-    writeFileSync(
-      join(directory, "images.json"),
-      docker(...compose("images", "--format", "json")),
-      { mode: 0o600 },
-    );
-    for (const name of files) {
-      writeFileSync(join(directory, name), readFileSync(join(root, name)), {
-        mode: 0o600,
-      });
-    }
-    if (turnFiles.length > 0) {
-      const mount = config.services.livekit?.volumes?.find(
-        ({ target }) => target === "/turn-certs",
+        files: {},
+      };
+      writeFileSync(join(directory, ".env"), environment, { mode: 0o600 });
+      writeFileSync(
+        join(directory, "images.json"),
+        docker(...compose("images", "--format", "json")),
+        { mode: 0o600 },
       );
-      if (!mount) throw new Error("TURN certificate mount is missing");
-      for (const name of turnFiles) {
-        writeFileSync(join(directory, name), readFileSync(join(mount.source, name)), {
+      for (const name of files) {
+        writeFileSync(join(directory, name), readFileSync(join(root, name)), {
           mode: 0o600,
         });
       }
-    }
-    for (const db of databases) {
-      transferDatabase(directory, db, "dump");
-      transferDatabase(directory, db, "list");
-      await setImmediate(undefined, { signal: interruption.signal });
-    }
-    if (needsResume && !values["leave-stopped"]) {
-      docker(...compose("start", ...paused));
-      needsResume = false;
-    }
-    for (const name of archiveFiles) {
-      manifest.files[name] = await checksum(join(directory, name), interruption.signal);
-    }
-    writeFileSync(join(directory, manifestName), JSON.stringify(manifest, null, 2) + "\n", {
-      mode: 0o600,
-    });
-    if (recipient) {
-      for (const name of [...archiveFiles, manifestName]) {
-        await ageFile(
-          "encrypt",
-          ["--encrypt", "--recipient", recipient, join(directory, name)],
-          join(destination, name + ".age"),
-          name,
-          interruption.signal,
+      if (turnFiles.length > 0) {
+        const mount = config.services.livekit?.volumes?.find(
+          ({ target }) => target === "/turn-certs",
         );
+        if (!mount) throw new Error("TURN certificate mount is missing");
+        for (const name of turnFiles) {
+          writeFileSync(join(directory, name), readFileSync(join(mount.source, name)), {
+            mode: 0o600,
+          });
+        }
+      }
+      for (const db of databases) {
+        transferDatabase(directory, db, "dump");
+        transferDatabase(directory, db, "list");
+        await setImmediate(undefined, { signal });
+      }
+      if (needsResume && !values["leave-stopped"]) {
+        docker(...compose("start", ...paused));
+        needsResume = false;
+      }
+      for (const name of archiveFiles) {
+        manifest.files[name] = await checksum(join(directory, name), signal);
+      }
+      writeFileSync(join(directory, manifestName), JSON.stringify(manifest, null, 2) + "\n", {
+        mode: 0o600,
+      });
+      if (recipient) {
+        for (const name of [...archiveFiles, manifestName]) {
+          await ageFile(
+            "encrypt",
+            ["--encrypt", "--recipient", recipient, join(directory, name)],
+            join(destination, name + ".age"),
+            name,
+            signal,
+          );
+        }
+      }
+      signal.throwIfAborted();
+      complete = true;
+    } finally {
+      try {
+        if (needsResume && !complete) docker(...compose("start", ...paused));
+      } finally {
+        if (directory !== destination) rmSync(directory, { recursive: true, force: true });
+        if (recipient && !complete) rmSync(destination, { recursive: true, force: true });
       }
     }
-    complete = true;
-  } catch (error) {
-    throw interruption.signal.reason ?? error;
-  } finally {
-    try {
-      if (needsResume && !complete) docker(...compose("start", ...paused));
-    } finally {
-      process.off("SIGINT", interrupt);
-      process.off("SIGTERM", interrupt);
-      if (directory !== destination) rmSync(directory, { recursive: true, force: true });
-      if (recipient && !complete) rmSync(destination, { recursive: true, force: true });
-    }
-  }
+  });
   console.info("Verified coordinated backup written to " + destination);
 }
 

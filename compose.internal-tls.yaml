@@ -84,6 +84,33 @@ services:
         read_only: true
         bind: { create_host_path: false }
   livekit:
+    # Restart a crashed LiveKit process inside the running container. The shared network namespace
+    # then stays in place, and the TLS proxy cannot be left stopped after a failed reattachment.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        stopping=0
+        delay=1
+        trap 'stopping=1; [ -n "$${pid:-}" ] && kill -TERM "$$pid" 2>/dev/null' TERM INT
+        while :; do
+          started=$$(date +%s)
+          /livekit-server "$$@" &
+          pid=$$!
+          status=0
+          while kill -0 "$$pid" 2>/dev/null; do
+            wait "$$pid"
+            status=$$?
+          done
+          [ "$$stopping" -eq 1 ] && exit 0
+          [ $$(( $$(date +%s) - started )) -ge 10 ] && delay=1
+          echo "livekit-server exited with status $$status; restarting in $${delay}s" >&2
+          sleep "$$delay" &
+          wait $$! || true
+          [ "$$stopping" -eq 1 ] && exit 0
+          delay=$$(( delay * 2 > 30 ? 30 : delay * 2 ))
+        done
+      - livekit
     command: ["--bind", "127.0.0.1"]
   livekit-tls:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
