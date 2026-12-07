@@ -92,6 +92,27 @@ services:
     network_mode: service:livekit
     depends_on:
       livekit: { condition: service_started, restart: true }
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+        pid=$$!
+        trap 'kill -TERM "$$pid" 2>/dev/null || true; wait "$$pid"; exit $$?' TERM INT
+        while kill -0 "$$pid" 2>/dev/null; do
+          attached=0
+          for iface in /sys/class/net/*; do
+            [ "$${iface##*/}" != lo ] && attached=1 && break
+          done
+          if [ "$$attached" -eq 0 ]; then
+            kill -TERM "$$pid" 2>/dev/null || true
+            wait "$$pid" 2>/dev/null || true
+            exit 1
+          fi
+          sleep 1 &
+          wait $$! || true
+        done
+        wait "$$pid"
     volumes:
       - ./deploy/caddy-livekit-tls.caddyfile:/etc/caddy/Caddyfile:ro
       - type: bind

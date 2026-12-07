@@ -573,7 +573,6 @@ impl Session {
 }
 
 pub(crate) fn http_client(timeout: Duration) -> Result<Client, Error> {
-    // Keep reqwest and LiveKit on the same process-wide TLS provider.
     Client::builder()
         .redirect(Policy::none())
         .timeout(timeout)

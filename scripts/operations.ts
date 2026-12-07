@@ -166,6 +166,20 @@ function sourceConfiguration() {
     if (expected.image && config.Image !== expected.image) {
       throw new Error("The installed " + service + " image differs from the archive configuration");
     }
+    if (service === "ingress") {
+      const pqcTarget = "/etc/caddy/site.d/pqc.caddyfile";
+      const expectedPath = expected.volumes?.find(({ target }) => target === pqcTarget)?.source;
+      const mount = Mounts.find(({ Destination }) => Destination === pqcTarget);
+      if (values.pqc) {
+        if (!expectedPath || mount?.Source !== expectedPath) {
+          throw new Error(
+            "The installed ingress PQC configuration differs from the selected profile",
+          );
+        }
+      } else if (mount) {
+        throw new Error("The selected profile omits the installed ingress PQC configuration");
+      }
+    }
     if (service === "livekit" && values.turn) {
       const expectedPath = expected.volumes?.find(({ target }) => target === "/turn-certs")?.source;
       const mount = Mounts.find(({ Destination }) => Destination === "/turn-certs");
@@ -214,19 +228,90 @@ async function verify(directory: string) {
   return manifest;
 }
 
-async function ageFile(args: string[], output: string, signal?: AbortSignal) {
+const MAX_AGE_STDERR_BYTES = 4096;
+
+function classifyAgeFailure(
+  mode: "encrypt" | "decrypt",
+  stderr: string,
+  entryName?: string,
+): string {
+  const action = mode === "encrypt" ? "encryption" : "decryption";
+  const suffix = entryName ? " (" + basename(entryName) + ")" : "";
+  if (mode === "decrypt" && /no identity matched/i.test(stderr)) {
+    return "age decryption failed: identity does not match backup recipient" + suffix;
+  }
+  if (
+    mode === "decrypt" &&
+    /failed to parse|unknown identity|no identities found|passphrase/i.test(stderr)
+  ) {
+    return "age decryption failed: identity file is invalid or unsupported" + suffix;
+  }
+  if (mode === "encrypt" && /malformed recipient|unknown recipient|bech32/i.test(stderr)) {
+    return (
+      "age encryption failed: recipient is invalid or unsupported by this age version" + suffix
+    );
+  }
+  if (
+    mode === "decrypt" &&
+    /decrypt and authenticate|header mac|invalid header|not an age file|unexpected eof|truncated/i.test(
+      stderr,
+    )
+  ) {
+    return "age decryption failed: ciphertext is damaged or not a valid age file" + suffix;
+  }
+  if (mode === "decrypt" && /failed to open identity/i.test(stderr)) {
+    return "age decryption failed: identity file not found or unreadable" + suffix;
+  }
+  if (/permission denied/i.test(stderr)) {
+    return "age " + action + " failed: permission denied" + suffix;
+  }
+  if (/no such file|failed to open/i.test(stderr)) {
+    return "age " + action + " failed: input file not found or unreadable" + suffix;
+  }
+  return "age " + action + " failed" + suffix;
+}
+
+async function ageFile(
+  mode: "encrypt" | "decrypt",
+  args: string[],
+  output: string,
+  entryName: string,
+  signal?: AbortSignal,
+) {
   const fd = openSync(output, "wx", 0o600);
   try {
     await new Promise<void>((done, fail) => {
-      const child = spawn("age", args, { stdio: ["ignore", fd, "ignore"], signal });
+      const child = spawn("age", args, { stdio: ["ignore", fd, "pipe"], signal });
+      let spawnErrorCode: string | undefined;
       let failedToRun = false;
-      child.once("error", () => {
+      const chunks: Buffer[] = [];
+      let capturedBytes = 0;
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (capturedBytes >= MAX_AGE_STDERR_BYTES) return;
+        const remaining = MAX_AGE_STDERR_BYTES - capturedBytes;
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        chunks.push(slice);
+        capturedBytes += slice.length;
+      });
+      child.once("error", (error: NodeJS.ErrnoException) => {
         failedToRun = true;
+        spawnErrorCode = error.code;
       });
       child.once("close", (status) => {
-        if (status === 0) done();
-        else if (failedToRun) fail(new Error("Could not run age"));
-        else fail(new Error("Could not encrypt or decrypt the backup with age"));
+        if (status === 0) {
+          done();
+        } else if (failedToRun) {
+          fail(
+            new Error(
+              spawnErrorCode === "ENOENT"
+                ? "Could not run age: binary not found"
+                : "Could not run age",
+            ),
+          );
+        } else {
+          const stderr = Buffer.concat(chunks).toString("utf8");
+          fail(new Error(classifyAgeFailure(mode, stderr, entryName)));
+        }
       });
     });
   } finally {
@@ -239,8 +324,10 @@ async function unseal(directory: string, destination: string, identity: string) 
   try {
     for (const name of [...archiveFiles, manifestName]) {
       await ageFile(
+        "decrypt",
         ["--decrypt", "--identity", identity, join(directory, name + ".age")],
         join(destination, name),
+        name,
       );
     }
     await verify(destination);
@@ -303,11 +390,28 @@ function transferDatabase(
 }
 
 async function backup(destination: string, recipient?: string) {
-  if (
-    recipient &&
-    spawnSync("age", ["--encrypt", "--recipient", recipient], { stdio: "ignore" }).status !== 0
-  ) {
-    throw new Error("Install age with hybrid recipient support and check the backup recipient");
+  if (recipient) {
+    const probe = spawnSync("age", ["--encrypt", "--recipient", recipient], {
+      input: "",
+      stdio: ["pipe", "ignore", "pipe"],
+      maxBuffer: MAX_AGE_STDERR_BYTES,
+    });
+    if (probe.error) {
+      throw new Error(
+        (probe.error as NodeJS.ErrnoException).code === "ENOENT"
+          ? "Could not run age: binary not found"
+          : "Could not run age",
+      );
+    }
+    if (probe.status !== 0) {
+      const stderr =
+        typeof probe.stderr === "string"
+          ? probe.stderr
+          : probe.stderr
+            ? probe.stderr.subarray(0, MAX_AGE_STDERR_BYTES).toString("utf8")
+            : "";
+      throw new Error(classifyAgeFailure("encrypt", stderr));
+    }
   }
   checkMigrations();
   const running = services();
@@ -390,8 +494,10 @@ async function backup(destination: string, recipient?: string) {
     if (recipient) {
       for (const name of [...archiveFiles, manifestName]) {
         await ageFile(
+          "encrypt",
           ["--encrypt", "--recipient", recipient, join(directory, name)],
           join(destination, name + ".age"),
+          name,
           interruption.signal,
         );
       }

@@ -541,7 +541,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an invitation to a disposable Stage 2 installation"]
     async fn joins_through_yapper_signaling_gate() {
-        crate::install_tls_provider();
+        crate::ensure_tls_provider_for_tests();
         signaling::install();
         let address =
             std::env::var("YAPPER_GPUI_TEST_SERVER").expect("set YAPPER_GPUI_TEST_SERVER");

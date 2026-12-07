@@ -22,5 +22,22 @@ fn install_tls_provider() {
         .expect("install the TLS provider before starting Yapper networking");
 }
 
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+pub(crate) fn ensure_tls_provider_for_tests() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(install_tls_provider);
+}
+
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+mod tests {
+    use super::ensure_tls_provider_for_tests;
+
+    #[test]
+    fn test_tls_provider_init_is_idempotent() {
+        ensure_tls_provider_for_tests();
+        ensure_tls_provider_for_tests();
+    }
+}
+
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 compile_error!("Yapper GPUI targets Windows and Linux. Use the Electron client on macOS.");
