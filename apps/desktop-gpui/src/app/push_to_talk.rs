@@ -38,7 +38,7 @@ impl Yapper {
         if let Some(call) = &self.call {
             call.set_microphone_intent(false);
         }
-        window.focus(&self.workspace_focus);
+        window.focus(&self.workspace_focus, cx);
         cx.notify();
     }
 

@@ -5,8 +5,8 @@ use crate::{
     voice::{self, Command, Event, Peer},
 };
 use gpui::{
-    AppContext, Application, Bounds, Context, Entity, FocusHandle, Task, Window, WindowBounds,
-    WindowOptions, px, size,
+    AppContext, Bounds, Context, Entity, FocusHandle, Task, Window, WindowBounds, WindowOptions,
+    px, size,
 };
 use gpui_component::{
     Root,
@@ -41,13 +41,13 @@ pub fn run() -> gpui::Result<()> {
     let handle = runtime.handle().clone();
     let startup_error = Rc::new(RefCell::new(None));
     let window_error = startup_error.clone();
-    Application::new()
+    gpui_platform::application()
         .with_assets(appearance::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
             appearance::configure(cx);
 
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
@@ -55,7 +55,7 @@ pub fn run() -> gpui::Result<()> {
             .detach();
 
             let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-            if let Err(error) = cx.open_window(
+            let window_task = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(560.), px(480.))),
@@ -66,12 +66,16 @@ pub fn run() -> gpui::Result<()> {
                     let app = cx.new(|cx| Yapper::new(window, cx, handle));
                     cx.new(|cx| Root::new(app, window, cx))
                 },
-            ) {
-                window_error.replace(Some(error));
-                cx.quit();
-                return;
-            }
-            cx.activate(true);
+            );
+            cx.spawn(async move |cx| {
+                if let Err(error) = window_task.await {
+                    window_error.replace(Some(error));
+                    cx.update(|cx| cx.quit());
+                } else {
+                    cx.update(|cx| cx.activate(true));
+                }
+            })
+            .detach();
         });
     startup_error.take().map_or(Ok(()), Err)
 }
@@ -150,7 +154,13 @@ impl Yapper {
         let username = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         cx.subscribe_in(&password, window, |app, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: false }) {
+            if matches!(
+                event,
+                InputEvent::PressEnter {
+                    secondary: false,
+                    ..
+                }
+            ) {
                 app.sign_in(window, cx);
             }
         })
@@ -161,7 +171,9 @@ impl Yapper {
             &message_input,
             window,
             |app, _, event, window, cx| match event {
-                InputEvent::PressEnter { secondary: false } => app.send_chat(window, cx),
+                InputEvent::PressEnter {
+                    secondary: false, ..
+                } => app.send_chat(window, cx),
                 InputEvent::Focus => app.release_push_to_talk(cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}

@@ -115,9 +115,9 @@ impl Yapper {
                     .pb(px(12.))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|app, _, window, _| {
+                        cx.listener(|app, _, window, cx| {
                             if app.chat.as_ref().is_none_or(|chat| chat.edit.is_none()) {
-                                window.focus(&app.workspace_focus);
+                                window.focus(&app.workspace_focus, cx);
                             }
                         }),
                     )
@@ -475,7 +475,7 @@ fn confirm_item(
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
         let participant_id = participant_id.clone();
         let app = app.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, _| {
             let app = app.clone();
             let participant_id = participant_id.clone();
             dialog

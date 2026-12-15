@@ -9,12 +9,12 @@ case "${1:-}" in
         # Geiger cleans Cargo outputs before scanning the files used in a build.
         if [ "$#" -eq 1 ]; then
             export CARGO_TARGET_DIR="$repo/.tmp/geiger/voice-policy"
-            exec cargo +1.100.0 geiger --locked
+            exec cargo +1.100.1 geiger --locked
         fi
         if [ "$#" -eq 2 ]; then
             cd "$repo/apps/desktop-gpui"
             export CARGO_TARGET_DIR="$repo/.tmp/geiger/gpui"
-            exec cargo +1.100.0 geiger --locked --target "$2"
+            exec cargo +1.100.1 geiger --locked --target "$2"
         fi
         ;;
     miri)
@@ -24,12 +24,12 @@ case "${1:-}" in
         ;;
     mutants)
         if [ "$#" -eq 1 ]; then
-            exec cargo +1.100.0 mutants --output "$repo/.tmp/voice-policy"
+            exec cargo +1.100.1 mutants --output "$repo/.tmp/voice-policy"
         fi
         ;;
     kani)
         if [ "$#" -eq 1 ]; then
-            exec cargo +1.100.0 kani
+            exec cargo +1.100.1 kani
         fi
         ;;
 esac

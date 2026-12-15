@@ -71,7 +71,7 @@ When repository configuration is implemented, enable squash merging, disable mer
 ## JavaScript and TypeScript quality
 
 - Run `pnpm lint` for AUTH, Web, Electron, shared packages, and supported landing source. It runs Oxlint with warnings treated as errors. See the [Stage 1 tooling evidence](evidence/dependency-refresh-2026-11-21.md#bun-tooling-follow-up) for the Bun lint evaluation.
-- Run `pnpm format` to format files and `pnpm format:check` to check them. Both use `bun fmt` with the repository's existing formatting style. Prettier with the Astro plugin handles `.astro` files.
+- Run `pnpm format` to format files and `pnpm format:check` to check them. Both use `bun fmt` with the repository's existing formatting style. Standalone Oxfmt formats `.astro` files with `oxfmt.astro.json`, which enables Astro support through `@astrojs/compiler-rs` and keeps the 80-column width. The file has a non-default name so that `bun fmt` does not load it.
 - `@shadcn/lint` enforces UI design-system rules through Oxlint. It applies to UI consumers, not unrelated AUTH backend code.
 - Begin with centralized tokens, static classes, and component variants. Enable rules such as `no-restyle`, `no-raw-colors`, `no-arbitrary-values`, and `require-static-classes` after verifying compatible configuration. Scope exceptions to design-system internals where necessary.
 - Use shadcn/ui's Base UI variant consistently. Keep application-specific variants in the shared UI package.
@@ -101,11 +101,11 @@ Run `./scripts/check-go-analysis.sh` from the repository root with the pinned Go
 Install the Rust analysis tools with Rustup and the repository's stable compiler:
 
 ```sh
-rustup toolchain install 1.100.0 --profile minimal
+rustup toolchain install 1.100.1 --profile minimal
 rustup toolchain install nightly-2026-11-23 --profile minimal --component miri,rust-src
-cargo +1.100.0 install --locked cargo-geiger@0.14.0 cargo-mutants@27.1.0
-cargo +1.100.0 install --locked kani-verifier@0.68.0
-cargo +1.100.0 kani setup
+cargo +1.100.1 install --locked cargo-geiger@0.14.0 cargo-mutants@27.1.0
+cargo +1.100.1 install --locked kani-verifier@0.68.0
+cargo +1.100.1 kani setup
 ```
 
 Kani's prebuilt setup covers macOS on Apple Silicon and Intel, and x86-64 Linux. Run it from a supported host. Windows developers can use an x86-64 Linux environment with the repository checked out there. The commands below use a POSIX shell.

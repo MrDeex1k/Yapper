@@ -13,7 +13,7 @@ use crate::{
     voice::Command,
 };
 use gpui::prelude::*;
-use gpui::{Context, Corner, Div, Entity, Focusable, FontWeight, Window, div, px, rgb};
+use gpui::{Anchor, Context, Div, Entity, Focusable, FontWeight, Window, div, px, rgb};
 use gpui_component::{
     Disableable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -284,11 +284,11 @@ impl Yapper {
             Button::new(gpui::SharedString::from(format!("saved-{address}")))
                 .custom(
                     ButtonCustomVariant::new(cx)
-                        .border(rgb(CONTROL_LINE).into())
                         .color(rgb(PANEL).into())
                         .hover(rgb(SELECTED).into())
                         .active(rgb(HOVER).into()),
                 )
+                .border_color(rgb(CONTROL_LINE))
                 .rounded(px(8.))
                 .w_full()
                 .h(px(72.))
@@ -601,7 +601,7 @@ impl Yapper {
             )
             .disabled(self.switching_server)
             .on_click(cx.listener(move |app, _, window, cx| {
-                window.focus(&app.workspace_focus);
+                window.focus(&app.workspace_focus, cx);
                 app.join_voice(session.clone(), id.clone(), name.clone(), window, cx);
             }));
         div()
@@ -1076,7 +1076,7 @@ impl Yapper {
         )
         .size(px(size))
         .disabled(call.state != CallState::Connected)
-        .dropdown_menu_with_anchor(Corner::BottomLeft, move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
             if can_publish {
                 let app = app.clone();
                 menu = menu.item(
@@ -1142,7 +1142,7 @@ impl Yapper {
         let settings = outline_button("display-settings", cx)
             .tooltip(copy.settings)
             .child(icon("icons/sliders-horizontal.svg", 16., TEXT).into_any_element())
-            .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let menu = menu.label(copy.message_size);
                 super::Preferences::MESSAGE_SIZES
                     .into_iter()
@@ -1181,7 +1181,7 @@ impl Yapper {
                     .child(icon("icons/chevron-down.svg", 12., TEXT))
                     .into_any_element(),
             )
-            .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 [Language::English, Language::Polish]
                     .into_iter()
                     .fold(menu, |menu, language| {

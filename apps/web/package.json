@@ -11,14 +11,14 @@
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
-    "@hookform/resolvers": "7.0.12",
-    "@tanstack/react-query": "5.108.6",
+    "@hookform/resolvers": "7.0.16",
+    "@tanstack/react-query": "5.108.7",
     "@tanstack/react-router": "1.171.0",
     "@yapper/api": "workspace:*",
     "@yapper/i18n": "workspace:*",
     "@yapper/ui": "workspace:*",
-    "livekit-client": "2.26.2",
-    "lucide-react": "1.88.0",
+    "livekit-client": "2.26.3",
+    "lucide-react": "1.91.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-hook-form": "7.93.0",
@@ -31,6 +31,6 @@
     "@vitejs/plugin-react": "6.3.1",
     "happy-dom": "21.0.4",
     "tailwindcss": "4.3.5",
-    "vite": "8.4.1"
+    "vite": "8.4.2"
   }
 }

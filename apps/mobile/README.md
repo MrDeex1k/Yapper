@@ -4,7 +4,7 @@ Android uses Jetpack Compose. iOS uses SwiftUI and links the shared Kotlin Multi
 
 ## Build on a Mac
 
-Use a JDK supported by Gradle 9.9.3 and Android Gradle Plugin 9.5.3, Android SDK 37.1, and Xcode. Set `ANDROID_HOME` or add an untracked `local.properties` with the SDK path. The checked-in Gradle wrapper verifies its distribution checksum. Xcode resolves the exact LiveKit Swift package and builds the shared static framework during the app build.
+Use a JDK supported by Gradle 9.9.4 and Android Gradle Plugin 9.5.3, Android SDK 37.1, and Xcode. Set `ANDROID_HOME` or add an untracked `local.properties` with the SDK path. The checked-in Gradle wrapper verifies its distribution checksum. Xcode resolves the exact LiveKit Swift package and builds the shared static framework during the app build.
 
 From this directory:
 

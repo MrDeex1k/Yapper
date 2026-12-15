@@ -4,27 +4,27 @@ Approved on 2026-09-29: **pnpm + Turborepo + standard Vite, with Bun as the AUTH
 
 ## Tool ownership
 
-| Layer              | Tool                                     | Responsibility                                             |
-| ------------------ | ---------------------------------------- | ---------------------------------------------------------- |
-| JS/TS dependencies | pnpm                                     | Workspace linking, installation, lockfile                  |
-| Repository tasks   | Turborepo                                | Ordering, parallelism, filtering, task-result cache        |
-| React client       | Vite                                     | Development server and production browser/renderer bundles |
-| Landing            | Astro CLI                                | Astro development/build pipeline                           |
-| AUTH execution     | Bun                                      | Elysia 2 RC and Better Auth runtime                        |
-| Tooling execution  | Pinned supported Node.js                 | Frontend tooling and repository scripts                    |
-| Electron desktop   | Electron                                 | Stage 1 development shell and historical smoke tests       |
-| Rust desktop       | Rust, Cargo, GPUI                        | Native desktop builds and UI on Windows and Linux          |
-| Mobile             | Kotlin Multiplatform, Gradle, Xcode      | Shared Kotlin logic and native Android and iOS/iPadOS UIs  |
-| Swift desktop      | Swift, Xcode                             | Native macOS client                                        |
-| Quality            | Oxlint, Bun fmt, TypeScript, shadcn lint | Separate lint, formatting, types, and UI policy            |
-| Application server | Go                                       | Compilation and dependencies for the application server    |
-| Deployed services  | Docker Compose                           | Runtime lifecycle and networking                           |
+| Layer              | Tool                                            | Responsibility                                             |
+| ------------------ | ----------------------------------------------- | ---------------------------------------------------------- |
+| JS/TS dependencies | pnpm                                            | Workspace linking, installation, lockfile                  |
+| Repository tasks   | Turborepo                                       | Ordering, parallelism, filtering, task-result cache        |
+| React client       | Vite                                            | Development server and production browser/renderer bundles |
+| Landing            | Astro CLI                                       | Astro development/build pipeline                           |
+| AUTH execution     | Bun                                             | Elysia 2 RC and Better Auth runtime                        |
+| Tooling execution  | Pinned supported Node.js                        | Frontend tooling and repository scripts                    |
+| Electron desktop   | Electron                                        | Stage 1 development shell and historical smoke tests       |
+| Rust desktop       | Rust, Cargo, GPUI                               | Native desktop builds and UI on Windows and Linux          |
+| Mobile             | Kotlin Multiplatform, Gradle, Xcode             | Shared Kotlin logic and native Android and iOS/iPadOS UIs  |
+| Swift desktop      | Swift, Xcode                                    | Native macOS client                                        |
+| Quality            | Oxlint, Bun fmt, Oxfmt, TypeScript, shadcn lint | Separate lint, formatting, types, and UI policy            |
+| Application server | Go                                              | Compilation and dependencies for the application server    |
+| Deployed services  | Docker Compose                                  | Runtime lifecycle and networking                           |
 
 Root scripts delegate repository scheduling to Turbo. AUTH scripts explicitly invoke Bun, for example `bun --watch src/index.ts` or `bun src/index.ts`. Browser JavaScript runs in the browser. Cargo builds the Windows and Linux desktop client. The retained Stage 1 shell uses the Electron runtime.
 
 ## Native client builds
 
-The Windows and Linux desktop client pins Rust 1.100.0 and GPUI 0.2.2 with a committed Cargo lockfile. Run its [Cargo checks](../apps/desktop-gpui/README.md) independently of the pnpm workspace.
+The Windows and Linux desktop client pins Rust 1.100.1 and GPUI 0.3.0 with a committed Cargo lockfile. Run its [Cargo checks](../apps/desktop-gpui/README.md) independently of the pnpm workspace.
 
 Stage 4 uses Blaze to lock the native WebRTC archives for Linux and Windows. The [SDK preparation workflow](../apps/desktop-gpui/README.md#prepare-the-pinned-webrtc-sdk) verifies and caches those archives for Cargo. The [Blaze evaluation](evidence/stage-4-blaze.md) records compiler compatibility.
 
@@ -44,7 +44,7 @@ Its `vp run` supports workspace dependency ordering and caching. That overlaps w
 | Vite+ as local frontend toolchain + Turbo | Not selected: integrated commands require additional compatibility checks and separation of repository caching responsibilities |
 | Vite+ replacing Turbo                     | Not selected for the requested mixed-language orchestration                                                                     |
 
-The decision is based on integration cost. Adopting Vite+ would require a separate documented toolchain decision and compatibility verification for the JS/TS workspace, including Astro, TypeScript checks, and `@shadcn/lint`. Stage 1 switches formatting to Bun. The repository uses standalone Oxlint for linting, Vite for Web builds, and Turbo for task scheduling.
+The decision is based on integration cost. Adopting Vite+ would require a separate documented toolchain decision and compatibility verification for the JS/TS workspace, including Astro, TypeScript checks, and `@shadcn/lint`. Stage 1 switches formatting to Bun; standalone Oxfmt formats Astro source. The repository uses standalone Oxlint for linting, Vite for Web builds, and Turbo for task scheduling.
 
 ## Turborepo and other languages
 

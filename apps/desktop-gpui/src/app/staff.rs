@@ -1,7 +1,7 @@
 use super::Yapper;
 use crate::server::{Channel, Failure, MemberPage};
 use gpui::prelude::*;
-use gpui::{AppContext, Context, Corner, Div, WeakEntity, Window, div, px};
+use gpui::{Anchor, AppContext, Context, Div, WeakEntity, Window, div, px};
 use gpui_component::{
     WindowExt,
     button::{Button, ButtonVariants},
@@ -35,7 +35,7 @@ impl Yapper {
         Button::new("staff-catalog")
             .ghost()
             .label(copy.manage_channels)
-            .dropdown_menu_with_anchor(Corner::BottomLeft, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (label, path, kind) in [
                     (copy.new_text_channel, "/api/v1/channels", Some("text")),
                     (copy.new_voice_channel, "/api/v1/channels", Some("voice")),
@@ -85,7 +85,7 @@ impl Yapper {
             .compact()
             .label("⋯")
             .tooltip(copy.manage_channels)
-            .dropdown_menu_with_anchor(Corner::BottomLeft, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 menu = menu.item(name_item(
                     copy.rename,
                     &title,
@@ -157,7 +157,7 @@ impl Yapper {
         .compact()
         .label("⋯")
         .tooltip(copy.manage_channels)
-        .dropdown_menu_with_anchor(Corner::BottomLeft, move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
             menu = menu.item(name_item(
                 copy.rename,
                 &title,
@@ -594,7 +594,7 @@ fn confirm_item(
     let name = name.to_owned();
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
         let (app, path, name) = (app.clone(), path.clone(), name.clone());
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, _| {
             let (app, path) = (app.clone(), path.clone());
             dialog
                 .title(format!("{label} · {name}"))
@@ -631,7 +631,7 @@ fn name_item(
             state
         });
         let (app, path, method) = (app.clone(), path.clone(), method.clone());
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, _| {
             let (app, path, method, field) =
                 (app.clone(), path.clone(), method.clone(), input.clone());
             dialog

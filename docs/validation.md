@@ -188,3 +188,7 @@ The TypeScript versions for the API and landing packages satisfy their tools' pe
 - The Android debug build and Kotlin Multiplatform iOS simulator tests passed on the MacBook with JDK 25.0.2. The iOS ARM64 simulator build and the macOS ARM64 build passed with Xcode 27.2. `pnpm test:turn` verified TLS routing, trusted certificate handling, and an authenticated relay.
 
 The native Windows runtime and physical-device audio were outside this verification run.
+
+## Dependency refresh on 2026-12-14
+
+The [dependency refresh record](evidence/dependency-refresh-2026-12-14.md) lists updated npm, Go, Rust, mobile, toolchain, and Docker inputs, executed checks, compatibility pins, and platform limits. This maintenance does not close outstanding native-client or physical-audio acceptance gates.

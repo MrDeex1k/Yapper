@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS dependencies
+FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS dependencies
 WORKDIR /workspace
-RUN npm install --global pnpm@12.26.0
+RUN npm install --global pnpm@12.29.0
 COPY . .
 RUN pnpm install --frozen-lockfile
 
@@ -19,7 +19,7 @@ COPY --chown=bun:bun bunfig.toml /app/bunfig.toml
 USER bun
 CMD ["bun", "src/index.ts"]
 
-FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS go-build
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS go-build
 WORKDIR /workspace/server
 COPY server/go.mod server/go.sum ./
 RUN go mod download

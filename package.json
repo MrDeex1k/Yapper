@@ -10,8 +10,8 @@
     "typecheck": "pnpm typecheck:scripts && node scripts/tasks.ts typecheck",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "lint": "oxlint --deny-warnings .",
-    "format": "bun fmt --flavor oxfmt . && prettier --plugin=prettier-plugin-astro --write \"apps/landing/**/*.astro\"",
-    "format:check": "bun fmt --flavor oxfmt --check . && prettier --plugin=prettier-plugin-astro --check \"apps/landing/**/*.astro\"",
+    "format": "bun fmt --flavor oxfmt . && oxfmt -c oxfmt.astro.json \"apps/landing/**/*.astro\"",
+    "format:check": "bun fmt --flavor oxfmt --check . && oxfmt -c oxfmt.astro.json --check \"apps/landing/**/*.astro\"",
     "check": "pnpm format:check && pnpm lint && pnpm check:api && pnpm typecheck && pnpm test && pnpm build",
     "test:integration": "bun --env-file=.env apps/auth/test/integration.ts && pnpm test:server",
     "ops": "node scripts/operations.ts",
@@ -27,20 +27,20 @@
     "test:turn": "node scripts/test-turn.ts"
   },
   "devDependencies": {
+    "@astrojs/compiler-rs": "0.6.0",
     "@electron/packager": "20.3.1",
-    "@playwright/test": "npm:flashwright-test@1.64.1-flashwright.13",
+    "@playwright/test": "npm:flashwright-test@1.64.1-flashwright.14",
     "@shadcn/lint": "0.2.5",
     "@types/bun": "1.4.5",
-    "@types/node": "26.6.11",
-    "oxlint": "1.97.0",
-    "prettier": "3.10.2",
-    "prettier-plugin-astro": "1.1.2",
+    "@types/node": "26.6.12",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "turbo": "2.11.14",
     "typescript": "7.0.2"
   },
   "engines": {
-    "node": ">=26.14.0 <27",
-    "pnpm": "12.26.0"
+    "node": ">=26.15.0 <27",
+    "pnpm": "12.29.0"
   },
-  "packageManager": "pnpm@12.26.0"
+  "packageManager": "pnpm@12.29.0"
 }

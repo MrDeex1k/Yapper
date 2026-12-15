@@ -17,7 +17,7 @@ cargo test --locked
 ```
 
 - **Windows:** use the MSVC toolchain with Visual Studio C++ Build Tools, a Windows SDK, and LLVM with `clang-cl`. Set `$env:RUSTFLAGS = "-C target-feature=+crt-static"` in the build shell, then run `cargo build --locked --target x86_64-pc-windows-msvc`. The static C runtime matches the pinned LiveKit WebRTC library. Use Windows Credential Manager for guest sessions.
-- **Linux:** use a desktop session with X11 or Wayland, a Vulkan driver, and Secret Service for saved guest sessions. Install Clang 21, pkg-config, the C/C++ build tools, and headers for GLib, fontconfig, FreeType, xkbcommon, Wayland, XCB, Vulkan, ALSA, PulseAudio, udev, and libjpeg. On Ubuntu 26.04 set `CC=clang-21` and `CXX=clang++-21`. Running the checks needs access to the published LiveKit WebRTC artifact.
+- **Linux:** use a desktop session with X11 or Wayland, a Vulkan driver, and Secret Service for saved guest sessions. Install Clang 21, pkg-config, the C/C++ build tools, and headers for GLib, fontconfig, FreeType, xkbcommon (including `libxkbcommon-x11-dev` on Ubuntu), Wayland, XCB, Vulkan, ALSA, PulseAudio, udev, and libjpeg. On Ubuntu 26.04 set `CC=clang-21` and `CXX=clang++-21`. Running the checks needs access to the published LiveKit WebRTC artifact.
 
 ## Prepare the pinned WebRTC SDK
 
@@ -64,4 +64,4 @@ This exercises guest admission, credential restoration when a store is available
 
 See the [desktop acceptance record](../../docs/evidence/stage-4-desktop.md) and [Stage 7.5 verification](../../docs/evidence/stage-7-5-verification.md) for platform coverage.
 
-The lockfile uses `libc 0.2.189` and `mio 1.2.4` because the GPUI 0.2.2 dependency chain includes an older `xattr` that requires the Linux `ENOATTR` alias removed in libc 0.2.190. Keep the lockfile when building.
+The GPUI 0.3.0 dependency graph no longer includes the older `xattr` dependency that required a `libc` compatibility pin. Keep the committed lockfile when building.

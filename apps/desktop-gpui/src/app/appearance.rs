@@ -201,13 +201,14 @@ pub(super) fn status_dot(color: u32) -> Div {
 }
 
 pub(super) fn outline_button(id: &'static str, cx: &App) -> Button {
-    Button::new(id).custom(
-        ButtonCustomVariant::new(cx)
-            .border(rgb(CONTROL_LINE).into())
-            .color(rgb(NAVIGATION).into())
-            .hover(rgb(HOVER).into())
-            .active(rgb(SELECTED).into()),
-    )
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(rgb(NAVIGATION).into())
+                .hover(rgb(HOVER).into())
+                .active(rgb(SELECTED).into()),
+        )
+        .border_color(rgb(CONTROL_LINE))
 }
 
 pub(super) fn voice_button(

@@ -5,6 +5,9 @@
 **/node_modules
 **/dist
 **/.turbo
+**/target
+**/.gradle
+**/build
 **/.astro
 **/bin
 .env

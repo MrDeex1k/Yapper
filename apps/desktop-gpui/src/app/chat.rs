@@ -123,7 +123,7 @@ impl Chat {
             }
             HistoryRead::Changes(changes) => {
                 read_more = changes.len() == 100;
-                if self.scroll.max_offset().height + self.scroll.offset().y < px(32.)
+                if self.scroll.max_offset().y + self.scroll.offset().y < px(32.)
                     && !changes.is_empty()
                 {
                     self.scroll.scroll_to_bottom();
@@ -208,7 +208,7 @@ impl Yapper {
 
     pub(super) fn select_text(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.channels_open = false;
-        window.focus(&self.workspace_focus);
+        window.focus(&self.workspace_focus, cx);
         if self.chat.as_ref().is_some_and(|chat| chat.channel_id == id) {
             cx.notify();
             return;
@@ -350,7 +350,7 @@ impl Yapper {
         {
             self.message_input
                 .update(cx, |input, cx| input.set_value(edit.draft, window, cx));
-            window.focus(&self.workspace_focus);
+            window.focus(&self.workspace_focus, cx);
             cx.notify();
         }
     }
