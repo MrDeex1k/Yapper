@@ -457,7 +457,34 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     );
 
     await drawer.click();
-    await guest.getByRole("button", { name: en.signOut }).click();
+    const accountMenu = guest.getByRole("button", { name: en.account, exact: true });
+    await accountMenu.click();
+    await guest.getByRole("menuitem", { name: en.changePassword }).click();
+    const change = guest.getByRole("dialog", { name: en.changePassword });
+    const newPassword = randomUUID();
+    const fillChange = async (current: string, repeated: string) => {
+      await change.getByLabel(en.currentPassword, { exact: true }).fill(current);
+      await change.getByLabel(en.newPassword, { exact: true }).fill(newPassword);
+      await change.getByLabel(en.repeatPassword, { exact: true }).fill(repeated);
+      await change.getByRole("button", { name: en.changePassword }).click();
+    };
+    await fillChange(password, randomUUID());
+    await expect(change.getByRole("alert")).toHaveText(en.passwordMismatch);
+    await fillChange(randomUUID(), newPassword);
+    await expect(change.getByRole("alert")).toHaveText(en.errorCurrentPassword);
+    await fillChange(password, newPassword);
+    await expect(change.getByRole("status")).toHaveText(en.passwordChanged);
+    await change.getByRole("button", { name: en.close }).click();
+
+    await accountMenu.click();
+    await guest.getByRole("menuitem", { name: en.signOutEverywhere }).click();
+    await Promise.all([
+      guest.waitForResponse(apiResponse("POST", "/api/auth/revoke-sessions", 200)),
+      guest
+        .getByRole("dialog", { name: en.signOutEverywhere })
+        .getByRole("button", { name: en.signOutEverywhere })
+        .click(),
+    ]);
     await expect(guest.getByRole("button", { name: en.staffSignIn })).toBeVisible();
     await guest.reload();
     await drawer.click();
@@ -480,7 +507,7 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     await openTool(page, en.moderation);
     await panel.locator("summary").filter({ hasText: en.provisionModerator }).click();
     await panel.getByLabel(en.username, { exact: true }).fill(username);
-    await panel.getByLabel(en.password, { exact: true }).fill(password);
+    await panel.getByLabel(en.password, { exact: true }).fill(newPassword);
     await panel.getByRole("button", { name: en.create, exact: true }).click();
     const result = panel.getByRole("status").filter({ hasText: en.moderatorAccountVerified });
     await expect(result).toContainText(`${username} · ${en.participant}`);

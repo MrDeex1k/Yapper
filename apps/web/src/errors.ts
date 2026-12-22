@@ -2,9 +2,14 @@ import { messages, type Locale } from "@yapper/i18n";
 import type { ErrorCode } from "@yapper/api";
 import { APIError } from "./api";
 
+type AccountErrorCode = "login_failed" | "sign_in_limited" | "wrong_password" | "invalid_password";
+
 // Every code of the contract has a message. A new code fails type checking here.
 const codes = {
   login_failed: "errorLogin",
+  sign_in_limited: "errorSignInLimit",
+  wrong_password: "errorCurrentPassword",
+  invalid_password: "moderatorPasswordInvalid",
   access_denied: "errorAccess",
   channel_archived: "errorChannelArchived",
   conflict: "errorConflict",
@@ -25,7 +30,7 @@ const codes = {
   try_later: "errorRateLimit",
   unauthorized: "errorAccess",
   unsupported_media: "errorUnsupportedMedia",
-} satisfies Record<ErrorCode | "login_failed", keyof (typeof messages)["en"]>;
+} satisfies Record<ErrorCode | AccountErrorCode, keyof (typeof messages)["en"]>;
 
 export function errorText(error: unknown, locale: Locale): string {
   const t = messages[locale];

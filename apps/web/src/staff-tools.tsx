@@ -1,7 +1,9 @@
 import { Component, lazy, Suspense, type ComponentProps, type ReactNode } from "react";
+import { LogOut } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages } from "@yapper/i18n";
 import { isStaff } from "./staff";
+import type * as Account from "./account-menu";
 import type * as Actions from "./server-actions";
 import type * as Panels from "./staff-panels";
 
@@ -10,6 +12,9 @@ const actions = () => import("./server-actions");
 const LazyMemberMenu = lazy(async () => ({ default: (await actions()).MemberMenu }));
 const LazyCategoryRowMenu = lazy(async () => ({ default: (await actions()).CategoryRowMenu }));
 const LazyChannelRowMenu = lazy(async () => ({ default: (await actions()).ChannelRowMenu }));
+const LazyAccountMenu = lazy(async () => ({
+  default: (await import("./account-menu")).AccountMenu,
+}));
 const LazyPanels = lazy(async () => ({
   default: (await import("./staff-panels")).StaffPanels,
 }));
@@ -31,6 +36,27 @@ export function MemberMenu(props: ComponentProps<typeof Actions.MemberMenu>) {
   return (
     <Loaded failed={null}>
       <LazyMemberMenu {...props} />
+    </Loaded>
+  );
+}
+
+/** Signing out must stay possible when the menu cannot be downloaded. */
+export function AccountMenu(props: ComponentProps<typeof Account.AccountMenu>) {
+  const t = messages[props.locale];
+  return (
+    <Loaded
+      failed={
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={t.signOut}
+          onClick={() => void props.onSignOut().catch(props.onError)}
+        >
+          <LogOut size={17} />
+        </Button>
+      }
+    >
+      <LazyAccountMenu {...props} />
     </Loaded>
   );
 }

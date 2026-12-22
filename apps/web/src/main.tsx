@@ -15,20 +15,11 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import {
-  ArrowRight,
-  ChevronDown,
-  Hash,
-  LogOut,
-  MicOff,
-  Server,
-  Settings,
-  Volume2,
-} from "lucide-react";
+import { ArrowRight, ChevronDown, Hash, MicOff, Server, Settings, Volume2 } from "lucide-react";
 import { Button, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CommunityState, CurrentUser } from "@yapper/api";
-import { api, APIError, logout, restoreAccount } from "./api";
+import { api, APIError, logout, logoutEverywhere, restoreAccount } from "./api";
 import { useConversation } from "./use-conversation";
 import { useVoice } from "./use-voice";
 import { VoicePanel } from "./voice-panel";
@@ -36,7 +27,13 @@ import { errorText } from "./errors";
 import { MessageHistory } from "./message-history";
 import { MessageComposer, createDrafts } from "./message-composer";
 import { groupedChannels, isStaff, type ModerationNotice, type StaffPanel } from "./staff";
-import { CategoryRowMenu, ChannelRowMenu, MemberMenu, StaffPanels } from "./staff-tools";
+import {
+  AccountMenu,
+  CategoryRowMenu,
+  ChannelRowMenu,
+  MemberMenu,
+  StaffPanels,
+} from "./staff-tools";
 import { AccountFields, StaffSignIn } from "./staff-sign-in";
 import brandIcon from "./assets/yapper-icon.jpg";
 import "./style.css";
@@ -186,6 +183,10 @@ function App() {
         }
         onSignOut={async () => {
           await logout();
+          setUser(null);
+        }}
+        onSignOutEverywhere={async () => {
+          await logoutEverywhere();
           setUser(null);
         }}
       />
@@ -368,6 +369,7 @@ function Conversation({
   language,
   onStaffSignIn,
   onSignOut,
+  onSignOutEverywhere,
   onAdmissionChange,
 }: {
   user: CurrentUser;
@@ -376,6 +378,7 @@ function Conversation({
   language: React.ReactNode;
   onStaffSignIn: (user: CurrentUser) => void;
   onSignOut: () => Promise<void>;
+  onSignOutEverywhere: () => Promise<void>;
   onAdmissionChange: (openAdmission: boolean) => void;
 }) {
   const t = messages[locale];
@@ -513,6 +516,7 @@ function Conversation({
         language={language}
         onStaffSignIn={onStaffSignIn}
         onSignOut={onSignOut}
+        onSignOutEverywhere={onSignOutEverywhere}
         onError={setError}
       />
       <main className="conversation">
@@ -811,6 +815,7 @@ function WorkspaceProfile({
   language,
   onStaffSignIn,
   onSignOut,
+  onSignOutEverywhere,
   onError,
 }: {
   user: CurrentUser;
@@ -818,6 +823,7 @@ function WorkspaceProfile({
   language: React.ReactNode;
   onStaffSignIn: (user: CurrentUser) => void;
   onSignOut: () => Promise<void>;
+  onSignOutEverywhere: () => Promise<void>;
   onError: (error: unknown) => void;
 }) {
   const t = messages[locale];
@@ -830,14 +836,12 @@ function WorkspaceProfile({
       </div>
       <span className="mobile-workspace-language">{language}</span>
       {user.account ? (
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={t.signOut}
-          onClick={() => void onSignOut().catch(onError)}
-        >
-          <LogOut size={17} />
-        </Button>
+        <AccountMenu
+          locale={locale}
+          onSignOut={onSignOut}
+          onSignOutEverywhere={onSignOutEverywhere}
+          onError={onError}
+        />
       ) : (
         <StaffSignIn locale={locale} onEnter={onStaffSignIn} />
       )}

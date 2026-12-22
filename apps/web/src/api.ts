@@ -168,7 +168,7 @@ export async function login(username: string, password: string): Promise<Current
       body: JSON.stringify({ username, password }),
     },
     (response) => {
-      if (response.status === 429) throw new APIError("try_later", response.status);
+      if (response.status === 429) throw new APIError("sign_in_limited", 429);
       if (response.status >= 500) throw new APIError("service_unavailable", response.status);
       if (!response.ok) throw new APIError("login_failed", response.status);
     },
@@ -192,20 +192,37 @@ export async function login(username: string, password: string): Promise<Current
     throw error;
   }
 }
-export async function logout() {
-  await fetchAccount(
-    "/api/auth/sign-out",
+function postAccount(path: string, body: unknown = {}) {
+  return fetchAccount(
+    path,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: JSON.stringify(body),
     },
-    (response) => {
-      if (!response.ok) throw new APIError("service_unavailable", response.status);
+    async (response) => {
+      if (response.ok) return;
+      if (response.status === 429) throw new APIError("sign_in_limited", 429);
+      const { code } = (await response.json().catch(() => ({}))) as { code?: string };
+      throw new APIError(code ?? "service_unavailable", response.status);
     },
     10000,
   );
+}
+/** Changes the signed-in person's own password. This session continues and the others end. */
+export function changePassword(currentPassword: string, newPassword: string) {
+  return postAccount("/api/auth/account/password", { currentPassword, newPassword });
+}
+export async function logout() {
+  await postAccount("/api/auth/sign-out");
   account = null;
+}
+/** Ends every session of the account, including this one. */
+export async function logoutEverywhere() {
+  await postAccount("/api/auth/revoke-sessions");
+  account = null;
+  // The session is gone already. This only clears its cookie.
+  await postAccount("/api/auth/sign-out").catch(() => undefined);
 }
 export const api = {
   state: () => request<CommunityState>("/api/v1/state"),
