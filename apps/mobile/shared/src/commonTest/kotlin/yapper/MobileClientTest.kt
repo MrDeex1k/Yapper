@@ -651,6 +651,29 @@ class MobileClientTest {
         } finally { client.dispose() }
     }
 
+    @Test
+    fun auditShowsWhenAnActionIsNotConfirmed() = runTest {
+        val backend = Fixture()
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            backend.intercept = { path ->
+                if (path == "/api/v1/moderation/audit") Reply(
+                    """{"events":[{"action":"reset_password","createdAt":"c"},{"action":"reset_password","createdAt":"b","outcome":"failed"},{"action":"reset_password","createdAt":"a","outcome":"unknown"}]}"""
+                ) else null
+            }
+            var page: StaffPage? = null
+            client.staffPage("moderationLog", "", "en") { page = it }
+            runCurrent()
+            val done = "Moderator password reset"
+            assertEquals(
+                listOf(done, "$done · Not carried out", "$done · Outcome unconfirmed. It may have taken effect."),
+                requireNotNull(page).items.map { it.title },
+            )
+        } finally { client.dispose() }
+    }
+
     /** Two text channels with one message each, and sends that the server confirms. */
     private inner class TwoChannels {
         val fixture = Fixture()

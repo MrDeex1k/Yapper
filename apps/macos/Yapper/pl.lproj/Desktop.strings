@@ -169,6 +169,8 @@
 "passwordResetNotice" = "Zakończy to wszystkie bieżące sesje tego konta. Nowe hasło przekaż prywatnie.";
 "invalid_password" = "Użyj hasła o długości od 12 do 128 znaków.";
 "audit:reset_password" = "Zresetowano hasło moderatora";
+"outcome:unknown" = "Wynik niepotwierdzony. Zmiana mogła zostać wprowadzona.";
+"outcome:failed" = "Nie wykonano";
 "channel_archived" = "Ten kanał jest zarchiwizowany. Możesz go tylko czytać.";
 "media_unavailable" = "Usługa głosowa jest niedostępna. Czat nadal działa.";
 "setup_denied" = "Token konfiguracji jest nieprawidłowy lub wygasł. Sprawdź swój serwer.";

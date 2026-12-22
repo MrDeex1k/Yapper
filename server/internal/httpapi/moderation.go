@@ -2,11 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/MrDeex1k/Yapper/server/internal/community"
+	"github.com/MrDeex1k/Yapper/server/internal/identity"
 )
 
 var accountName = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)
@@ -111,7 +114,11 @@ func (a *CommunityAPI) resetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := a.store.ResetPassword(r.Context(), p.participant.ID, id, func(ctx context.Context, subject string) error {
-		return a.auth.ReplacePassword(ctx, subject, input.Password)
+		err := a.auth.ReplacePassword(ctx, subject, input.Password)
+		if errors.Is(err, identity.ErrRefused) {
+			return fmt.Errorf("%w: %w", community.ErrNotApplied, err)
+		}
+		return err
 	})
 	if err != nil {
 		resultError(w, err)

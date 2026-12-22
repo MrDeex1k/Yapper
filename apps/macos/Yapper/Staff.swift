@@ -149,11 +149,15 @@ extension CommunityClient {
                         items.append(StaffItem(title: t(section), detail: "", actions: [option("more", "more", next)]))
                     }
                 default:
-                    struct Entry: Decodable { let action, createdAt: String }
+                    struct Entry: Decodable {
+                        let action, createdAt: String
+                        let outcome: String?
+                    }
                     struct Audit: Decodable { let events: [Entry] }
                     let data = try await request("/api/v1/moderation/audit")
-                    items = try JSONDecoder().decode(Audit.self, from: data).events.map {
-                        StaffItem(title: t("audit:" + $0.action), detail: $0.createdAt, actions: [])
+                    items = try JSONDecoder().decode(Audit.self, from: data).events.map { event in
+                        let outcome = event.outcome.map { " · " + t("outcome:" + $0) } ?? ""
+                        return StaffItem(title: t("audit:" + event.action) + outcome, detail: event.createdAt, actions: [])
                     }
                 }
                 completion(StaffPage(items: items))

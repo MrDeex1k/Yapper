@@ -169,6 +169,8 @@
 "passwordResetNotice" = "This ends all current sessions of this account. Share the new password privately.";
 "invalid_password" = "Use a password with 12–128 characters.";
 "audit:reset_password" = "Moderator password reset";
+"outcome:unknown" = "Outcome unconfirmed. It may have taken effect.";
+"outcome:failed" = "Not carried out";
 "channel_archived" = "This channel is archived. You can only read it.";
 "media_unavailable" = "The voice service is unavailable. Chat still works.";
 "setup_denied" = "The setup token is invalid or expired. Check your server.";

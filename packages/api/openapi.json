@@ -2493,6 +2493,11 @@
           "messageId": {
             "type": "string",
             "format": "uuid"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["failed", "unknown"],
+            "description": "Absent when the action completed. `unknown` means that it may have taken effect."
           }
         },
         "required": ["action", "actorId", "targetId", "ipBlocked", "createdAt"]

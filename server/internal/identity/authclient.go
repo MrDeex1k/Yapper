@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-var ErrAccountConflict = errors.New("account already exists")
+var (
+	ErrAccountConflict = errors.New("account already exists")
+	// ErrRefused means AUTH answered that it did not carry out the request.
+	ErrRefused = errors.New("request refused")
+)
 
 type AuthClient struct {
 	base, secret string
@@ -46,6 +50,9 @@ func (c *AuthClient) post(ctx context.Context, path string, body, result any) er
 	defer res.Body.Close()
 	if path == "/internal/moderators" && res.StatusCode == http.StatusConflict {
 		return ErrAccountConflict
+	}
+	if res.StatusCode >= 400 && res.StatusCode < 500 {
+		return fmt.Errorf("%w: %w: status %d", ErrUnavailable, ErrRefused, res.StatusCode)
 	}
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
@@ -80,16 +87,26 @@ func (c *AuthClient) CheckSessionActive(ctx context.Context, account Account) er
 }
 
 // CheckSessionsActive checks many sessions within one deadline and returns one result per account.
+// Accounts that share a session, such as several tabs of one browser, share one request.
 func (c *AuthClient) CheckSessionsActive(ctx context.Context, accounts []Account) []error {
 	const parallel = 8
+	type session struct{ subject, id string }
+	sessions := make(map[session][]int, len(accounts))
+	for i, account := range accounts {
+		key := session{account.Subject, account.SessionID}
+		sessions[key] = append(sessions[key], i)
+	}
 	results := make([]error, len(accounts))
 	slots := make(chan struct{}, parallel)
 	var checks sync.WaitGroup
-	for i, account := range accounts {
+	for _, indexes := range sessions {
 		slots <- struct{}{}
 		checks.Go(func() {
 			defer func() { <-slots }()
-			results[i] = c.CheckSessionActive(ctx, account)
+			err := c.CheckSessionActive(ctx, accounts[indexes[0]])
+			for _, i := range indexes {
+				results[i] = err
+			}
 		})
 	}
 	checks.Wait()

@@ -3,7 +3,9 @@ package community
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 )
@@ -66,22 +68,43 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 			t.Fatalf("%s: %v %v", name, err, replaced)
 		}
 	}
-	unavailable := errors.New("AUTH unavailable")
-	if err := s.ResetPassword(ctx, owner.ID, mod.ID, func(context.Context, string) error { return unavailable }); !errors.Is(err, unavailable) {
-		t.Fatalf("failed reset: %v", err)
+	resets := func() []string {
+		t.Helper()
+		events, err := s.Audit(ctx, owner.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcomes := []string{}
+		for _, event := range events {
+			if event.Action == "reset_password" && event.TargetID == mod.ID && event.ActorID == owner.ID {
+				outcomes = append(outcomes, event.Outcome)
+			}
+		}
+		return outcomes
 	}
-	if err := s.ResetPassword(ctx, owner.ID, mod.ID, replace); err != nil || len(replaced) != 1 || replaced[0] != "staff-subject" {
-		t.Fatalf("reset: %v %v", err, replaced)
-	}
-	resets := 0
-	events, err := s.Audit(ctx, owner.ID)
-	for _, event := range events {
-		if event.Action == "reset_password" && event.TargetID == mod.ID && event.ActorID == owner.ID {
-			resets++
+	lost := errors.New("AUTH answer lost")
+	refused := fmt.Errorf("%w: AUTH refused", ErrNotApplied)
+	for _, failure := range []error{lost, refused} {
+		if err := s.ResetPassword(ctx, owner.ID, mod.ID, func(context.Context, string) error { return failure }); !errors.Is(err, failure) {
+			t.Fatalf("failed reset: %v", err)
 		}
 	}
-	if err != nil || resets != 1 {
-		t.Fatalf("audited resets: %d %v", resets, err)
+	leaving, leave := context.WithCancel(ctx)
+	if err := s.ResetPassword(leaving, owner.ID, mod.ID, func(ctx context.Context, subject string) error {
+		if got := resets(); len(got) != 3 || got[0] != "unknown" {
+			t.Errorf("AUTH was asked before the attempt was recorded: %v", got)
+		}
+		// A disconnecting owner must not interrupt the reset or its record.
+		leave()
+		if err := ctx.Err(); err != nil {
+			t.Errorf("reset canceled with its request: %v", err)
+		}
+		return replace(ctx, subject)
+	}); err != nil || len(replaced) != 1 || replaced[0] != "staff-subject" {
+		t.Fatalf("reset: %v %v", err, replaced)
+	}
+	if got := resets(); !slices.Equal(got, []string{"", "failed", "unknown"}) {
+		t.Fatalf("audited resets: %q", got)
 	}
 	observed := time.Now().Add(time.Minute)
 	if err := s.RecordGuestAddress(ctx, target, ip, observed); err != nil {
@@ -160,7 +183,7 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 		t.Fatalf("unban did not remove associated IP block: %v", err)
 	}
 	audit, err := s.Audit(ctx, owner.ID)
-	if err != nil || len(audit) != 5 || audit[2].Action != "ban" || !audit[2].IPBlocked || audit[2].TargetID != target.ID || audit[2].ActorID != mod.ID {
+	if err != nil || len(audit) != 7 || audit[2].Action != "ban" || !audit[2].IPBlocked || audit[2].TargetID != target.ID || audit[2].ActorID != mod.ID {
 		t.Fatalf("audit trail: %+v %v", audit, err)
 	}
 	if _, err := s.Moderate(ctx, owner.ID, mod.ID, Ban, false); err != nil {

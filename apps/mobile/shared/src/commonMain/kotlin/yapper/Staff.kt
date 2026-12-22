@@ -164,7 +164,9 @@ fun MobileClient.filteredStaffPage(section: String, cursor: String, search: Stri
             }
             else -> data["events"]?.jsonArray.orEmpty().map { row ->
                 val event = row.jsonObject
-                StaffItem(t("audit:" + event.text("action")), event.text("createdAt"), emptyList())
+                val outcome = event.text("outcome")
+                val title = t("audit:" + event.text("action")) + if (outcome.isEmpty()) "" else " · " + t("outcome:$outcome")
+                StaffItem(title, event.text("createdAt"), emptyList())
             }
         }
         completion(StaffPage(items))

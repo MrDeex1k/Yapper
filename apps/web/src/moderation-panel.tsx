@@ -25,6 +25,7 @@ const actionLabel = {
   remove_from_voice: "removeFromVoice",
   reset_password: "resetPassword",
 } as const;
+const outcomeLabel = { failed: "auditOutcomeFailed", unknown: "auditOutcomeUnknown" } as const;
 
 export function ModerationPanel({
   actor,
@@ -125,6 +126,8 @@ export function ModerationPanel({
       setSaved(!onError);
     } catch (e) {
       (onError ?? setError)(e);
+      // A failed password reset still leaves an audit record.
+      if (onError) setAuditReload((value) => value + 1);
     } finally {
       setBusy(false);
     }
@@ -557,6 +560,7 @@ function AuditList({
                   {names.get(event.targetId) ?? event.targetId.slice(0, 8)}
                 </span>
                 {event.ipBlocked && <span>{t.addressBlocked}</span>}
+                {event.outcome && <span>{t[outcomeLabel[event.outcome]]}</span>}
               </div>
               <time dateTime={event.createdAt}>
                 {new Date(event.createdAt).toLocaleString(locale)}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"time"
 	"uuid"
@@ -16,6 +17,8 @@ var (
 	ErrBanned    = fmt.Errorf("participant banned: %w", ErrDenied)
 	ErrIPBlocked = fmt.Errorf("guest address blocked: %w", ErrDenied)
 	ErrNoGuestIP = errors.New("no verified guest address")
+	// ErrNotApplied marks a failure of another service that certainly changed nothing.
+	ErrNotApplied = errors.New("not applied")
 )
 
 type ModerationAction string
@@ -59,6 +62,8 @@ type AuditEvent struct {
 	IPBlocked bool      `json:"ipBlocked"`
 	CreatedAt time.Time `json:"createdAt"`
 	MessageID *string   `json:"messageId,omitempty"`
+	// Outcome is empty for a completed action.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 func staff(ctx context.Context, tx pgx.Tx, id string) (string, error) {
@@ -114,7 +119,7 @@ func (s *Store) Audit(ctx context.Context, actor string) ([]AuditEvent, error) {
 		if _, err := staff(ctx, tx, actor); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT action,actor_id::text,target_id::text,ip_blocked,created_at,message_id::text
+		rows, err := tx.Query(ctx, `SELECT action,actor_id::text,target_id::text,ip_blocked,created_at,message_id::text,COALESCE(NULLIF(outcome,'completed'),'')
 			FROM moderation_audit ORDER BY sequence DESC LIMIT 100`)
 		if err != nil {
 			return err
@@ -154,13 +159,18 @@ func (s *Store) ProvisionModerator(ctx context.Context, actor, username string, 
 }
 
 // ResetPassword replaces the AUTH credential of a registered member. Only the
-// owner may do it, and never for the owner account: that is an operator action.
+// owner may do this, and the owner's own password stays a host operation.
+//
+// AUTH has its own database, so the two writes cannot be atomic. The attempt is
+// committed with an unknown outcome first, and the outcome follows the answer.
+// A crash or a lost answer therefore leaves a record that asks to be checked.
 func (s *Store) ResetPassword(ctx context.Context, actor, target string, replace func(context.Context, string) error) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	var subject string
+	var record int64
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := owner(ctx, tx, actor); err != nil {
 			return err
 		}
-		var subject string
 		err := tx.QueryRow(ctx, `SELECT auth_subject FROM participants
 			WHERE id=$1 AND role!='owner' AND auth_subject IS NOT NULL FOR SHARE`, target).Scan(&subject)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -169,12 +179,30 @@ func (s *Store) ResetPassword(ctx context.Context, actor, target string, replace
 		if err != nil {
 			return err
 		}
-		// Record first: a failed audit write must not leave a replaced password unrecorded.
-		if err := recordModeration(ctx, tx, actor, target, "reset_password", false); err != nil {
-			return err
-		}
-		return replace(ctx, subject)
+		return tx.QueryRow(ctx, `INSERT INTO moderation_audit(actor_id,target_id,action,outcome)
+			VALUES($1,$2,'reset_password','unknown') RETURNING sequence`, actor, target).Scan(&record)
 	})
+	if err != nil {
+		return err
+	}
+	// The attempt is on record, so a disconnecting owner must not hide how it ended.
+	ctx = context.WithoutCancel(ctx)
+	replaceCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	replaced := replace(replaceCtx, subject)
+	cancel()
+	outcome := "completed"
+	if replaced != nil {
+		if !errors.Is(replaced, ErrNotApplied) {
+			return replaced
+		}
+		outcome = "failed"
+	}
+	recordCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := s.Pool.Exec(recordCtx, "UPDATE moderation_audit SET outcome=$2 WHERE sequence=$1", record, outcome); err != nil {
+		slog.Warn("password reset outcome not recorded", "outcome", outcome, "error", err)
+	}
+	return replaced
 }
 
 type ModeratorAccount struct {

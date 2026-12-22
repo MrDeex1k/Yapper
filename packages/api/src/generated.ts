@@ -722,6 +722,11 @@ export interface components {
       createdAt: string;
       /** Format: uuid */
       messageId?: string;
+      /**
+       * @description Absent when the action completed. `unknown` means that it may have taken effect.
+       * @enum {string}
+       */
+      outcome?: "failed" | "unknown";
     };
     ModerationAudit: {
       events: components["schemas"]["AuditEvent"][];
