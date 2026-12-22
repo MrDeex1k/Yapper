@@ -8,12 +8,19 @@ struct MacApp: App {
     @StateObject private var audioRoutes = DesktopAudioRoutes()
     @AppStorage("messageTextSize") private var messageSize = 0
     @AppStorage("foregroundPushToTalk") private var pushToTalk = false
+    @AppStorage(GlobalKey.setting) private var globalKey = GlobalKey.off
+    @StateObject private var globalPushToTalk = GlobalPushToTalk()
     @Environment(\.openWindow) private var openWindow
     /// The person dragged the icon out of the menu bar. The next call shows it again.
     @State private var menuBarHidden = false
     private var textScale: CGFloat {
         guard DesktopTextSettings.sizes.contains(messageSize) else { return 1 }
         return CGFloat(messageSize) / NSFont.preferredFont(forTextStyle: .body).pointSize
+    }
+    /// The key to listen for now. Outside a call the key belongs to other apps.
+    private var activeGlobalKey: GlobalKey {
+        guard pushToTalk, let voice = model.state.voice, voice.connected, voice.canPublish, !voice.deafened else { return .off }
+        return globalKey
     }
 
     var body: some Scene {
@@ -26,6 +33,7 @@ struct MacApp: App {
             .environment(\.yapperTextScale, textScale)
             .environmentObject(model)
             .environmentObject(audioRoutes)
+            .environmentObject(globalPushToTalk)
             .foregroundStyle(foreground)
             .preferredColorScheme(.dark)
             .tint(accent)
@@ -43,6 +51,10 @@ struct MacApp: App {
         }
         .defaultSize(width: 1100, height: 740)
         .windowResizability(.contentMinSize)
+        // On the scene, because the call goes on without the window.
+        .onChange(of: activeGlobalKey) { _, key in
+            globalPushToTalk.listen(for: key, setHeld: model.setPushToTalkHeld)
+        }
         .commands {
             CommandMenu(Text(model.text("channels"))) {
                 Button(model.text("previousChannel")) { model.selectChannel(offset: -1) }
@@ -428,6 +440,8 @@ private struct DesktopAudioSettings: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var pushToTalk: Bool
     @EnvironmentObject private var routes: DesktopAudioRoutes
+    @EnvironmentObject private var globalPushToTalk: GlobalPushToTalk
+    @AppStorage(GlobalKey.setting) private var globalKey = GlobalKey.off
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -439,6 +453,16 @@ private struct DesktopAudioSettings: View {
                     .toggleStyle(.switch)
                     .onChange(of: pushToTalk) { model.setPushToTalkHeld(false) }
                 Text(model.text("holdSpace")).yapperFont(.caption).foregroundStyle(muted)
+                if pushToTalk {
+                    Picker(model.text("globalKey"), selection: $globalKey) {
+                        ForEach(GlobalKey.allCases) { key in
+                            Text(key.label(space: model.text("spaceKey")) ?? model.text("globalKeyOff")).tag(key)
+                        }
+                    }
+                    if globalPushToTalk.unavailable {
+                        Text(model.text("globalKeyUnavailable")).yapperFont(.caption).foregroundStyle(danger)
+                    }
+                }
                 Divider()
             }
             devicePicker("inputDevice", devices: routes.inputs,

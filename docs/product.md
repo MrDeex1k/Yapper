@@ -61,7 +61,7 @@ Clients remember the selected devices, push-to-talk, and the volume set for each
 
 A microphone that was on continuously returns by itself when the connection comes back within ten seconds. It stays off after a longer gap, a forced mute, deafen, or a new voice grant, and in push-to-talk mode.
 
-Global push-to-talk is verified separately on each desktop platform, including relevant OS permissions. Document support where testing proves it works. Any device-control limitation must be represented in the UI and platform support report.
+Desktop clients can add one key that works while another app is active. It is off until the person chooses it, and the client takes it from other apps only during a call. Global push-to-talk is verified separately on each desktop platform, including relevant OS permissions. Document support where testing proves it works. Any device-control limitation must be represented in the UI and platform support report.
 
 One client has at most one active voice conversation. Joining a different conversation leaves the previous one. Saved servers use independent identities. Persistent background chat connections to other servers are outside the initial release.
 

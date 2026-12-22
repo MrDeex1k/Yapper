@@ -13,6 +13,8 @@ open .tmp/mac-build/Build/Products/Debug/Yapper.app
 
 The sandbox permits outbound connections and the local socket bindings used by WebRTC ICE. macOS requests microphone permission when enabling capture. Enable **Push to talk** in **Audio settings**. Space activates foreground push-to-talk while the workspace has keyboard focus. Typing in chat and switching away release the shortcut.
 
+To talk while another app is active, also choose a **Key in other apps** in **Audio settings**. macOS needs no permission for it. Yapper takes the key from other apps only during a call in which you can speak, and the key also works after you close the window.
+
 Closing the window leaves the app and its call running; Quit ends both. During a call, a menu bar icon holds the call controls and opens the window again. **Channels** switches text channels (Option-Command-Up/Down) and **Conversation** controls the call: microphone (Shift-Command-M), deafen (Shift-Command-D), and leave (Shift-Command-E).
 
 The Dock icon counts the channels with new messages. Notifications are off by default. **Settings** turns them on, and they name the channel without the message text. macOS hides the Dock count of an app that has used the notification center without permission for badges, so the app touches the center only while notifications are on.

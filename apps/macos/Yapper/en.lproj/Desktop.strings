@@ -196,3 +196,7 @@
 "newMessage" = "New message";
 "messageNotifications" = "Notify about new messages";
 "notificationsDenied" = "macOS blocks notifications from Yapper. Allow them in System Settings > Notifications.";
+"globalKey" = "Key in other apps";
+"globalKeyOff" = "Off";
+"spaceKey" = "Space";
+"globalKeyUnavailable" = "Another app uses this key. Choose a different one.";

@@ -196,3 +196,7 @@
 "newMessage" = "Nowa wiadomość";
 "messageNotifications" = "Powiadamiaj o nowych wiadomościach";
 "notificationsDenied" = "macOS blokuje powiadomienia z Yappera. Zezwól na nie w Ustawieniach systemowych > Powiadomienia.";
+"globalKey" = "Klawisz w innych aplikacjach";
+"globalKeyOff" = "Wyłączony";
+"spaceKey" = "Spacja";
+"globalKeyUnavailable" = "Inna aplikacja używa tego klawisza. Wybierz inny.";
