@@ -32,6 +32,9 @@ internal const val SERVER_RESTART = "server_restart"
 internal class ServerError(val code: String, val status: Int = 0) : Exception(code) {
     /** The server uses the same reply for a rejected account token and a missing permission. */
     val mayRejectToken get() = status == 401 || status == 403 && code == "access_denied"
+
+    /** Password attempts wait up to 15 minutes, much longer than other limited requests. */
+    fun forPassword() = if (status == 429) ServerError("sign_in_limited", status) else this
 }
 
 internal fun serverOrigin(input: String, allowLoopback: Boolean): String {

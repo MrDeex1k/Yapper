@@ -321,6 +321,7 @@ private fun Workspace(model: MobileModel) {
             StaffSettings(model, panel)
         }
     }
+    model.accountDialog?.let { AccountSettings(model, it) }
     val audio = state.voice
     if (audioPanel && audio != null) ModalBottomSheet(onDismissRequest = { audioPanel = false }, containerColor = Background) {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(18.dp)) {
@@ -440,9 +441,17 @@ private fun WorkspaceChannels(
                         DropdownMenuItem(text = { Text(copy("changeServer")) }, onClick = {
                             options = false; model.leaveVoice(); model.client.switchServer()
                         })
-                        if (member.account) DropdownMenuItem(text = { Text(copy("signOut")) }, onClick = {
-                            options = false; model.leaveVoice(); model.client.signOut()
-                        })
+                        if (member.account) {
+                            DropdownMenuItem(text = { Text(copy("changePassword")) }, onClick = {
+                                options = false; model.accountDialog = AccountDialog.Password()
+                            })
+                            DropdownMenuItem(text = { Text(copy("signOut")) }, onClick = {
+                                options = false; model.leaveVoice(); model.client.signOut()
+                            })
+                            DropdownMenuItem(text = { Text(copy("signOutEverywhere")) }, onClick = {
+                                options = false; model.accountDialog = AccountDialog.SignOutEverywhere
+                            })
+                        }
                     }
                 }
             }

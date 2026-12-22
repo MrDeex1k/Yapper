@@ -206,6 +206,78 @@ class MobileClientTest {
     }
 
     @Test
+    fun passwordChangeKeepsTheSessionAndExplainsRefusals() = runTest {
+        val store = MemoryStore().apply { saveSecret("staff:$ORIGIN", "staff-session") }
+        val backend = Fixture()
+        var answer: ServerError? = null
+        var requests = 0
+        backend.intercept = { path ->
+            when (path) {
+                "/api/auth/token" -> Reply("""{"token":"account-token"}""")
+                "/api/auth/account/password" -> {
+                    requests++
+                    answer?.let { throw it }
+                    Reply("""{"saved":true}""")
+                }
+                else -> null
+            }
+        }
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val outcomes = mutableListOf<String?>()
+        fun change(replacement: String, repeated: String = replacement) {
+            client.changePassword("old password", replacement, repeated) { outcomes += it }
+            runCurrent()
+        }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            change("new password one", "new password two")
+            change("short")
+            assertEquals(0, requests)
+            answer = ServerError("wrong_password", 400)
+            change("new password one")
+            answer = ServerError("try_later", 429)
+            change("new password one")
+            answer = null
+            change("new password one")
+            assertEquals(listOf("passwordMismatch", "invalid_password", "wrong_password", "sign_in_limited", null), outcomes)
+            assertNull(client.state.error)
+            assertEquals("staff-session", store.readSecret("staff:$ORIGIN"))
+            assertEquals("chat", client.state.screen)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun signOutEverywhereLeavesOnlyAfterTheServerConfirms() = runTest {
+        val store = MemoryStore().apply { saveSecret("staff:$ORIGIN", "staff-session") }
+        val backend = Fixture()
+        var answer: ServerError? = ServerError("service_unavailable", 503)
+        backend.intercept = { path ->
+            when (path) {
+                "/api/auth/token" -> Reply("""{"token":"account-token"}""")
+                "/api/auth/revoke-sessions" -> answer?.let { throw it } ?: Reply("""{"status":true}""")
+                else -> null
+            }
+        }
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.signOutEverywhere()
+            runCurrent()
+            assertEquals("service_unavailable", client.state.error)
+            assertEquals("chat", client.state.screen)
+            assertEquals("staff-session", store.readSecret("staff:$ORIGIN"))
+            answer = null
+            client.signOutEverywhere()
+            runCurrent()
+            assertNull(client.state.error)
+            assertEquals("join", client.state.screen)
+            assertNull(store.readSecret("staff:$ORIGIN"))
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun postArchiveRefreshFollowsInflightMembershipRead() = runTest {
         val backend = Fixture()
         val release = CompletableDeferred<Unit>()

@@ -195,7 +195,11 @@ class MobileClient internal constructor(
         if (origin.isEmpty()) return
         val name = cookieName(origin, staff)
         val existing = if (staff) null else store.readSecret("guest:$origin")?.takeIf(::validCredential)
-        val reply = transport.request(origin, path, payload, cookie = existing?.let { "$name=$it" })
+        val reply = try {
+            transport.request(origin, path, payload, cookie = existing?.let { "$name=$it" })
+        } catch (failure: ServerError) {
+            throw if (staff) failure.forPassword() else failure
+        }
         val secret = reply.cookies.firstNotNullOfOrNull {
             it.substringBefore(';').takeIf { pair -> pair.startsWith("$name=") }?.substringAfter('=')
         } ?: existing ?: throw ServerError(if (staff) "login_failed" else "access_denied")
@@ -705,6 +709,43 @@ class MobileClient internal constructor(
                 set(state.copy(error = "remote_sign_out_unconfirmed"))
             }
         }
+    }
+
+    /** Reports the outcome to the form, which stays open after an error. */
+    fun changePassword(current: String, replacement: String, repeated: String, completion: (String?) -> Unit) {
+        val problem = when {
+            replacement != repeated -> "passwordMismatch"
+            codePoints(replacement) !in 12..128 -> "invalid_password"
+            else -> null
+        }
+        if (problem != null) return completion(problem)
+        action {
+            val error = try {
+                request("/api/auth/account/password", buildJsonObject {
+                    put("currentPassword", current)
+                    put("newPassword", replacement)
+                })
+                null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                ((failure as? ServerError)?.forPassword() ?: failure).code
+            }
+            completion(error)
+        }
+    }
+
+    /** Keeps this session when the server cannot end the others, so the person can try again. */
+    fun signOutEverywhere() = action {
+        val authenticated = currentSession()
+        try {
+            request("/api/auth/revoke-sessions", buildJsonObject {}, authenticated = authenticated)
+        } catch (failure: ServerError) {
+            if (failure.status != 401) throw failure
+        }
+        cancelVoice()
+        store.removeSecret("staff:${authenticated.origin}")
+        resetSession()
     }
 
     private fun resetSession() {

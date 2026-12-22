@@ -34,6 +34,8 @@ struct Workspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drawer = false
     @State private var staffPanel = false
+    @State private var passwordForm = false
+    @State private var signOutEverywhere = false
     @State private var audioPanel = false
     @FocusState private var composerFocused: Bool
 
@@ -89,6 +91,7 @@ struct Workspace: View {
             }
         }
         .sheet(isPresented: $staffPanel) { StaffSettings().environmentObject(model) }
+        .accountDialogs(passwordForm: $passwordForm, signOutEverywhere: $signOutEverywhere)
         .sheet(isPresented: $audioPanel) { AudioSettings().environmentObject(model) }
     }
 
@@ -137,10 +140,12 @@ struct Workspace: View {
                             model.client.switchServer()
                         }
                         if membership.account {
+                            Button(t("changePassword")) { passwordForm = true }
                             Button(t("signOut")) {
                                 model.leaveVoice()
                                 model.client.signOut()
                             }
+                            Button(t("signOutEverywhere")) { signOutEverywhere = true }
                         }
                     } label: {
                         Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)

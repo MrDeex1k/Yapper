@@ -108,6 +108,7 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         private set
     internal var staffPanel by mutableStateOf<StaffPanelState?>(null)
         private set
+    internal var accountDialog by mutableStateOf<AccountDialog?>(null)
     internal var messageEdit by mutableStateOf<MessageEdit?>(null)
         private set
     var audioDevices by mutableStateOf<List<AudioDevice>>(emptyList())
@@ -145,7 +146,10 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
             val previous = state.membership?.participant
             val current = it.membership?.participant
             val identityChanged = state.origin != it.origin || previous?.id != current?.id || previous?.role != current?.role
-            if (identityChanged) closeStaffPanel()
+            if (identityChanged) {
+                closeStaffPanel()
+                accountDialog = null
+            }
             val chatChanged = identityChanged || state.channel?.id != it.channel?.id
             if (chatChanged) closeMessageEdit()
             state = it
