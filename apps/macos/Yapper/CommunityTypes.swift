@@ -44,6 +44,8 @@ struct CommunityState {
     var channel: Channel?
     var messages: [Message]?
     var hasOlder = false
+    /// Text channels with new messages from other people since they were last open. Kept only while signed in.
+    var unread: Set<String> = []
     var savedServers: [SavedServer] = []
     var voice: VoiceState?
     var connected = false

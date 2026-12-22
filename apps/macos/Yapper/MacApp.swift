@@ -26,6 +26,10 @@ struct MacApp: App {
             .tint(accent)
             .frame(minWidth: 620, minHeight: 440)
             .onDisappear { model.leaveVoice() }
+            // The remembered devices apply from the start of a call, not only after the settings open.
+            .onChange(of: model.state.voice?.channel.id) { _, channel in
+                if channel != nil { audioRoutes.observeDevices() }
+            }
         }
         .defaultSize(width: 1100, height: 740)
         .windowResizability(.contentMinSize)
@@ -198,6 +202,7 @@ struct DesktopWorkspace: View {
                 }
                 ForEach(group, id: \.id) { channel in
                     let active = state.channel?.id == channel.id || state.voice?.channel.id == channel.id
+                    let unread = state.unread.contains(channel.id)
                     HStack(spacing: 4) {
                     Button {
                         composerFocused = false
@@ -205,13 +210,15 @@ struct DesktopWorkspace: View {
                     } label: {
                         HStack {
                             Image(systemName: voice ? "speaker.wave.2" : "number").foregroundStyle(active ? accent : muted)
-                            Text(channel.name).lineLimit(1)
+                            Text(channel.name).fontWeight(unread ? .semibold : nil).lineLimit(1)
                             Spacer()
+                            if unread { UnreadMark() }
                             if channel.archived { Image(systemName: "archivebox").accessibilityLabel(t("archived")) }
                         }.padding(.horizontal, 10).frame(minHeight: 34).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).background(active ? selectedSurface : .clear, in: .rect(cornerRadius: 7))
                     .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityValue(unread ? t("unreadMessages") : "")
                     .disabled(state.connectionProblem != nil || voice && state.joiningVoice)
                     ChannelStaffButton(channel: channel)
                     }
@@ -276,6 +283,18 @@ private final class DesktopAudioRoutes: ObservableObject {
     @Published private(set) var inputID: String?
     @Published private(set) var outputID: String?
 
+    /// The user's choice. It stays saved while the device is not connected.
+    private struct PreferredDevice: Codable {
+        let id, name: String
+
+        /// A device can get a new identifier when it is connected again, so the name is the second choice.
+        func match(in devices: [AudioDevice]) -> AudioDevice? {
+            devices.first { $0.deviceId == id } ?? devices.first { $0.name == name }
+        }
+    }
+
+    private enum Preference: String { case input = "voiceInput", output = "voiceOutput" }
+
     private var manager: AudioManager { AudioManager.shared }
 
     func observeDevices() {
@@ -284,13 +303,35 @@ private final class DesktopAudioRoutes: ObservableObject {
     }
 
     func selectInput(_ id: String?) {
-        let device = inputs.first { $0.deviceId == id } ?? manager.defaultInputDevice
+        let device = inputs.first { $0.deviceId == id }
+        save(device, as: .input)
+        useInput(device)
+    }
+
+    func selectOutput(_ id: String?) {
+        let device = outputs.first { $0.deviceId == id }
+        save(device, as: .output)
+        useOutput(device)
+    }
+
+    private func save(_ device: AudioDevice?, as preference: Preference) {
+        let value = device.flatMap { try? JSONEncoder().encode(PreferredDevice(id: $0.deviceId, name: $0.name)) }
+        UserDefaults.standard.set(value, forKey: preference.rawValue)
+    }
+
+    private func preferred(_ preference: Preference, in devices: [AudioDevice]) -> AudioDevice? {
+        UserDefaults.standard.data(forKey: preference.rawValue)
+            .flatMap { try? JSONDecoder().decode(PreferredDevice.self, from: $0) }?.match(in: devices)
+    }
+
+    private func useInput(_ selected: AudioDevice?) {
+        let device = selected ?? manager.defaultInputDevice
         inputID = device.isDefault ? nil : device.deviceId
         manager.inputDevice = device
     }
 
-    func selectOutput(_ id: String?) {
-        let device = outputs.first { $0.deviceId == id } ?? manager.defaultOutputDevice
+    private func useOutput(_ selected: AudioDevice?) {
+        let device = selected ?? manager.defaultOutputDevice
         outputID = device.isDefault ? nil : device.deviceId
         manager.outputDevice = device
     }
@@ -298,8 +339,10 @@ private final class DesktopAudioRoutes: ObservableObject {
     private func refresh() {
         inputs = manager.inputDevices.filter { !$0.isDefault }
         outputs = manager.outputDevices.filter { !$0.isDefault }
-        if let inputID, !inputs.contains(where: { $0.deviceId == inputID }) { selectInput(nil) }
-        if let outputID, !outputs.contains(where: { $0.deviceId == outputID }) { selectOutput(nil) }
+        let input = preferred(.input, in: inputs)
+        if input?.deviceId != inputID { useInput(input) }
+        let output = preferred(.output, in: outputs)
+        if output?.deviceId != outputID { useOutput(output) }
     }
 }
 

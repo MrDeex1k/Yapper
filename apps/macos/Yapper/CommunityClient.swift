@@ -110,23 +110,27 @@ final class CommunityClient {
     private func open(_ address: String) async throws {
         unreachableServer = nil
         let origin = try CommunityTransport.origin(address, debugLoopback: debugLoopback)
+        let saved = savedSessions(origin)
+        // A returning person waits for one round trip instead of two.
+        async let early = attemptMembership(saved.first)
         let data = try await transport.exchange(origin, "/api/v1/state").0
         let installation = try JSONDecoder().decode(Installation.self, from: data)
         guard installation.configured else { throw ServiceError("setup_required") }
+        let issued = token
         reset()
+        token = issued
         state.origin = origin
         state.installation = installation
         state.savedServers = Array(([SavedServer(name: installation.name, origin: origin)] + state.savedServers.filter { $0.origin != origin }).prefix(20))
         store.saveSetting(key: "servers", value: String(decoding: try JSONEncoder().encode(state.savedServers), as: UTF8.self))
         store.saveSetting(key: Self.lastServer, value: origin)
-        for staff in [true, false] {
-            let key = (staff ? "staff:" : "guest:") + origin
-            guard let secret = store.readSecret(key: key), validSecret(secret) else { continue }
+        for (index, candidate) in saved.enumerated() {
             do {
-                try await activate(Session(origin: origin, cookie: cookieName(origin, staff: staff) + "=" + secret, staff: staff))
+                if index == 0, let first = await early { activate(candidate, member: try first.get()) }
+                else { activate(candidate, member: try await readMembership(candidate)) }
                 return
             } catch let error as ServiceError where [401,403].contains(error.status) && !["participant_banned","ip_blocked"].contains(error.code) {
-                if staff && error.status == 401 { store.removeSecret(key: key) }
+                if candidate.staff && error.status == 401 { store.removeSecret(key: "staff:" + origin) }
             } catch {
                 if ((error as? ServiceError)?.status ?? 500) >= 500 {
                     // The saved identity still works later, so do not ask for a new one.
@@ -136,6 +140,20 @@ final class CommunityClient {
                 throw error
             }
         }
+    }
+
+    private func savedSessions(_ origin: String) -> [Session] {
+        [true, false].compactMap { staff in
+            guard let secret = store.readSecret(key: (staff ? "staff:" : "guest:") + origin), validSecret(secret) else { return nil }
+            return Session(origin: origin, cookie: cookieName(origin, staff: staff) + "=" + secret, staff: staff)
+        }
+    }
+
+    /// Keeps the failure as a value, because the server's description decides first.
+    private func attemptMembership(_ owner: Session?) async -> Result<Membership, Error>? {
+        guard let owner else { return nil }
+        do { return .success(try await readMembership(owner)) }
+        catch { return .failure(error) }
     }
 
     func join(nickname: String, invitation: String) {
@@ -160,7 +178,8 @@ final class CommunityClient {
             let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": response.value(forHTTPHeaderField: "Set-Cookie") ?? ""], for: url)
             guard let secret = cookies.first(where: { $0.name == name })?.value ?? saved, validSecret(secret) else { throw ServiceError("access_denied") }
             let persisted = store.saveSecret(key: key, value: secret)
-            try await activate(Session(origin: origin, cookie: name + "=" + secret, staff: staff))
+            let owner = Session(origin: origin, cookie: name + "=" + secret, staff: staff)
+            activate(owner, member: try await readMembership(owner))
             if !persisted { state.error = "session_not_saved" }
         }
     }
@@ -197,8 +216,11 @@ final class CommunityClient {
         return value
     }
 
-    private func activate(_ owner: Session) async throws {
-        let member = try await JSONDecoder().decode(Membership.self, from: request("/api/v1/me", using: owner))
+    private func readMembership(_ owner: Session) async throws -> Membership {
+        try await JSONDecoder().decode(Membership.self, from: request("/api/v1/me", using: owner))
+    }
+
+    private func activate(_ owner: Session, member: Membership) {
         session = owner
         apply(member)
         attempt = 0
@@ -217,7 +239,7 @@ final class CommunityClient {
         guard let owner = session else { return }
         let readID = UUID()
         latestMembershipRead = readID
-        let member = try await JSONDecoder().decode(Membership.self, from: request("/api/v1/me", using: owner))
+        let member = try await readMembership(owner)
         if session?.id == owner.id && readID == latestMembershipRead { apply(member) }
     }
 
@@ -254,7 +276,7 @@ final class CommunityClient {
     private func listen(_ owner: Session) async throws {
         struct Ticket: Decodable { let ticket: String }
         struct Event: Decodable {
-            struct Payload: Decodable { let channelId: String?; let heartbeat: Int? }
+            struct Payload: Decodable { let channelId, authorId: String?; let heartbeat: Int? }
             let version: Int
             let type: String
             let payload: Payload?
@@ -313,7 +335,10 @@ final class CommunityClient {
                 syncChat()
             case "catalog.changed", "members.changed": refreshMember()
             case "message.created", "messages.changed":
-                if event.payload?.channelId == nil || event.payload?.channelId == state.channel?.id { syncChat() }
+                guard let channelId = event.payload?.channelId, channelId != state.channel?.id else { syncChat(); break }
+                if event.type == "message.created" && event.payload?.authorId != state.membership?.participant.id {
+                    state.unread.insert(channelId)
+                }
             default: break
             }
         }
@@ -418,6 +443,7 @@ final class CommunityClient {
         next.messages = history?.messages
         next.hasOlder = (history?.before ?? 0) != 0
         next.loadingOlder = false
+        if let channel { next.unread.remove(channel.id) }
         state = next
         syncChat()
     }
