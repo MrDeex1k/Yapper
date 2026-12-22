@@ -1,5 +1,6 @@
 use std::{collections::HashMap, io};
 
+use chrono::{Datelike, Local, NaiveDate};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     DefaultTerminal, Frame,
@@ -10,24 +11,27 @@ use ratatui::{
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
+use yapper_message_text::Day;
 
 use crate::{
     Input, InputMode,
     api::{Channel, Kind, Storage},
     copy::{Label, Language},
     events::Link,
-    field::{Field, safe_message, safe_text},
-    launcher::{Joined, draw_value},
+    field::{Direction, Field, safe_message, safe_text},
+    launcher::Joined,
     read_event,
     settings::Settings,
     shortcut_view,
     shortcuts::{Binding, Shortcut, Shortcuts},
     staff::{self, Outcome},
-    voice,
+    voice, voice_view,
     workspace::{Action, Delivery, Snapshot, Workspace},
 };
 
 const COMPOSE_LIMIT: usize = 2000;
+/// The most rows of a draft that the composer shows at once.
+const COMPOSE_ROWS: u16 = 5;
 const WIDE_TERMINAL: u16 = 76;
 const ACCENT: Color = Color::Cyan;
 
@@ -39,7 +43,7 @@ pub(crate) async fn run(
     joined: Joined,
 ) -> io::Result<bool> {
     let session = joined.session;
-    let mut work = Workspace::start(session.clone(), joined.membership);
+    let mut work = Workspace::start(session.clone(), joined.membership, settings.voice().clone());
     let mut model = App {
         name: joined.name,
         storage: joined.storage,
@@ -50,6 +54,9 @@ pub(crate) async fn run(
         terminal, input, settings, shortcuts, &mut model, &mut work, &session,
     )
     .await;
+    // A queued message and the call may need a few seconds to end.
+    let closing = settings.language.label(Label::Closing);
+    let _ = terminal.draw(|frame| frame.render_widget(Paragraph::new(closing), frame.area()));
     work.close().await;
     session.sign_out().await;
     result
@@ -83,6 +90,7 @@ async fn interact(
         let language = settings.language;
         terminal
             .draw(|frame| model.draw(frame, &snapshot, &voice, language, shortcuts, selected))?;
+        model.load_older(&snapshot, &work.actions);
         tokio::select! {
             event = read_event(input, InputMode::Normal) => match event? {
                 None => return Ok(false),
@@ -97,9 +105,13 @@ async fn interact(
                     Some(Shortcut::Quit) => return Ok(false),
                     Some(Shortcut::Microphone) => voice.microphone(),
                     Some(Shortcut::Leave) => voice.leave(),
+                    Some(Shortcut::Voice) => {
+                        if !voice_view::edit(terminal, input, settings, work).await? {
+                            return Ok(false);
+                        }
+                    }
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
-                        match staff::manage(terminal, input, language, session, &snapshot.membership, &work.voice, model.cursor).await? {
-                            Outcome::Changed => { let _ = work.actions.send(Action::Refresh); }
+                        match staff::manage(terminal, input, language, session, work, model.cursor).await? {
                             Outcome::Closed => {}
                             Outcome::SignedOut => return Ok(true),
                             Outcome::Quit => return Ok(false),
@@ -126,6 +138,20 @@ struct App {
     drafts: HashMap<Uuid, Field>,
     list: ListState,
     scroll_back: usize,
+    shown: Option<Shown>,
+    /// Whether the oldest loaded message is on screen.
+    at_top: bool,
+    /// The page of older messages that was requested last.
+    requested: Option<(Uuid, i64)>,
+}
+
+/// The end of the history as it was last drawn.
+struct Shown {
+    channel: Uuid,
+    /// The newest received message.
+    sequence: i64,
+    /// Rows below that message.
+    below: usize,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -154,6 +180,20 @@ impl App {
                     let _ = actions.send(Action::Discard(message.request));
                 }
             }
+        }
+    }
+
+    /// Requests older messages when the user reaches the oldest loaded one.
+    fn load_older(&mut self, snapshot: &Snapshot, actions: &mpsc::UnboundedSender<Action>) {
+        let history = &snapshot.history;
+        if let Some(channel) = history.channel
+            && self.at_top
+            && history.loaded
+            && history.before > 0
+            && self.requested != Some((channel, history.before))
+        {
+            self.requested = Some((channel, history.before));
+            let _ = actions.send(Action::Older(channel));
         }
     }
 
@@ -194,7 +234,11 @@ impl App {
                 let _ = work.actions.send(Action::Refresh);
                 work.wake.notify_one();
             }
-            Some(Shortcut::ScrollUp) => self.scroll_back = self.scroll_back.saturating_add(8),
+            Some(Shortcut::ScrollUp) => {
+                self.scroll_back = self.scroll_back.saturating_add(8);
+                // Scrolling again repeats a request that failed.
+                self.requested = None;
+            }
             Some(Shortcut::ScrollDown) => self.scroll_back = self.scroll_back.saturating_sub(8),
             Some(Shortcut::Open) if self.focus == Focus::Channels => self.open(snapshot, work),
             Some(Shortcut::Open) => self.send(snapshot, work),
@@ -278,8 +322,18 @@ impl App {
             && let Some((message, _)) = snapshot.failed(channel)
         {
             let _ = work.actions.send(Action::Discard(message.request));
-        } else {
-            field.edit(key, COMPOSE_LIMIT);
+            return;
+        }
+        match (key.code, key.modifiers) {
+            (KeyCode::Up, KeyModifiers::NONE) => field.move_line(Direction::Up),
+            (KeyCode::Down, KeyModifiers::NONE) => field.move_line(Direction::Down),
+            // Terminals report Shift+Enter as Enter, so a new line needs another key.
+            (KeyCode::Enter, KeyModifiers::ALT) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                field.paste_lines("\n", COMPOSE_LIMIT);
+            }
+            _ => {
+                field.edit(key, COMPOSE_LIMIT);
+            }
         }
     }
 
@@ -404,7 +458,12 @@ impl App {
             } else {
                 ""
             };
-            ListItem::new(format!("{prefix} {}{archive}", safe_text(&entry.name)))
+            let name = format!("{prefix} {}{archive}", safe_text(&entry.name));
+            ListItem::new(if snapshot.unread.contains(&entry.id) {
+                Line::from(format!("●{name}")).fg(ACCENT).bold()
+            } else {
+                Line::from(format!(" {name}"))
+            })
         });
         let index = channel_entries(snapshot).position(|entry| Some(entry.id) == self.cursor);
         self.list.select(index);
@@ -429,10 +488,21 @@ impl App {
         open: Binding,
         selected: Option<Uuid>,
     ) {
+        self.at_top = false;
+        let empty = Field::default();
+        let draft = selected
+            .and_then(|id| self.drafts.get(&id))
+            .unwrap_or(&empty)
+            .wrapped(area.width);
+        let rows = u16::try_from(draft.rows.len())
+            .unwrap_or(u16::MAX)
+            .min(COMPOSE_ROWS)
+            .min(area.height / 3)
+            .max(1);
         let [title, history, compose] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(1),
-            Constraint::Length(2),
+            Constraint::Length(rows + 1),
         ])
         .areas(area);
         let history_data = &snapshot.history;
@@ -455,13 +525,33 @@ impl App {
             title,
         );
         let mut lines = Vec::new();
+        let anchor = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.channel == channel.id)
+            .map(|shown| shown.sequence);
+        // Where the lines below the last drawn message start.
+        let mut newer = 0;
+        let mut day = None;
         for entry in &history_data.messages {
-            let heading = vec![Span::styled(
+            let time = entry.created_at.map(|time| time.with_timezone(&Local));
+            let mut heading = vec![Span::styled(
                 safe_text(&entry.nickname),
                 Style::default().bold(),
             )];
+            if let Some(time) = time {
+                let date = time.date_naive();
+                if day.replace(date) != Some(date) {
+                    lines.push(Line::raw(day_heading(date, lang)).dim());
+                }
+                heading.push(Span::raw(format!("  {}", time.format("%H:%M"))).dim());
+            }
             lines.extend(message_lines(heading, &entry.body));
+            if anchor.is_some_and(|sequence| entry.sequence <= sequence) {
+                newer = lines.len();
+            }
         }
+        let received = lines.len();
         let nickname = &snapshot.membership.participant.nickname;
         // A failed message holds back the later ones, so none of them is on its way.
         let held = snapshot.failed(channel.id).is_some();
@@ -491,7 +581,25 @@ impl App {
             };
             lines.push(Line::raw(empty));
         }
+        if let Some(shown) = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.channel == channel.id)
+            && self.scroll_back > 0
+            && newer > 0
+        {
+            // The text that the user reads stays in place when messages arrive below it.
+            self.scroll_back = (self.scroll_back + rows_of(&lines[newer..], history.width))
+                .saturating_sub(shown.below)
+                .max(1);
+        }
+        self.shown = history_data.messages.last().map(|newest| Shown {
+            channel: channel.id,
+            sequence: newest.sequence,
+            below: rows_of(&lines[received..], history.width),
+        });
         let (first, offset) = history_window(&lines, history, &mut self.scroll_back);
+        self.at_top = (first, offset) == (0, 0);
         frame.render_widget(
             Paragraph::new(lines.split_off(first))
                 .wrap(Wrap { trim: false })
@@ -499,7 +607,6 @@ impl App {
             history,
         );
 
-        let draft = self.drafts.get(&channel.id);
         let label = if channel.archived {
             Line::raw(lang.label(Label::ReadOnly))
         } else if held {
@@ -509,19 +616,33 @@ impl App {
                 lang.label(Label::ClearDraft)
             ))
         } else {
-            Line::raw(lang.label(Label::Message))
+            Line::from(vec![
+                Span::raw(lang.label(Label::Message)),
+                Span::raw(format!("    Alt+Enter  {}", lang.label(Label::NewLine))).dim(),
+            ])
         };
         let [label_area, input_area] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(compose);
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(compose);
         let focused = self.focus == Focus::Compose && !channel.archived;
         frame.render_widget(
             Paragraph::new(label).style(focus_style(focused)),
             label_area,
         );
         if !channel.archived {
-            let empty = Field::default();
-            let field = draft.unwrap_or(&empty);
-            draw_value(frame, input_area, field, focused, false);
+            let height = usize::from(input_area.height);
+            let first = (draft.row + 1).saturating_sub(height);
+            let text: Vec<_> = draft
+                .rows
+                .into_iter()
+                .skip(first)
+                .take(height)
+                .map(Line::raw)
+                .collect();
+            frame.render_widget(Paragraph::new(text), input_area);
+            if focused && height > 0 && input_area.width > 0 {
+                let row = u16::try_from(draft.row - first).unwrap_or_default();
+                frame.set_cursor_position((input_area.x + draft.column, input_area.y + row));
+            }
         }
     }
 }
@@ -532,18 +653,55 @@ fn message_lines(
     body: &str,
 ) -> impl Iterator<Item = Line<'static>> {
     let body = safe_message(body);
-    let (first, rest) = match body.split_once('\n') {
-        Some((first, rest)) => (first, Some(rest)),
-        None => (body.as_str(), None),
-    };
-    heading.extend([Span::raw("  "), Span::raw(first.to_owned())]);
-    let mut lines = vec![Line::from(heading)];
-    lines.extend(
-        rest.into_iter()
-            .flat_map(|rest| rest.split('\n'))
-            .map(|line| Line::raw(line.to_owned())),
-    );
+    let links = yapper_message_text::links(&body);
+    heading.push(Span::raw("  "));
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for line in body.split('\n') {
+        let end = start + line.len();
+        let mut spans = std::mem::take(&mut heading);
+        let mut from = start;
+        // A link has no white space, so it always fits in one line.
+        for link in links
+            .iter()
+            .filter(|link| start <= link.start && link.end <= end)
+        {
+            spans.push(Span::raw(body[from..link.start].to_owned()));
+            spans.push(
+                Span::raw(body[link.clone()].to_owned())
+                    .fg(ACCENT)
+                    .underlined(),
+            );
+            from = link.end;
+        }
+        spans.push(Span::raw(body[from..end].to_owned()));
+        lines.push(Line::from(spans));
+        start = end + 1;
+    }
     lines.into_iter()
+}
+
+fn day_heading(date: NaiveDate, lang: Language) -> String {
+    // Chrono keeps these values within the calendar, so they always fit.
+    let small = |value: u32| u8::try_from(value).unwrap_or_default();
+    Day {
+        year: date.year(),
+        month: small(date.month()),
+        day: small(date.day()),
+        weekday: small(date.weekday().num_days_from_monday()),
+    }
+    .heading(lang.into())
+}
+
+fn rows_of(lines: &[Line<'_>], width: u16) -> usize {
+    lines
+        .iter()
+        .map(|line| {
+            Paragraph::new(line.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(width)
+        })
+        .sum()
 }
 
 fn composer_channel(snapshot: &Snapshot, selected: Option<Uuid>) -> Option<Uuid> {
@@ -558,9 +716,7 @@ fn history_window(lines: &[Line<'_>], area: Rect, scroll_back: &mut usize) -> (u
     let target = scroll_back.saturating_add(height);
     let mut rows = 0;
     for (index, line) in lines.iter().enumerate().rev() {
-        rows += Paragraph::new(line.clone())
-            .wrap(Wrap { trim: false })
-            .line_count(area.width);
+        rows += rows_of(std::slice::from_ref(line), area.width);
         if rows >= target {
             // Only the offset inside the first logical line goes to Ratatui.
             // Server message limits keep it within the widget's u16 range.
@@ -596,7 +752,7 @@ mod tests {
 
     use tokio::sync::mpsc;
 
-    use super::{App, composer_channel, history_window};
+    use super::{ACCENT, App, composer_channel, history_window, message_lines};
     use crate::{
         api::{Channel, Error, Kind, Membership, Participant},
         events::Link,
@@ -627,6 +783,7 @@ mod tests {
             }),
             history: Arc::new(History::default()),
             outbox: Arc::new(vec![rejected]),
+            unread: Arc::default(),
             link: Link::Online,
             notice: None,
         };
@@ -695,6 +852,7 @@ mod tests {
             link: Link::Online,
             notice: None,
             outbox: Arc::new(Vec::new()),
+            unread: Arc::default(),
         };
         assert_eq!(composer_channel(&snapshot, Some(shown)), Some(shown));
         assert_eq!(composer_channel(&snapshot, Some(other)), None);
@@ -702,6 +860,20 @@ mod tests {
         assert_eq!(composer_channel(&snapshot, Some(other)), Some(other));
         Arc::make_mut(&mut snapshot.history).channel = Some(archived);
         assert_eq!(composer_channel(&snapshot, Some(archived)), None);
+    }
+
+    #[test]
+    fn links_stand_out_on_their_own_line() {
+        let lines: Vec<_> =
+            message_lines(vec!["Ada".into()], "see\nhttps://a.example, ok").collect();
+        assert_eq!(lines[0].to_string(), "Ada  see");
+        assert_eq!(lines[1].to_string(), "https://a.example, ok");
+        let link = lines[1]
+            .spans
+            .iter()
+            .find(|span| span.style.fg == Some(ACCENT))
+            .unwrap();
+        assert_eq!(link.content, "https://a.example");
     }
 
     #[test]

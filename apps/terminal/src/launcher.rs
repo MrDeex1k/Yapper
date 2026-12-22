@@ -287,17 +287,35 @@ impl Launcher {
             let staff = self.staff;
             let address = self.address.text.clone();
             self.job = Some(tokio::spawn(async move {
-                let (server, installation) = Server::connect(&address).await?;
+                let server = Server::open(&address)?;
                 if staff {
+                    let installation = server.installation().await?;
                     return Ok(Outcome::Form {
                         server,
                         installation,
                         notice: None,
                     });
                 }
-                let notice = match server.restore().await {
-                    Ok(Some(session)) => {
-                        return Ok(finish(session, installation, Storage::Remember).await);
+                let entering = async {
+                    Ok(match server.restore().await {
+                        Ok(Some(session)) => {
+                            let membership = session.membership().await;
+                            Ok(Some((session, membership)))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(error) => Err(error),
+                    })
+                };
+                // An unavailable server ends both, so its error does not wait for the guest.
+                let (installation, entered) = tokio::try_join!(server.installation(), entering)?;
+                let notice = match entered {
+                    Ok(Some((session, membership))) => {
+                        return Ok(Outcome::Membership {
+                            session,
+                            installation,
+                            storage: Storage::Remember,
+                            membership,
+                        });
                     }
                     Ok(None) => None,
                     Err(Error::Vault) => Some(Error::Vault),

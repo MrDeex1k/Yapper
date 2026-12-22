@@ -2,9 +2,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use reqwest::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue, ORIGIN, SET_COOKIE};
 use reqwest::{Client, Method, Response, StatusCode, Url, redirect::Policy};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -83,7 +84,7 @@ pub(crate) struct Installation {
     pub open_admission: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct Membership {
     pub participant: Participant,
     pub channels: Vec<Channel>,
@@ -91,7 +92,7 @@ pub(crate) struct Membership {
     pub categories: Vec<Category>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct Participant {
     pub id: Uuid,
     pub nickname: String,
@@ -107,7 +108,7 @@ impl Participant {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct Category {
     pub id: Uuid,
     pub name: String,
@@ -128,7 +129,7 @@ pub(crate) enum Kind {
     Other,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Channel {
     pub id: Uuid,
     pub name: String,
@@ -146,6 +147,16 @@ pub(crate) struct Message {
     pub revision: i64,
     pub nickname: String,
     pub body: String,
+    #[serde(default, rename = "createdAt", deserialize_with = "timestamp")]
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+/// Reads a time. A message without a valid one is still worth showing.
+fn timestamp<'de, D: Deserializer<'de>>(source: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let text = Option::<String>::deserialize(source)?;
+    Ok(text
+        .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
+        .map(|time| time.to_utc()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,20 +213,21 @@ pub(crate) enum Storage {
 }
 
 impl Server {
-    pub async fn connect(address: &str) -> Result<(Self, Installation), Error> {
+    /// Accepts an address without contacting the server.
+    pub fn open(address: &str) -> Result<Self, Error> {
         let origin = parse_origin(address, cfg!(debug_assertions))?;
         let client = http_client(Duration::from_secs(8))?;
-        let server = Self { origin, client };
-        let state: Installation = decode(
-            server
-                .send(Method::GET, "/api/v1/state", None, None)
-                .await?,
-        )
-        .await?;
-        if !state.configured {
-            return Err(Error::Setup);
+        Ok(Self { origin, client })
+    }
+
+    pub async fn installation(&self) -> Result<Installation, Error> {
+        let state: Installation =
+            decode(self.send(Method::GET, "/api/v1/state", None, None).await?).await?;
+        if state.configured {
+            Ok(state)
+        } else {
+            Err(Error::Setup)
         }
-        Ok((server, state))
     }
 
     pub fn origin(&self) -> String {

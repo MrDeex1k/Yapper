@@ -107,11 +107,23 @@ pub(crate) struct Snapshot {
     pub history: Arc<History>,
     /// Unsent messages of all channels, in the order they were written.
     pub outbox: Arc<Vec<Outgoing>>,
+    /// Channels with messages that arrived since the user last opened them.
+    pub unread: Arc<HashSet<Uuid>>,
     pub link: Link,
     pub notice: Option<Error>,
 }
 
 impl Snapshot {
+    /// Returns whether both show the same data. Changed data always gets a new allocation.
+    fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.membership, &other.membership)
+            && Arc::ptr_eq(&self.history, &other.history)
+            && Arc::ptr_eq(&self.outbox, &other.outbox)
+            && Arc::ptr_eq(&self.unread, &other.unread)
+            && self.link == other.link
+            && self.notice == other.notice
+    }
+
     /// Returns the message that holds back the later ones of its channel, if its sending failed.
     pub fn failed(&self, channel: Uuid) -> Option<(&Outgoing, Error)> {
         let first = self.outbox.iter().find(|entry| entry.channel == channel)?;
@@ -127,6 +139,8 @@ pub(crate) struct Workspace {
     pub actions: mpsc::UnboundedSender<Action>,
     pub snapshot: watch::Receiver<Snapshot>,
     pub voice: watch::Receiver<voice::Status>,
+    /// The voice choices, which also apply to a running call.
+    pub voice_settings: watch::Sender<voice::Settings>,
     /// Checks the live connection at once, for example when the user returns to the terminal.
     pub wake: Arc<Notify>,
     stop: watch::Sender<bool>,
@@ -134,7 +148,7 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    pub fn start(session: Session, membership: Membership) -> Self {
+    pub fn start(session: Session, membership: Membership, settings: voice::Settings) -> Self {
         let first = membership
             .channels
             .iter()
@@ -150,6 +164,7 @@ impl Workspace {
             membership: Arc::new(membership),
             history: Arc::new(History::default()),
             outbox: Arc::new(Vec::new()),
+            unread: Arc::default(),
             link: Link::Connecting,
             notice: None,
         };
@@ -157,6 +172,7 @@ impl Workspace {
         let (actions, commands) = mpsc::unbounded_channel();
         let (output, read) = watch::channel(snapshot.clone());
         let (voice, voice_state) = watch::channel(voice::Status::default());
+        let (voice_settings, chosen) = watch::channel(settings);
         let (stop, stopped) = watch::channel(false);
         let wake = Arc::new(Notify::new());
         let worker = Worker {
@@ -164,6 +180,7 @@ impl Workspace {
             snapshot,
             output,
             voice,
+            voice_settings: chosen,
             call: None,
             kept: Vec::new(),
             loads: JoinSet::new(),
@@ -181,6 +198,7 @@ impl Workspace {
             actions,
             snapshot: read,
             voice: voice_state,
+            voice_settings,
             wake,
             stop,
             task,
@@ -261,6 +279,7 @@ struct Worker {
     snapshot: Snapshot,
     output: watch::Sender<Snapshot>,
     voice: watch::Sender<voice::Status>,
+    voice_settings: watch::Receiver<voice::Settings>,
     call: Option<Call>,
     /// Loaded histories of channels that are not open, with the last opened one at the end.
     kept: Vec<Arc<History>>,
@@ -360,7 +379,13 @@ impl Worker {
     }
 
     fn publish(&self) {
-        self.output.send_replace(self.snapshot.clone());
+        self.output.send_if_modified(|shown| {
+            let changed = !shown.is_same(&self.snapshot);
+            if changed {
+                *shown = self.snapshot.clone();
+            }
+            changed
+        });
     }
 
     /// Live events announce changes, so a working connection needs only a rare control.
@@ -383,8 +408,18 @@ impl Worker {
             Hint::Chat(channel) if self.snapshot.history.channel == Some(channel) => {
                 self.load_latest();
             }
+            Hint::Message { channel, .. } if self.snapshot.history.channel == Some(channel) => {
+                self.load_latest();
+            }
             // Other channels catch up when the user opens them.
             Hint::Chat(_) => {}
+            Hint::Message { channel, author } => {
+                if author != Some(self.snapshot.membership.participant.id)
+                    && !self.snapshot.unread.contains(&channel)
+                {
+                    Arc::make_mut(&mut self.snapshot.unread).insert(channel);
+                }
+            }
             Hint::Reconnecting => self.snapshot.link = Link::Offline,
             Hint::Removed(error) => {
                 self.snapshot.link = Link::Removed(error);
@@ -539,6 +574,11 @@ impl Worker {
                 self.kept.remove(0);
             }
             self.kept.push(previous);
+        }
+        if let Some(channel) = channel
+            && self.snapshot.unread.contains(&channel)
+        {
+            Arc::make_mut(&mut self.snapshot.unread).remove(&channel);
         }
         self.snapshot.notice = None;
         self.latest_failed = false;
@@ -713,7 +753,12 @@ impl Worker {
             self.older.cancel();
             self.snapshot.history = Arc::new(History::default());
         }
-        self.snapshot.membership = Arc::new(membership);
+        if self.snapshot.unread.iter().any(|&id| !exists(Some(id))) {
+            Arc::make_mut(&mut self.snapshot.unread).retain(|&id| exists(Some(id)));
+        }
+        if *self.snapshot.membership != membership {
+            self.snapshot.membership = Arc::new(membership);
+        }
         if let Some(call) = &self.call
             && !self.has_voice_channel(call.channel)
         {
@@ -732,10 +777,11 @@ impl Worker {
             self.snapshot.notice = Some(Error::Denied);
             return;
         }
+        // A call that is already ending does not count, so the user can join it again at once.
         if self
             .call
             .as_ref()
-            .is_some_and(|call| call.channel == channel && call.active())
+            .is_some_and(|call| call.channel == channel && call.active() && !call.leaving())
         {
             return;
         }
@@ -743,6 +789,7 @@ impl Worker {
             self.session.clone(),
             channel,
             self.voice.clone(),
+            self.voice_settings.clone(),
             self.call.take(),
         ));
     }
@@ -762,6 +809,7 @@ mod tests {
             revision: 1,
             nickname: "Ada".into(),
             body: "start".into(),
+            created_at: None,
         };
         let mut timeline = History::default();
         timeline.load(Timeline {

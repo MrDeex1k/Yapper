@@ -1,21 +1,60 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use livekit::{
     options::TrackPublishOptions,
     prelude::{
-        LocalAudioTrack, LocalTrack, PlatformAudio, Room, RoomEvent, RoomOptions, TrackSource,
+        LocalAudioTrack, LocalTrack, PlatformAudio, RemoteAudioTrack, RemoteTrack, Room, RoomEvent,
+        RoomOptions, TrackSource,
     },
 };
 use livekit_net::{
     Header, HttpClient, HttpMethod, HttpResponse, TransportError, WsClient, WsConnectResult,
 };
 use reqwest::{Client, Url, header::HeaderValue};
+use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinHandle, time::timeout};
 use uuid::Uuid;
 use yapper_voice_policy::MicrophoneState;
 
 use crate::api::{self, Error, Grant, GrantError, Session};
+
+/// The voice choices that the client remembers between runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    pub microphone: Option<Device>,
+    pub output: Option<Device>,
+    /// People whom only this user does not hear.
+    pub muted: BTreeSet<String>,
+}
+
+/// An audio device as the system reported it when the user chose it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+impl Device {
+    /// Returns whether a present device is the chosen one.
+    ///
+    /// Some Linux systems only number their devices, so the name decides there.
+    pub fn is(&self, id: &str, name: &str) -> bool {
+        if id.is_empty() || id.starts_with("index:") {
+            self.name == name
+        } else {
+            self.id == id
+        }
+    }
+}
+
+/// Returns the lasting part of a call identity, which changes with every connection.
+pub(crate) fn participant(identity: &str) -> &str {
+    identity
+        .split_once(':')
+        .map_or(identity, |(participant, _)| participant)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum State {
@@ -36,12 +75,24 @@ pub(crate) struct Status {
     controls: Option<Controls>,
     generation: u64,
     pub peers: Vec<Peer>,
+    /// The devices of this computer, known only during a call.
+    pub microphones: Vec<Device>,
+    pub outputs: Vec<Device>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Peer {
     pub identity: String,
     pub name: String,
+    pub speaking: bool,
+    pub microphone_muted: bool,
+}
+
+/// What the user can change while the call runs.
+struct Inputs {
+    stop: watch::Receiver<bool>,
+    microphone: watch::Receiver<MicrophoneIntent>,
+    settings: watch::Receiver<Settings>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +143,7 @@ impl Call {
         session: Session,
         channel: Uuid,
         status: watch::Sender<Status>,
+        settings: watch::Receiver<Settings>,
         previous: Option<Self>,
     ) -> Self {
         let (stop, stopped) = watch::channel(false);
@@ -120,10 +172,14 @@ impl Call {
             status.send_replace(Status {
                 controls: Some(controls),
                 state: State::Joining,
-                generation: 0,
-                peers: Vec::new(),
+                ..Status::default()
             });
-            let result = run(&session, channel, stopped, desired, &status).await;
+            let inputs = Inputs {
+                stop: stopped,
+                microphone: desired,
+                settings,
+            };
+            let result = run(&session, channel, inputs, &status).await;
             status.send_replace(Status {
                 state: result.map_or_else(State::Failed, |()| State::Idle),
                 ..Status::default()
@@ -138,6 +194,11 @@ impl Call {
 
     pub fn active(&self) -> bool {
         !self.task.is_finished()
+    }
+
+    /// Returns whether the call was asked to end.
+    pub fn leaving(&self) -> bool {
+        *self.stop.borrow()
     }
 
     /// Asks the call to end without waiting for it.
@@ -158,8 +219,7 @@ fn set_state(status: &watch::Sender<Status>, state: State) {
 async fn run(
     session: &Session,
     channel: Uuid,
-    mut stop: watch::Receiver<bool>,
-    desired: watch::Receiver<MicrophoneIntent>,
+    mut inputs: Inputs,
     status: &watch::Sender<Status>,
 ) -> Result<(), Error> {
     // A completed grant must be learned and revoked even if the user leaves while it is requested.
@@ -172,10 +232,10 @@ async fn run(
             return Err(error);
         }
     };
-    let result = if *stop.borrow() {
+    let result = if *inputs.stop.borrow() {
         Ok(())
     } else {
-        call(session, channel, &grant, &mut stop, desired, status).await
+        call(session, channel, &grant, &mut inputs, status).await
     };
     set_state(status, State::Leaving);
     result.and(release_grant(session, &grant.identity).await)
@@ -197,8 +257,7 @@ async fn call(
     session: &Session,
     channel: Uuid,
     grant: &Grant,
-    stop: &mut watch::Receiver<bool>,
-    desired: watch::Receiver<MicrophoneIntent>,
+    inputs: &mut Inputs,
     status: &watch::Sender<Status>,
 ) -> Result<(), Error> {
     let url = session.grant_url(grant, channel)?;
@@ -210,19 +269,10 @@ async fn call(
     );
     let (room, events) = tokio::select! {
         biased;
-        _ = stop.changed() => return Ok(()),
+        _ = inputs.stop.changed() => return Ok(()),
         connected = connection => connected.map_err(|_| Error::Voice)?.map_err(|_| Error::Voice)?,
     };
-    let result = use_room(
-        &room,
-        events,
-        &audio,
-        grant.can_publish,
-        stop,
-        desired,
-        status,
-    )
-    .await;
+    let result = use_room(&room, events, &audio, grant.can_publish, inputs, status).await;
     let closed = timeout(Duration::from_secs(5), room.close())
         .await
         .map_err(|_| Error::Voice)
@@ -237,6 +287,11 @@ fn refresh_peers(room: &Room, status: &watch::Sender<Status>) {
         .map(|peer| Peer {
             identity: peer.identity().to_string(),
             name: peer.name(),
+            speaking: peer.is_speaking(),
+            microphone_muted: !peer
+                .track_publications()
+                .values()
+                .any(|track| track.source() == TrackSource::Microphone && !track.is_muted()),
         })
         .collect();
     peers.sort_by(|a, b| {
@@ -253,15 +308,80 @@ fn refresh_peers(room: &Room, status: &watch::Sender<Status>) {
     });
 }
 
+/// Uses the chosen devices. The system ones stay in use when those are absent or refuse.
+fn apply_devices(audio: &PlatformAudio, settings: &Settings) {
+    if let Some(saved) = &settings.microphone
+        && let Some(device) = audio
+            .recording_devices()
+            .find(|device| saved.is(device.id.as_str(), &device.name))
+    {
+        let _ = audio.switch_recording_device(&device.id);
+    }
+    if let Some(saved) = &settings.output
+        && let Some(device) = audio
+            .playout_devices()
+            .find(|device| saved.is(device.id.as_str(), &device.name))
+    {
+        let _ = audio.switch_playout_device(&device.id);
+    }
+}
+
+fn publish_devices(audio: &PlatformAudio, status: &watch::Sender<Status>) {
+    let microphones = audio
+        .recording_devices()
+        .map(|device| Device {
+            id: device.id.as_str().to_owned(),
+            name: device.name,
+        })
+        .collect();
+    let outputs = audio
+        .playout_devices()
+        .map(|device| Device {
+            id: device.id.as_str().to_owned(),
+            name: device.name,
+        })
+        .collect();
+    status.send_modify(|status| {
+        status.microphones = microphones;
+        status.outputs = outputs;
+    });
+}
+
+fn apply_mute(track: &RemoteAudioTrack, identity: &str, settings: &Settings) {
+    if settings.muted.contains(participant(identity)) {
+        track.disable();
+    } else {
+        track.enable();
+    }
+}
+
+fn apply_mutes(room: &Room, settings: &Settings) {
+    for peer in room.remote_participants().values() {
+        for publication in peer.track_publications().values() {
+            if let Some(RemoteTrack::Audio(track)) = publication.track() {
+                apply_mute(&track, peer.identity().as_str(), settings);
+            }
+        }
+    }
+}
+
 async fn use_room(
     room: &Room,
     mut events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
     audio: &PlatformAudio,
     mut can_publish: bool,
-    stop: &mut watch::Receiver<bool>,
-    mut desired: watch::Receiver<MicrophoneIntent>,
+    inputs: &mut Inputs,
     status: &watch::Sender<Status>,
 ) -> Result<(), Error> {
+    let Inputs {
+        stop,
+        microphone: desired,
+        settings,
+    } = inputs;
+    let mut chosen = settings.borrow_and_update().clone();
+    apply_devices(audio, &chosen);
+    apply_mutes(room, &chosen);
+    publish_devices(audio, status);
     let mut track: Option<LocalAudioTrack> = None;
     let mut connected = true;
     let mut pending_enable = false;
@@ -304,6 +424,14 @@ async fn use_room(
                         }
                     });
                 }
+                Some(RoomEvent::TrackSubscribed {
+                    track: RemoteTrack::Audio(track),
+                    participant,
+                    ..
+                }) => {
+                    apply_mute(&track, participant.identity().as_str(), &chosen);
+                    refresh_peers(room, status);
+                }
                 Some(RoomEvent::Disconnected { .. }) | None => break Err(Error::Voice),
                 _ => refresh_peers(room, status)
             },
@@ -335,6 +463,14 @@ async fn use_room(
                         },
                     });
                 }
+            },
+            Ok(()) = settings.changed() => {
+                let previous = std::mem::replace(&mut chosen, settings.borrow_and_update().clone());
+                if (&previous.microphone, &previous.output) != (&chosen.microphone, &chosen.output) {
+                    apply_devices(audio, &chosen);
+                    publish_devices(audio, status);
+                }
+                apply_mutes(room, &chosen);
             },
             // Process any permission change, disconnect, mute, or leave queued during publish
             // before unmuting the new track.
@@ -576,7 +712,7 @@ mod tests {
                 microphone,
             }),
             generation: 7,
-            peers: Vec::new(),
+            ..Status::default()
         };
         let (replacement_stop, replacement_stopped) = watch::channel(false);
         let (replacement_mic, replacement_intent) = watch::channel(MicrophoneIntent::Mute);
@@ -587,8 +723,7 @@ mod tests {
                 stop: replacement_stop,
                 microphone: replacement_mic,
             }),
-            generation: 0,
-            peers: Vec::new(),
+            ..Status::default()
         };
 
         shown.microphone();

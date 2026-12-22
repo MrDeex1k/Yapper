@@ -1,35 +1,39 @@
-use std::{future::Future, io, pin::pin, time::Duration};
+use std::{future::Future, io, pin::pin, sync::Arc, time::Duration};
 
 use crossterm::event::{Event, KeyCode};
 use ratatui::{
-    DefaultTerminal,
+    DefaultTerminal, Frame,
     layout::{Constraint, Layout},
     style::{Color, Style},
     widgets::Paragraph,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
-use tokio::time::sleep;
+use tokio::{sync::watch, time::sleep};
 use uuid::Uuid;
 
 use crate::{
     Input, InputMode,
     api::{Channel, Error, Kind, Membership, Session},
     copy::Language,
+    events::Link,
     field::{Field, safe_text},
     launcher::draw_value,
     read_event,
     voice::Status,
+    workspace::{Action as WorkspaceAction, Snapshot, Workspace},
 };
 
 /// Quick answers do not need a progress text, which would only flash.
 const PROGRESS_DELAY: Duration = Duration::from_millis(200);
 
+#[derive(Clone)]
 struct Choice {
     label: String,
     action: Action,
 }
 
+#[derive(Clone)]
 enum Action {
     Channel(Uuid),
     Category(Uuid),
@@ -101,9 +105,71 @@ fn change(
 /// How the administration screen ended.
 pub(crate) enum Outcome {
     Closed,
-    Changed,
     SignedOut,
     Quit,
+}
+
+/// A list of actions. The server's answers do not change, and the others follow the workspace.
+enum Page {
+    Root,
+    Channel(Uuid),
+    Category(Uuid),
+    Answer(Vec<Choice>),
+}
+
+struct Screen<'work> {
+    session: &'work Session,
+    snapshot: watch::Receiver<Snapshot>,
+    voice: watch::Receiver<Status>,
+    lang: Language,
+    /// The channel that was highlighted in the workspace.
+    selected: Option<Uuid>,
+    page: Page,
+    cursor: usize,
+    notice: Option<&'static str>,
+}
+
+impl Screen<'_> {
+    fn open(&mut self, page: Page) {
+        self.page = page;
+        self.cursor = 0;
+    }
+
+    fn fail(&mut self, problem: Error) {
+        self.notice = Some(self.lang.error(problem));
+    }
+
+    /// Returns whether the user may still administer the server.
+    fn allowed(&self) -> bool {
+        let snapshot = self.snapshot.borrow();
+        snapshot.membership.participant.staff() && !matches!(snapshot.link, Link::Removed(_))
+    }
+
+    /// Lists the actions of the page, or of the main one when the item no longer exists.
+    fn choices(&mut self) -> Vec<Choice> {
+        let member = Arc::clone(&self.snapshot.borrow_and_update().membership);
+        let choices = match &self.page {
+            Page::Channel(id) => member
+                .channels
+                .iter()
+                .find(|channel| channel.id == *id)
+                .map(|channel| channel_actions(&member, channel, self.lang)),
+            Page::Category(id) => member
+                .categories
+                .iter()
+                .any(|category| category.id == *id)
+                .then(|| category_actions(&member, *id, self.lang)),
+            Page::Answer(choices) => Some(choices.clone()),
+            Page::Root => None,
+        };
+        choices.unwrap_or_else(|| {
+            if !matches!(self.page, Page::Root) {
+                self.open(Page::Root);
+            }
+            let voice = self.voice.borrow_and_update();
+            root(&member, &voice, self.selected, self.session, self.lang)
+        })
+    }
 }
 
 pub(crate) async fn manage(
@@ -111,41 +177,36 @@ pub(crate) async fn manage(
     input: &mut Input,
     lang: Language,
     session: &Session,
-    member: &Membership,
-    voice: &tokio::sync::watch::Receiver<Status>,
+    work: &Workspace,
     selected: Option<Uuid>,
 ) -> io::Result<Outcome> {
-    let mut choices = root(member, &voice.borrow(), selected, session, lang);
-    let mut notice = None;
+    let mut screen = Screen {
+        session,
+        snapshot: work.snapshot.clone(),
+        voice: work.voice.clone(),
+        lang,
+        selected,
+        page: Page::Root,
+        cursor: 0,
+        notice: None,
+    };
     loop {
-        let Some(event) = choose(terminal, input, lang, &choices, notice.take()).await? else {
-            return Ok(Outcome::Quit);
-        };
-        let choice = match event {
+        let choice = match choose(terminal, input, &mut screen).await? {
+            Pick::Quit => return Ok(Outcome::Quit),
             Pick::Close => return Ok(Outcome::Closed),
-            Pick::Select(index) => choices.remove(index),
+            Pick::Select(choice) => choice,
         };
         match choice.action {
-            Action::Channel(id) => {
-                let Some(channel) = member.channels.iter().find(|channel| channel.id == id) else {
-                    continue;
-                };
-                choices = channel_actions(member, channel, lang);
-            }
-            Action::Category(id) => {
-                choices = category_actions(member, id, lang);
-            }
+            Action::Channel(id) => screen.open(Page::Channel(id)),
+            Action::Category(id) => screen.open(Page::Category(id)),
             Action::Voice { channel, identity } => {
-                let request = voice_actions(session, member, channel, &identity, lang);
-                let Some(result) = wait(terminal, input, lang, request).await? else {
-                    return Ok(Outcome::Quit);
-                };
-                match result {
-                    Ok(rows) => choices = rows,
-                    Err(problem) => {
-                        notice = Some(lang.error(problem));
-                        choices = root(member, &voice.borrow(), selected, session, lang);
-                    }
+                let member = Arc::clone(&screen.snapshot.borrow().membership);
+                let request = voice_actions(session, &member, channel, &identity, lang);
+                match wait(terminal, input, lang, request).await? {
+                    Wait::Quit => return Ok(Outcome::Quit),
+                    Wait::Cancelled => {}
+                    Wait::Done(Ok(rows)) => screen.open(Page::Answer(rows)),
+                    Wait::Done(Err(problem)) => screen.fail(problem),
                 }
             }
             Action::Search => {
@@ -155,11 +216,9 @@ pub(crate) async fn manage(
                 );
                 match read_field(terminal, input, label, Edit::Name).await? {
                     Entry::Text(search) => {
-                        choices = role_filters(search, lang);
+                        screen.open(Page::Answer(role_filters(search, lang)));
                     }
-                    Entry::Cancel => {
-                        choices = root(member, &voice.borrow(), selected, session, lang)
-                    }
+                    Entry::Cancel => {}
                     Entry::Quit => return Ok(Outcome::Quit),
                 }
             }
@@ -169,19 +228,15 @@ pub(crate) async fn manage(
                 after,
             } => {
                 let request = roles(session, &search, filter, &after, lang);
-                let Some(result) = wait(terminal, input, lang, request).await? else {
-                    return Ok(Outcome::Quit);
-                };
-                match result {
-                    Ok(rows) => choices = rows,
-                    Err(problem) => {
-                        notice = Some(lang.error(problem));
-                        choices = root(member, &voice.borrow(), selected, session, lang);
-                    }
+                match wait(terminal, input, lang, request).await? {
+                    Wait::Quit => return Ok(Outcome::Quit),
+                    Wait::Cancelled => {}
+                    Wait::Done(Ok(rows)) => screen.open(Page::Answer(rows)),
+                    Wait::Done(Err(problem)) => screen.fail(problem),
                 }
             }
             Action::Password => {
-                notice = match read_passwords(terminal, input, lang).await? {
+                screen.notice = match read_passwords(terminal, input, lang).await? {
                     Passwords::Quit => return Ok(Outcome::Quit),
                     Passwords::Cancel => None,
                     Passwords::Rejected(problem) => Some(lang.error(problem)),
@@ -191,16 +246,16 @@ pub(crate) async fn manage(
                     } => {
                         let request = session.change_password(&current, &replacement);
                         match wait(terminal, input, lang, request).await? {
-                            None => return Ok(Outcome::Quit),
-                            Some(Err(problem)) => Some(lang.error(problem)),
-                            Some(Ok(())) => Some(lang.text(
+                            Wait::Quit => return Ok(Outcome::Quit),
+                            Wait::Cancelled => Some(unconfirmed(lang)),
+                            Wait::Done(Err(problem)) => Some(lang.error(problem)),
+                            Wait::Done(Ok(())) => Some(lang.text(
                                 "Password changed. Your other sessions were ended.",
                                 "Hasło zmienione. Pozostałe sesje zostały zakończone.",
                             )),
                         }
                     }
                 };
-                choices = root(member, &voice.borrow(), selected, session, lang);
             }
             Action::SignOutEverywhere => {
                 let label = format!(
@@ -213,23 +268,14 @@ pub(crate) async fn manage(
                 );
                 match read_field(terminal, input, &label, Edit::Confirm).await? {
                     Entry::Text(_) => {}
-                    Entry::Cancel => {
-                        choices = root(member, &voice.borrow(), selected, session, lang);
-                        continue;
-                    }
+                    Entry::Cancel => continue,
                     Entry::Quit => return Ok(Outcome::Quit),
                 }
-                let Some(result) =
-                    wait(terminal, input, lang, session.sign_out_everywhere()).await?
-                else {
-                    return Ok(Outcome::Quit);
-                };
-                match result {
-                    Ok(()) => return Ok(Outcome::SignedOut),
-                    Err(problem) => {
-                        notice = Some(lang.error(problem));
-                        choices = root(member, &voice.borrow(), selected, session, lang);
-                    }
+                match wait(terminal, input, lang, session.sign_out_everywhere()).await? {
+                    Wait::Quit => return Ok(Outcome::Quit),
+                    Wait::Cancelled => screen.notice = Some(unconfirmed(lang)),
+                    Wait::Done(Ok(())) => return Ok(Outcome::SignedOut),
+                    Wait::Done(Err(problem)) => screen.fail(problem),
                 }
             }
             Action::Change {
@@ -245,33 +291,32 @@ pub(crate) async fn manage(
                                 body["name"] = json!(text.trim());
                             }
                         }
-                        Entry::Cancel => {
-                            choices = root(member, &voice.borrow(), selected, session, lang);
-                            continue;
-                        }
+                        Entry::Cancel => continue,
                         Entry::Quit => return Ok(Outcome::Quit),
                     }
                 }
-                let body_identity = body["mediaIdentity"].as_str().map(str::to_owned);
                 let request = session.staff_mutation(method, &path, body);
-                let Some(result) = wait(terminal, input, lang, request).await? else {
-                    return Ok(Outcome::Quit);
-                };
-                match result {
-                    Ok(()) => return Ok(Outcome::Changed),
-                    Err(problem) => {
-                        notice = Some(lang.error(problem));
-                        choices = root(member, &voice.borrow(), selected, session, lang);
-                        if problem == Error::VoiceTargetGone
-                            && let Some(identity) = body_identity
-                        {
-                            choices.retain(|choice| !matches!(&choice.action, Action::Voice { identity: peer, .. } if peer == &identity));
-                        }
-                    }
+                match wait(terminal, input, lang, request).await? {
+                    Wait::Quit => return Ok(Outcome::Quit),
+                    Wait::Cancelled => screen.notice = Some(unconfirmed(lang)),
+                    Wait::Done(Ok(())) => screen.notice = Some(lang.text("Saved.", "Zapisano.")),
+                    Wait::Done(Err(problem)) => screen.fail(problem),
                 }
+                // Actions that the server listed for a person may no longer apply.
+                if matches!(screen.page, Page::Answer(_)) {
+                    screen.open(Page::Root);
+                }
+                let _ = work.actions.send(WorkspaceAction::Refresh);
             }
         }
     }
+}
+
+fn unconfirmed(lang: Language) -> &'static str {
+    lang.text(
+        "Stopped waiting. The server may still make this change.",
+        "Przerwano oczekiwanie. Serwer mógł mimo to wprowadzić zmianę.",
+    )
 }
 
 enum Passwords {
@@ -334,28 +379,38 @@ fn check_replacement(replacement: &str, repeated: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Waits for a request and shows that it is running, unless the user quits first.
+/// How waiting for a request ended.
+enum Wait<T> {
+    Done(T),
+    Cancelled,
+    Quit,
+}
+
+/// Waits for a request and shows that it is running, unless the user stops first.
 async fn wait<T>(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
     lang: Language,
     request: impl Future<Output = T>,
-) -> io::Result<Option<T>> {
+) -> io::Result<Wait<T>> {
     let mut request = pin!(request);
     let mut delay = pin!(sleep(PROGRESS_DELAY));
     let mut shown = false;
     loop {
         tokio::select! {
-            result = &mut request => return Ok(Some(result)),
-            event = read_event(input, InputMode::Normal) => {
-                if event?.is_none() {
-                    return Ok(None);
-                }
-            }
+            result = &mut request => return Ok(Wait::Done(result)),
+            event = read_event(input, InputMode::Normal) => match event? {
+                None => return Ok(Wait::Quit),
+                Some(Event::Key(key)) if key.code == KeyCode::Esc => return Ok(Wait::Cancelled),
+                Some(_) => {}
+            },
             () = &mut delay, if !shown => {
                 shown = true;
                 terminal.draw(|frame| {
-                    let text = lang.text("Waiting for the server…", "Oczekiwanie na serwer…");
+                    let text = lang.text(
+                        "Waiting for the server… Esc Cancel",
+                        "Oczekiwanie na serwer… Esc Anuluj",
+                    );
                     frame.render_widget(Paragraph::new(text), frame.area());
                 })?;
             }
@@ -702,68 +757,118 @@ async fn roles(
 }
 
 enum Pick {
-    Select(usize),
+    Select(Choice),
     Close,
+    Quit,
 }
 
+/// Lets the user pick an action while the list follows the changes on the server.
 async fn choose(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
-    lang: Language,
-    choices: &[Choice],
-    notice: Option<&str>,
-) -> io::Result<Option<Pick>> {
-    let mut cursor = 0usize;
+    screen: &mut Screen<'_>,
+) -> io::Result<Pick> {
+    let mut choices = screen.choices();
+    screen.cursor = screen.cursor.min(choices.len().saturating_sub(1));
     loop {
-        terminal.draw(|frame| {
-            let [header, main, footer] = Layout::vertical([
-                Constraint::Length(2),
-                Constraint::Min(1),
-                Constraint::Length(1),
-            ])
-            .areas(frame.area());
-            frame.render_widget(
-                Paragraph::new(lang.text("Server administration", "Zarządzanie serwerem"))
-                    .style(Style::default().fg(Color::Cyan).bold()),
-                header,
-            );
-            let first = cursor.saturating_sub(usize::from(main.height.saturating_sub(1)));
-            let mut lines: Vec<_> = choices
-                .iter()
-                .enumerate()
-                .skip(first)
-                .take(usize::from(main.height))
-                .map(|(index, row)| {
-                    format!("{} {}", if index == cursor { "›" } else { " " }, row.label)
-                })
-                .collect();
-            if choices.is_empty() {
-                lines.push(
-                    lang.text("No available actions", "Brak dostępnych akcji")
-                        .into(),
-                );
-            }
-            frame.render_widget(Paragraph::new(lines.join("\n")), main);
-            frame.render_widget(
-                Paragraph::new(notice.unwrap_or(lang.text(
-                    "↑ ↓ Select · Enter Open · Esc Close",
-                    "↑ ↓ Wybierz · Enter Otwórz · Esc Zamknij",
-                ))),
-                footer,
-            );
-        })?;
-        match read_event(input, InputMode::Normal).await? {
-            None => return Ok(None),
-            Some(Event::Key(key)) => match key.code {
-                KeyCode::Esc => return Ok(Some(Pick::Close)),
-                KeyCode::Enter if !choices.is_empty() => return Ok(Some(Pick::Select(cursor))),
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(choices.len().saturating_sub(1)),
+        if !screen.allowed() {
+            return Ok(Pick::Close);
+        }
+        terminal.draw(|frame| draw(frame, screen, &choices))?;
+        tokio::select! {
+            event = read_event(input, InputMode::Normal) => match event? {
+                None => return Ok(Pick::Quit),
+                Some(Event::Key(key)) => match key.code {
+                    KeyCode::Esc if matches!(screen.page, Page::Root) => return Ok(Pick::Close),
+                    KeyCode::Esc => {
+                        screen.open(Page::Root);
+                        screen.notice = None;
+                        choices = screen.choices();
+                    }
+                    KeyCode::Enter if !choices.is_empty() => {
+                        screen.notice = None;
+                        return Ok(Pick::Select(choices.swap_remove(screen.cursor)));
+                    }
+                    KeyCode::Up => screen.cursor = screen.cursor.saturating_sub(1),
+                    KeyCode::Down => {
+                        screen.cursor = (screen.cursor + 1).min(choices.len().saturating_sub(1));
+                    }
+                    _ => {}
+                },
                 _ => {}
             },
-            _ => {}
+            Ok(()) = screen.snapshot.changed() => choices = follow(screen, &choices),
+            Ok(()) = screen.voice.changed() => {
+                screen.voice.borrow_and_update();
+                choices = follow(screen, &choices);
+            }
         }
     }
+}
+
+/// Lists the actions again and keeps the cursor on the same one.
+fn follow(screen: &mut Screen<'_>, before: &[Choice]) -> Vec<Choice> {
+    let choices = screen.choices();
+    screen.cursor = kept_cursor(before, &choices, screen.cursor);
+    choices
+}
+
+fn kept_cursor(before: &[Choice], after: &[Choice], cursor: usize) -> usize {
+    let label = before.get(cursor).map(|choice| &choice.label);
+    if after.get(cursor).map(|choice| &choice.label) == label {
+        return cursor;
+    }
+    after
+        .iter()
+        .position(|choice| Some(&choice.label) == label)
+        .unwrap_or_else(|| cursor.min(after.len().saturating_sub(1)))
+}
+
+fn draw(frame: &mut Frame, screen: &Screen<'_>, choices: &[Choice]) {
+    let lang = screen.lang;
+    let [header, main, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(
+        Paragraph::new(lang.text("Server administration", "Zarządzanie serwerem"))
+            .style(Style::default().fg(Color::Cyan).bold()),
+        header,
+    );
+    let first = screen
+        .cursor
+        .saturating_sub(usize::from(main.height.saturating_sub(1)));
+    let mut lines: Vec<_> = choices
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(usize::from(main.height))
+        .map(|(index, row)| {
+            let mark = if index == screen.cursor { "›" } else { " " };
+            format!("{mark} {}", row.label)
+        })
+        .collect();
+    if choices.is_empty() {
+        lines.push(
+            lang.text("No available actions", "Brak dostępnych akcji")
+                .into(),
+        );
+    }
+    frame.render_widget(Paragraph::new(lines.join("\n")), main);
+    let help = if matches!(screen.page, Page::Root) {
+        lang.text(
+            "↑ ↓ Select · Enter Open · Esc Close",
+            "↑ ↓ Wybierz · Enter Otwórz · Esc Zamknij",
+        )
+    } else {
+        lang.text(
+            "↑ ↓ Select · Enter Open · Esc Back",
+            "↑ ↓ Wybierz · Enter Otwórz · Esc Wstecz",
+        )
+    };
+    frame.render_widget(Paragraph::new(screen.notice.unwrap_or(help)), footer);
 }
 
 enum Entry {
@@ -814,6 +919,21 @@ async fn read_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cursor_follows_its_action_when_the_list_changes() {
+        let list = |labels: &[&str]| -> Vec<_> {
+            labels
+                .iter()
+                .map(|label| item(*label, Action::Search))
+                .collect()
+        };
+        let before = list(&["a", "b", "b", "c"]);
+        assert_eq!(kept_cursor(&before, &list(&["b", "b", "c"]), 3), 2);
+        assert_eq!(kept_cursor(&before, &before, 2), 2);
+        assert_eq!(kept_cursor(&before, &list(&["a"]), 3), 0);
+        assert_eq!(kept_cursor(&before, &[], 3), 0);
+    }
 
     #[test]
     fn a_new_password_must_match_and_have_an_allowed_length() {

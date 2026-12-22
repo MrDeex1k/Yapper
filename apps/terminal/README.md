@@ -1,6 +1,6 @@
 # Yapper Terminal
 
-Yapper Terminal is the Stage 8 keyboard client for chat, voice, and staff administration. Enter a Yapper community's HTTPS origin, then enter a nickname and an invitation code if the community requires one. At the next start, the client connects to the last server and restores a remembered guest. Press Esc to cancel connecting. To leave that server for good, press F4 and enter another origin. Use Web to set up a community. Start with `yapper-terminal --staff SERVER` to sign in with an owner or moderator account. Staff sessions are temporary and sign out on normal exit. In the workspace, press Shift+F9 to open administration for the highlighted channel, the current voice participants, and the wider catalog. Owners can also search eligible accounts to grant or revoke moderator access. The end of the list also lets you change your password, which ends your other sessions, or sign out everywhere, which ends this session too. Rebind the shortcut in F2 if needed.
+Yapper Terminal is the Stage 8 keyboard client for chat, voice, and staff administration. Enter a Yapper community's HTTPS origin, then enter a nickname and an invitation code if the community requires one. At the next start, the client connects to the last server and restores a remembered guest. Press Esc to cancel connecting. To leave that server for good, press F4 and enter another origin. Use Web to set up a community. Start with `yapper-terminal --staff SERVER` to sign in with an owner or moderator account. Staff sessions are temporary and sign out on normal exit. In the workspace, press Shift+F9 to open administration for the highlighted channel, the current voice participants, and the wider catalog. Owners can also search eligible accounts to grant or revoke moderator access. The end of the list also lets you change your password, which ends your other sessions, or sign out everywhere, which ends this session too. The administration screen stays open after a change and follows changes made by others. Rebind the shortcut in F2 if needed.
 
 If staff sign-in succeeds but loading the workspace fails, you can retry. Cancelling or exiting at that point signs out the temporary session. If the open text channel is permanently deleted, the workspace clears its selection and prompts you to select a channel.
 
@@ -38,14 +38,25 @@ For a local installation, run `cargo install --locked --path .` from this direct
 | Ctrl+U in chat | Clear the draft, or discard an unsent message when it is empty |
 | PgUp, PgDn, F6 | Scroll history or load an older page                           |
 | F5, F7         | Toggle the microphone or leave voice                           |
+| F9             | Open voice settings                                            |
 | F4, F8         | Return to the server prompt, or refresh and reconnect now      |
 | Ctrl+C         | Exit the client and leave voice                                |
 
+### Read messages
+
+A `●` marks a text channel with new messages from other people. The mark disappears when you open the channel, and it is not kept after you exit. Older messages load when you scroll to the top. The view stays in place when a message arrives while you read history.
+
 ### Send messages
+
+In chat, Alt+Enter or Ctrl+J starts a new line, and ↑ and ↓ move between lines. Ctrl+← and Ctrl+→ move by word, Ctrl+W deletes the previous word, and Home and End move within the line.
 
 You can keep typing while a message is being sent. Messages leave in the order you wrote them, and each text channel keeps its own draft until you exit. If a message fails, it stays at the end of the history as **Not sent**, and later messages wait behind it. A retry uses the original request ID, so the server does not store the message twice.
 
 Pasted text keeps its line breaks, shown as ⏎ in the input. On Windows, the client recognizes pasted text by how quickly the keys arrive, so a paste of one or two characters counts as typing.
+
+### Voice settings
+
+F9 lists the microphones, the speakers, and the people in the call. Changes apply at once and are saved in `settings.json`. You can mute a person for yourself only. The LiveKit SDK for Rust has no volume control for one person, and terminals do not report key releases reliably, so per-person volume and push-to-talk are not available here.
 
 ### Customize shortcuts
 
@@ -57,7 +68,7 @@ Bindings work across server connections and are saved in `shortcuts.json` under 
 - Linux uses `$XDG_CONFIG_HOME/yapper-terminal/` or `~/.config/yapper-terminal/`.
 - Windows uses `%APPDATA%\yapper-terminal\`.
 
-The same directory holds `settings.json` with the language and the last server.
+The same directory holds `settings.json` with the language, the last server, and the voice settings.
 
 F2 always opens settings. Ctrl+C exits during normal use. When recording the Quit shortcut, it restores that binding. The server prompt and shortcut editor use their own navigation keys.
 

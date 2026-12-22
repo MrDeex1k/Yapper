@@ -15,6 +15,15 @@ pub(crate) enum Language {
     Polish,
 }
 
+impl From<Language> for yapper_message_text::Language {
+    fn from(language: Language) -> Self {
+        match language {
+            Language::English => Self::English,
+            Language::Polish => Self::Polish,
+        }
+    }
+}
+
 impl Language {
     pub(crate) fn text(self, english: &'static str, polish: &'static str) -> &'static str {
         match self {
@@ -203,6 +212,20 @@ pub(crate) enum Label {
     Sending,
     NotSent,
     Message,
+    NewLine,
+    Closing,
+    VoiceSettings,
+    Microphone,
+    Output,
+    People,
+    SystemDevice,
+    AbsentDevice,
+    DevicesInCall,
+    NobodyElse,
+    Speaking,
+    MicrophoneOff,
+    MutedForYou,
+    UseOrMute,
 }
 
 impl Language {
@@ -253,6 +276,23 @@ impl Language {
             Label::Sending => self.text("Sending…", "Wysyłanie…"),
             Label::NotSent => self.text("Not sent", "Nie wysłano"),
             Label::Message => self.text("Message", "Wiadomość"),
+            Label::NewLine => self.text("New line", "Nowy wiersz"),
+            Label::Closing => self.text("Closing…", "Zamykanie…"),
+            Label::VoiceSettings => self.text("Voice settings", "Ustawienia głosu"),
+            Label::Microphone => self.text("Microphone", "Mikrofon"),
+            Label::Output => self.text("Speakers", "Głośniki"),
+            Label::People => self.text("People in this call", "Osoby w rozmowie"),
+            Label::SystemDevice => self.text("System default", "Domyślne w systemie"),
+            Label::AbsentDevice => self.text("not connected", "niepodłączone"),
+            Label::DevicesInCall => self.text(
+                "Join a voice channel to see your devices and mute people.",
+                "Dołącz do kanału głosowego, aby zobaczyć urządzenia i wyciszać osoby.",
+            ),
+            Label::NobodyElse => self.text("Nobody else is here.", "Nie ma tu nikogo więcej."),
+            Label::Speaking => self.text("speaking", "mówi"),
+            Label::MicrophoneOff => self.text("mic off", "mikrofon wyłączony"),
+            Label::MutedForYou => self.text("muted for you", "wyciszone u Ciebie"),
+            Label::UseOrMute => self.text("Use device / mute", "Użyj urządzenia / wycisz"),
         }
     }
 }
@@ -266,6 +306,7 @@ impl Language {
             Shortcut::ScrollDown => self.text("Scroll down", "Przewiń w dół"),
             Shortcut::Microphone => self.text("Microphone", "Mikrofon"),
             Shortcut::Older => self.text("Older messages", "Starsze wiadomości"),
+            Shortcut::Voice => self.label(Label::VoiceSettings),
             Shortcut::Leave => self.text("Leave voice", "Opuść rozmowę"),
             Shortcut::Refresh => self.text("Refresh", "Odśwież"),
             Shortcut::Language => self.text("Change language", "Zmień język"),

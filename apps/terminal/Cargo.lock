@@ -4288,10 +4288,15 @@ name = "yapper-event-policy"
 version = "0.1.0"
 
 [[package]]
+name = "yapper-message-text"
+version = "0.1.0"
+
+[[package]]
 name = "yapper-terminal"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "crossterm",
  "futures-util",
  "keyring",
@@ -4309,6 +4314,7 @@ dependencies = [
  "url",
  "uuid",
  "yapper-event-policy",
+ "yapper-message-text",
  "yapper-voice-policy",
 ]
 

@@ -46,6 +46,12 @@ pub(crate) enum Hint {
         heartbeat: Option<Duration>,
     },
     Catalog,
+    /// Someone wrote a new message.
+    Message {
+        channel: Uuid,
+        author: Option<Uuid>,
+    },
+    /// Existing messages of the channel changed.
     Chat(Uuid),
     Reconnecting,
     Removed(Error),
@@ -201,6 +207,7 @@ fn parse_hint(text: &str) -> Option<Hint> {
     #[serde(rename_all = "camelCase")]
     struct Payload {
         channel_id: Option<String>,
+        author_id: Option<String>,
         heartbeat: Option<u64>,
     }
     let envelope: Envelope = serde_json::from_str(text).ok()?;
@@ -215,7 +222,14 @@ fn parse_hint(text: &str) -> Option<Hint> {
                 .map(Duration::from_secs),
         }),
         "catalog.changed" | "members.changed" => Some(Hint::Catalog),
-        "message.created" | "messages.changed" => {
+        "message.created" => {
+            let payload = envelope.payload?;
+            Some(Hint::Message {
+                channel: payload.channel_id?.parse().ok()?,
+                author: payload.author_id.and_then(|author| author.parse().ok()),
+            })
+        }
+        "messages.changed" => {
             let channel = envelope.payload?.channel_id?;
             Some(Hint::Chat(channel.parse().ok()?))
         }
@@ -230,8 +244,15 @@ mod tests {
     #[test]
     fn events_become_hints() {
         let channel = Uuid::new_v4();
-        let chat = format!(
+        let author = Uuid::new_v4();
+        let message = format!(
+            r#"{{"version":1,"type":"message.created","payload":{{"channelId":"{channel}","authorId":"{author}"}}}}"#
+        );
+        let anonymous = format!(
             r#"{{"version":1,"type":"message.created","payload":{{"channelId":"{channel}"}}}}"#
+        );
+        let chat = format!(
+            r#"{{"version":1,"type":"messages.changed","payload":{{"channelId":"{channel}"}}}}"#
         );
         for (text, hint) in [
             (
@@ -243,6 +264,20 @@ mod tests {
             (
                 r#"{"version":1,"type":"ready","payload":{"reconcile":true}}"#,
                 Some(Hint::Ready { heartbeat: None }),
+            ),
+            (
+                message.as_str(),
+                Some(Hint::Message {
+                    channel,
+                    author: Some(author),
+                }),
+            ),
+            (
+                anonymous.as_str(),
+                Some(Hint::Message {
+                    channel,
+                    author: None,
+                }),
             ),
             (chat.as_str(), Some(Hint::Chat(channel))),
             (r#"{"version":1,"type":"heartbeat"}"#, None),

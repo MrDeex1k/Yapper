@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     copy::Language,
     shortcuts::{config_path, save_file},
+    voice,
 };
 
 /// The choices that the client remembers between runs.
@@ -13,6 +14,7 @@ use crate::{
 struct Saved {
     language: Option<Language>,
     server: Option<String>,
+    voice: voice::Settings,
 }
 
 pub(crate) struct Settings {
@@ -28,7 +30,7 @@ impl Settings {
     }
 
     fn at(path: Option<PathBuf>, language: Option<Language>) -> Self {
-        // Unreadable preferences only cost the user two choices, so defaults are enough.
+        // Unreadable preferences only cost the user a few choices, so defaults are enough.
         let saved: Saved = path
             .as_deref()
             .and_then(|path| fs::read(path).ok())
@@ -65,6 +67,17 @@ impl Settings {
         }
     }
 
+    pub fn voice(&self) -> &voice::Settings {
+        &self.saved.voice
+    }
+
+    pub fn set_voice(&mut self, voice: voice::Settings) {
+        if self.saved.voice != voice {
+            self.saved.voice = voice;
+            self.save();
+        }
+    }
+
     fn save(&self) {
         // The choices still apply to this run, so a failed write is not worth an interruption.
         if let Some(path) = &self.path {
@@ -86,9 +99,19 @@ mod tests {
         assert_eq!(settings.language, Language::English);
         settings.switch_language();
         settings.remember_server("https://yapper.example".into());
+        let voice = voice::Settings {
+            microphone: Some(voice::Device {
+                id: "usb".into(),
+                name: "USB".into(),
+            }),
+            output: None,
+            muted: ["ada".to_owned()].into(),
+        };
+        settings.set_voice(voice.clone());
 
         let mut restarted = Settings::at(path.clone(), None);
         assert_eq!(restarted.language, Language::Polish);
+        assert_eq!(restarted.voice(), &voice);
         assert_eq!(restarted.server(), Some("https://yapper.example"));
         restarted.forget_server();
         assert_eq!(Settings::at(path, None).server(), None);

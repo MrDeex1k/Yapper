@@ -25,6 +25,7 @@ mod shortcut_view;
 mod shortcuts;
 mod staff;
 mod voice;
+mod voice_view;
 mod workspace;
 
 use copy::{Label, Language};
