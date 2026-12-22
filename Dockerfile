@@ -14,7 +14,7 @@ RUN pnpm install --frozen-lockfile --filter @yapper/web...
 COPY tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/web ./apps/web
-RUN pnpm --filter @yapper/web build
+RUN pnpm --filter @yapper/web build && node apps/web/compress.ts
 
 FROM dependencies AS auth-deploy
 RUN pnpm install --frozen-lockfile --filter @yapper/auth
