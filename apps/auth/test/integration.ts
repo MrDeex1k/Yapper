@@ -7,7 +7,7 @@ import { getMigrations } from "better-auth/db/migration";
 import { createAuth } from "../src/auth";
 import { createApp } from "../src/app";
 import { readConfig } from "../src/config";
-import { createPool } from "../src/database";
+import { createPool, removeExpiredSessions } from "../src/database";
 import { internalHandler, migrateInternal } from "../src/internal";
 
 const config = readConfig(process.env);
@@ -233,6 +233,75 @@ try {
     ).status;
   if ((await loginStatus(unicodePassword)) !== 401 || (await loginStatus(replacement)) !== 200)
     throw new Error("Password reset did not replace the credential");
+  const signInFrom = (address_: string, value: string) =>
+    fetch(`${address}/api/auth/sign-in/username`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: config.baseURL,
+        "X-Forwarded-For": address_,
+      },
+      body: JSON.stringify({ username: unicodeUsername, password: value }),
+    });
+  const cookieOf = (response: Response) =>
+    response.headers
+      .getSetCookie()
+      .map((cookie) => cookie.split(";")[0])
+      .join("; ");
+  const accountCall = (path: string, cookie: string, body: object, origin = config.baseURL) =>
+    fetch(`${address}/api/auth/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin, Cookie: cookie },
+      body: JSON.stringify(body),
+    });
+  const alive = async (cookie: string) =>
+    (await fetch(`${address}/api/auth/token`, { headers: { Cookie: cookie } })).ok;
+  const [own, other] = await Promise.all(
+    ["192.0.2.1", "192.0.2.2"].map(async (from) => cookieOf(await signInFrom(from, replacement))),
+  );
+  const chosen = "🔑".repeat(12);
+  for (const [body, status] of [
+    [{ currentPassword: "not the password", newPassword: chosen }, 400],
+    [{ currentPassword: replacement, newPassword: "short" }, 400],
+  ] as const) {
+    const refused = await accountCall("account/password", own!, body);
+    if (refused.status !== status) throw new Error(`Password change returned ${refused.status}`);
+  }
+  const change = { currentPassword: replacement, newPassword: chosen };
+  if ((await accountCall("account/password", "", change)).status !== 401)
+    throw new Error("Password change accepted a request without a session");
+  if ((await accountCall("account/password", own!, change, "https://evil.invalid")).status !== 403)
+    throw new Error("Password change accepted a foreign origin");
+  if (!(await alive(other!))) throw new Error("A refused password change ended a session");
+  if (!(await accountCall("account/password", own!, change)).ok)
+    throw new Error("Password change failed");
+  if (!(await alive(own!)) || (await alive(other!)))
+    throw new Error("Password change must end the other sessions only");
+  if ((await loginStatus(replacement)) !== 401 || (await loginStatus(chosen)) !== 200)
+    throw new Error("Password change did not replace the credential");
+  if (!(await accountCall("revoke-sessions", own!, {})).ok || (await alive(own!)))
+    throw new Error("Signing out everywhere kept a session");
+  const open = await database.query('SELECT 1 FROM "session" WHERE "userId" = $1', [resetSubject]);
+  if (open.rowCount) throw new Error("Signing out everywhere left sessions behind");
+  console.info("PASS: password change keeps one session; signing out everywhere ends all.");
+  const guesses: number[] = [];
+  for (let attempt = 0; attempt < 11; attempt++)
+    guesses.push((await signInFrom("192.0.2.3", "a wrong password")).status);
+  if (guesses.join() !== [...Array<number>(10).fill(401), 429].join())
+    throw new Error(`Guessing from one address returned ${guesses.join()}`);
+  if ((await signInFrom("192.0.2.3", chosen)).status !== 429)
+    throw new Error("The account limit let another guess through");
+  const elsewhere = await signInFrom("192.0.2.4", chosen);
+  if (!elsewhere.ok) throw new Error("One address blocked the account for everyone");
+  await database.query(
+    `UPDATE "session" SET "expiresAt" = now() - interval '1 second' WHERE "userId" = $1`,
+    [resetSubject],
+  );
+  await removeExpiredSessions(database);
+  const left = await database.query<{ userId: string }>('SELECT "userId" FROM "session"');
+  if (left.rowCount !== 1 || left.rows[0]!.userId !== accountId)
+    throw new Error("Cleanup must remove expired sessions only");
+  console.info("PASS: password guesses are limited per account; expired sessions are removed.");
   console.info("PASS: moderator password reset revokes sessions and never touches the owner.");
   console.info(
     "PASS: bounded concurrent provisioning, live session checks and Unicode credentials.",

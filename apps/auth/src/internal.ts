@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { Pool } from "pg";
 import type { createAuth } from "./auth";
 import { rollback } from "./database";
+import { validPassword } from "./password";
 
 export async function migrateInternal(database: Pool) {
   await database.query(`CREATE TABLE IF NOT EXISTS yapper_bootstrap (
@@ -88,11 +89,6 @@ export function internalHandler(
       provisioning = false;
     }
   };
-}
-
-function validPassword(password: string) {
-  const length = Array.from(password).length;
-  return length >= 12 && length <= 128;
 }
 
 /**

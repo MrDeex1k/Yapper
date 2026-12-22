@@ -16,6 +16,11 @@ function logConnectionLoss(error: Error & { code?: string }) {
   console.error(`PostgreSQL connection lost (${error.code ?? "closed"})`);
 }
 
+/** Better Auth removes an expired session only when its cookie comes back. */
+export async function removeExpiredSessions(database: Pool) {
+  await database.query('DELETE FROM "session" WHERE "expiresAt" < now()');
+}
+
 /** Ends a failed transaction and keeps the original failure when the connection is gone. */
 export async function rollback(connection: PoolClient) {
   await connection.query("ROLLBACK").catch(() => undefined);

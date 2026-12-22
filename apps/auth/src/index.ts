@@ -2,7 +2,7 @@ import { constants } from "node:crypto";
 import { createAuth } from "./auth";
 import { createApp } from "./app";
 import { readConfig } from "./config";
-import { createPool } from "./database";
+import { createPool, removeExpiredSessions } from "./database";
 import { internalHandler } from "./internal";
 
 const config = readConfig(process.env);
@@ -33,10 +33,15 @@ const app = createApp(auth, internalHandler(auth, database, internalSecret), () 
   tls,
 });
 console.info(`AUTH listening on port ${config.port}`);
+const cleanup = () =>
+  void removeExpiredSessions(database).catch(() => console.error("Session cleanup failed"));
+cleanup();
+const cleanupTimer = setInterval(cleanup, 60 * 60 * 1000);
 let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  clearInterval(cleanupTimer);
   await app.stop();
   await database.end();
 }
