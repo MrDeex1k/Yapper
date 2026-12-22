@@ -6,8 +6,9 @@ export type ConnectionState =
   | "reconnecting"
   | "disconnected"
   | "kicked";
+type EventPayload = { channelId?: string; authorId?: string; heartbeat?: number };
 type EventsObserver = {
-  onEvent: (type: string, channelId: string | undefined) => void;
+  onEvent: (type: string, payload: EventPayload) => void;
   onStatus: (status: ConnectionState) => void;
   onError: (error: unknown) => void;
 };
@@ -66,7 +67,7 @@ export function subscribeEvents(observer: EventsObserver) {
   }
   function receive(event: MessageEvent) {
     lastDataAt = performance.now();
-    let envelope: { type: string; payload?: { channelId?: string; heartbeat?: number } };
+    let envelope: { type: string; payload?: EventPayload };
     try {
       envelope = JSON.parse(String(event.data)) as typeof envelope;
     } catch {
@@ -81,7 +82,7 @@ export function subscribeEvents(observer: EventsObserver) {
     }
     if (silenceMs > 0) expectData(silenceMs);
     else clearTimeout(watchdog);
-    observer.onEvent(envelope.type, envelope.payload?.channelId);
+    observer.onEvent(envelope.type, envelope.payload ?? {});
   }
   async function connect() {
     if (requesting || socket || signal.aborted) return;

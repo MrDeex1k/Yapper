@@ -324,6 +324,17 @@ test("archives a text channel and permanently deletes it for connected clients",
     await join(guest, unique("Archive reader"), code);
     await guest.getByRole("button", { name, exact: true }).click();
     await expect(guest.getByText(message, { exact: true })).toBeVisible();
+
+    await guest.getByRole("button", { name: "general", exact: true }).click();
+    const address = `https://example.com/${randomUUID()}`;
+    await composer.fill(`See ${address}.`);
+    await composer.press("Enter");
+    await guest.getByRole("button", { name: `${name} ${en.unreadMessages}` }).click();
+    await expect(guest.getByRole("link", { name: address, exact: true })).toHaveAttribute(
+      "href",
+      address,
+    );
+    await expect(guest.getByRole("button", { name, exact: true })).toBeVisible();
     const denied = await guest.request.post(deletePath, { headers: { Origin: origin }, data: {} });
     expect(denied.status()).toBe(403);
 

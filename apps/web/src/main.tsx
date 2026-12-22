@@ -83,11 +83,14 @@ function App() {
           }
           return;
         }
+        const restored = restoreAccount();
+        // A server that is not set up yet has no account to restore, so its answer decides first.
+        restored.catch(() => undefined);
         const next = await api.state();
         if (!active) return;
         setState(next);
         if (next.configured) {
-          await restoreAccount();
+          await restored;
           try {
             const me = await api.me();
             if (active) setUser(me);
@@ -106,8 +109,9 @@ function App() {
     };
   }, []);
   async function enter() {
-    setUser(await api.me());
-    setState(await api.state());
+    const [nextUser, nextState] = await Promise.all([api.me(), api.state()]);
+    setUser(nextUser);
+    setState(nextState);
   }
   const language = (
     <label className="locale-switch">
@@ -412,7 +416,7 @@ function Conversation({
       if (revision > appliedRevision.current) throw error;
     }
   }, []);
-  const conversation = useConversation(channelId, refreshCommunity);
+  const conversation = useConversation(channelId, initialUser.participant.id, refreshCommunity);
   const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
   const [error, setError] = useState<unknown>(null);
   const [panel, setPanel] = useState<StaffPanel | null>(null);
@@ -500,6 +504,7 @@ function Conversation({
         state={state}
         locale={locale}
         channelId={channelId}
+        unread={conversation.unread}
         voice={voice}
         onChannel={switchChannel}
         onClose={closeChannels}
@@ -616,6 +621,7 @@ function ConversationSidebar({
   state,
   locale,
   channelId,
+  unread,
   voice,
   onChannel,
   onClose,
@@ -631,6 +637,7 @@ function ConversationSidebar({
   state: CommunityState;
   locale: Locale;
   channelId: string;
+  unread: ReadonlySet<string>;
   voice: ReturnType<typeof useVoice>;
   onChannel: (channelId: string) => void;
   onClose: () => void;
@@ -735,6 +742,7 @@ function ConversationSidebar({
                           <Button
                             variant="ghost"
                             className="channel-button"
+                            data-unread={unread.has(item.id)}
                             aria-current={
                               kind === "text" && item.id === channelId ? "page" : undefined
                             }
@@ -757,6 +765,11 @@ function ConversationSidebar({
                             {kind === "text" ? <Hash size={16} /> : <Volume2 size={16} />}
                             <span className="channel-name">{item.name}</span>
                             {item.archived && <small>{t.archived}</small>}
+                            {unread.has(item.id) && (
+                              <span className="unread-mark">
+                                <span className="sr-only">{t.unreadMessages}</span>
+                              </span>
+                            )}
                           </Button>
                           {showCatalogActions && (
                             <ChannelRowMenu

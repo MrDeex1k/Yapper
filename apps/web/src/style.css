@@ -379,6 +379,17 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.channel-list .channel-button[data-unread="true"] {
+  font-weight: 700;
+  color: var(--text);
+}
+.unread-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
 .channel-list .channel-button[aria-current="page"],
 .channel-list .channel-button[aria-pressed="true"] {
   border-inline-start-color: var(--accent);
@@ -585,6 +596,15 @@ h1 {
   min-height: 0;
   padding: 16px var(--gutter) 12px;
   overscroll-behavior: contain;
+  /* The history keeps its own place when older messages load above it. */
+  overflow-anchor: none;
+}
+.message-day {
+  margin: 14px 0 4px;
+  padding-block-end: 6px;
+  border-block-end: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
 }
 .empty-chat {
   padding: clamp(16px, 6vh, 56px) 0 12px;
@@ -656,6 +676,11 @@ h1 {
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.message-content p a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .composer-area {
   padding: 6px var(--gutter) 12px;

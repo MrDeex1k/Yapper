@@ -60,6 +60,15 @@ export const initialVoiceState: VoiceState = {
   supportsOutputPicker: false,
 };
 
+/** Saves a non-secret preference of this browser. */
+export function savePreference(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Keep the current session usable if storage is unavailable.
+  }
+}
+
 export function storedPreference(key: string) {
   try {
     return window.localStorage.getItem(key);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Hash, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
@@ -7,11 +7,18 @@ import { api } from "./api";
 import { errorText } from "./errors";
 import { isStaff, type ModerationNotice } from "./staff";
 import { MemberMenu } from "./staff-tools";
+import { MessageText } from "./message-text";
 
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),
   pl: new Intl.DateTimeFormat("pl", { hour: "2-digit", minute: "2-digit" }),
 };
+const dayFormatters = {
+  en: new Intl.DateTimeFormat("en", { dateStyle: "full" }),
+  pl: new Intl.DateTimeFormat("pl", { dateStyle: "full" }),
+};
+/** Older messages load by themselves when this little is left above the visible ones. */
+const loadOlderPx = 300;
 
 export function MessageHistory({
   items,
@@ -47,10 +54,18 @@ export function MessageHistory({
   const t = messages[locale];
   const history = useRef<HTMLElement>(null);
   const followLatest = useRef(true);
+  const shown = useRef({ firstId: "", height: 0 });
   useLayoutEffect(() => {
     const node = history.current;
-    if (node && followLatest.current) node.scrollTop = node.scrollHeight;
+    if (!node) return;
+    const { firstId, height } = shown.current;
+    if (followLatest.current) node.scrollTop = node.scrollHeight;
+    else if (items[0]?.id !== firstId && items.some((item) => item.id === firstId))
+      // Older messages went in above, so the ones being read stay where they were.
+      node.scrollTop += node.scrollHeight - height;
+    shown.current = { firstId: items[0]?.id ?? "", height: node.scrollHeight };
   }, [items]);
+  const days = items.map((item) => dayFormatters[locale].format(new Date(item.createdAt)));
   return (
     <section
       ref={history}
@@ -62,6 +77,8 @@ export function MessageHistory({
       onScroll={(event) => {
         const node = event.currentTarget;
         followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+        shown.current.height = node.scrollHeight;
+        if (hasOlder && !loadingOlder && !locked && node.scrollTop < loadOlderPx) onLoadOlder();
       }}
     >
       {hasOlder && (
@@ -89,20 +106,22 @@ export function MessageHistory({
           <p>{t.emptyChatDescription}</p>
         </div>
       )}
-      {items.map((message) => (
-        <MessageRow
-          key={message.id}
-          message={message}
-          locale={locale}
-          own={message.authorId === user.participant.id}
-          actor={user.participant}
-          archived={archived}
-          locked={locked}
-          onChanged={onChanged}
-          onModerate={onModerate}
-          onModerationError={onModerationError}
-          onModerationNotice={onModerationNotice}
-        />
+      {items.map((message, index) => (
+        <Fragment key={message.id}>
+          {days[index] !== days[index - 1] && <p className="message-day">{days[index]}</p>}
+          <MessageRow
+            message={message}
+            locale={locale}
+            own={message.authorId === user.participant.id}
+            actor={user.participant}
+            archived={archived}
+            locked={locked}
+            onChanged={onChanged}
+            onModerate={onModerate}
+            onModerationError={onModerationError}
+            onModerationNotice={onModerationNotice}
+          />
+        </Fragment>
       ))}
     </section>
   );
@@ -236,7 +255,7 @@ function MessageRow({
           </time>
           {message.editedAt && <small>{t.messageEdited}</small>}
         </header>
-        {action?.kind !== "edit" && <p>{message.body}</p>}
+        {action?.kind !== "edit" && <MessageText body={message.body} />}
         {action && (
           <MessageActionForm
             form={form}

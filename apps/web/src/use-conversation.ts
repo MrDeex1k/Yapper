@@ -9,6 +9,7 @@ const keptTimelines = 20;
 
 export function useConversation(
   channelId: string,
+  participantId: string,
   refreshCommunity: (signal: AbortSignal) => Promise<void>,
 ) {
   const session = useRef<ReturnType<typeof openSession> | null>(null);
@@ -18,22 +19,25 @@ export function useConversation(
   const [communityError, setCommunityError] = useState<unknown>(null);
   const [timelineError, setTimelineError] = useState<unknown>(null);
   const [memberRevision, setMemberRevision] = useState(0);
+  const [unread, setUnread] = useState<ReadonlySet<string>>(new Set());
   const paused = status === "kicked";
   const [previousChannelId, setPreviousChannelId] = useState(channelId);
   if (previousChannelId !== channelId) {
     setPreviousChannelId(channelId);
     setHistory(null);
     setTimelineError(null);
+    setUnread((marks) => new Set([...marks].filter((id) => id !== channelId)));
   }
   // Layout effects show a channel from the cache before the browser paints an empty one.
   useLayoutEffect(() => {
     if (paused) return;
-    const next = openSession(refreshCommunity, {
+    const next = openSession(participantId, refreshCommunity, {
       setHistory,
       setStatus,
       setError,
       setCommunityError,
       setTimelineError,
+      setUnread: (id) => setUnread((marks) => (marks.has(id) ? marks : new Set(marks).add(id))),
       membersChanged: () => setMemberRevision((revision) => revision + 1),
     });
     session.current = next;
@@ -41,10 +45,10 @@ export function useConversation(
       session.current = null;
       next.close();
     };
-  }, [paused, refreshCommunity]);
+  }, [paused, participantId, refreshCommunity]);
   useLayoutEffect(() => {
     if (!paused) session.current?.show(channelId);
-  }, [channelId, paused, refreshCommunity]);
+  }, [channelId, paused, participantId, refreshCommunity]);
 
   const historyReady = history !== null || channelId === "";
   return {
@@ -54,6 +58,8 @@ export function useConversation(
     status,
     error: error ?? communityError ?? timelineError,
     memberRevision,
+    /** Channels with messages from other people since they were last open in this session. */
+    unread,
     reconnect: () => setStatus("connecting"),
     refresh: (changedChannelId: string) => session.current?.refresh(changedChannelId),
     sent: (message: Message) => session.current?.sent(message),
@@ -67,10 +73,12 @@ type ConversationObserver = {
   setError: (error: unknown) => void;
   setCommunityError: (error: unknown) => void;
   setTimelineError: (error: unknown) => void;
+  setUnread: (channelId: string) => void;
   membersChanged: () => void;
 };
 
 function openSession(
+  participantId: string,
   refreshCommunity: (signal: AbortSignal) => Promise<void>,
   observer: ConversationObserver,
 ) {
@@ -111,7 +119,14 @@ function openSession(
       observer.setStatus(status);
     },
     onError: observer.setError,
-    onEvent(type, channelId) {
+    onEvent(type, { channelId, authorId }) {
+      if (
+        type === "message.created" &&
+        channelId &&
+        channelId !== current?.channelId &&
+        authorId !== participantId
+      )
+        observer.setUnread(channelId);
       if (type === "ready" || type === "members.changed") observer.membersChanged();
       if (type === "ready" || type === "members.changed" || type === "catalog.changed")
         void updateCommunity();

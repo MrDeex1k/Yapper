@@ -14,6 +14,7 @@ import { createMicrophone } from "./voice-microphone";
 import {
   defaultDevice,
   initialVoiceState,
+  savePreference,
   storedPreference,
   type AudioDeviceKind,
   type VoiceParticipant,
@@ -67,11 +68,27 @@ function participantIdFromMediaIdentity(mediaIdentity: string) {
   return mediaIdentity.split(":", 1)[0] ?? mediaIdentity;
 }
 
-function savePreference(key: string, enabled: boolean) {
+const deviceKeys = { audioinput: "yapper.voice-input", audiooutput: "yapper.voice-output" };
+const volumesKey = "yapper.voice-volumes";
+/** Guests come and go, so only the most recently adjusted people are remembered. */
+const keptVolumes = 200;
+
+function storedVolumes() {
   try {
-    window.localStorage.setItem(key, String(enabled));
+    const entries: unknown = JSON.parse(storedPreference(volumesKey) ?? "[]");
+    if (!Array.isArray(entries)) return new Map<string, number>();
+    return new Map(
+      entries.filter(
+        (entry): entry is [string, number] =>
+          Array.isArray(entry) &&
+          typeof entry[0] === "string" &&
+          typeof entry[1] === "number" &&
+          entry[1] >= 0 &&
+          entry[1] <= 1,
+      ),
+    );
   } catch {
-    // Keep the current session usable if storage is unavailable.
+    return new Map<string, number>();
   }
 }
 
@@ -84,6 +101,9 @@ export function createVoiceController(
     ...initialVoiceState,
     microphoneOnJoin: storedPreference("yapper.microphone-on-join") === "true",
     voiceSounds: storedPreference("yapper.voice-sounds") !== "false",
+    pushToTalk: storedPreference("yapper.push-to-talk") === "true",
+    input: storedPreference(deviceKeys.audioinput) ?? defaultDevice,
+    output: storedPreference(deviceKeys.audiooutput) ?? defaultDevice,
   };
   let active: LiveSession | null = null;
   let generation = 0;
@@ -95,7 +115,7 @@ export function createVoiceController(
   let continuous = false;
   let pushToTalkHeld = false;
   let resumeMicrophoneBy: number | undefined;
-  const volumes = new Map<string, number>();
+  const volumes = storedVolumes();
 
   function publish(patch: Partial<VoiceState>) {
     state = { ...state, ...patch };
@@ -190,6 +210,13 @@ export function createVoiceController(
       await release(grant.identity);
       return;
     }
+    if (state.input !== defaultDevice || state.output !== defaultDevice) {
+      await forgetMissingDevices();
+      if (generation !== version || disposed) {
+        await release(grant.identity);
+        return;
+      }
+    }
     const room = new Room({
       adaptiveStream: false,
       dynacast: false,
@@ -210,7 +237,9 @@ export function createVoiceController(
       (error) => {
         if (!isCurrentSession(session)) return;
         silenceMicrophone();
-        publish({ error, muted: true });
+        // A remembered microphone may be unplugged, so the next attempt uses the default one.
+        const input = error === "microphoneMissing" ? defaultDevice : state.input;
+        publish({ error, input, muted: true });
         void refreshDevices();
       },
     );
@@ -391,6 +420,19 @@ export function createVoiceController(
     }
   }
 
+  /** Uses the defaults in place of remembered devices that are not connected now. */
+  async function forgetMissingDevices() {
+    await refreshDevices();
+    const missing = (kind: AudioDeviceKind, id: string) =>
+      !state.devices.some((device) => device.kind === kind && device.deviceId === id);
+    // Browsers hide microphones until one is allowed, so an empty list proves nothing.
+    const listed = state.devices.some((device) => device.kind === "audioinput");
+    publish({
+      input: listed && missing("audioinput", state.input) ? defaultDevice : state.input,
+      output: missing("audiooutput", state.output) ? defaultDevice : state.output,
+    });
+  }
+
   function setDevice(kind: AudioDeviceKind, id: string) {
     const session = active;
     if (!session || !isCurrentSession(session)) return Promise.resolve();
@@ -410,6 +452,7 @@ export function createVoiceController(
           if (!success) throw new Error("audio output unavailable");
           if (isCurrentSession(session)) publish({ output: id });
         }
+        savePreference(deviceKeys[kind], id);
       })
       .catch(() => {
         if (isCurrentSession(session)) publish({ error: "voiceDeviceError" });
@@ -451,11 +494,11 @@ export function createVoiceController(
       return select(null);
     },
     setMicrophoneOnJoin(enabled: boolean) {
-      savePreference("yapper.microphone-on-join", enabled);
+      savePreference("yapper.microphone-on-join", String(enabled));
       publish({ microphoneOnJoin: enabled });
     },
     setVoiceSounds(enabled: boolean) {
-      savePreference("yapper.voice-sounds", enabled);
+      savePreference("yapper.voice-sounds", String(enabled));
       if (enabled) sounds.prepare();
       publish({ voiceSounds: enabled });
     },
@@ -517,7 +560,11 @@ export function createVoiceController(
       const session = active;
       const participant = session?.room.remoteParticipants.get(identity);
       if (!session || !participant || !isCurrentSession(session)) return;
-      volumes.set(participantIdFromMediaIdentity(identity), volume);
+      const id = participantIdFromMediaIdentity(identity);
+      volumes.delete(id);
+      volumes.set(id, volume);
+      const saved = [...volumes].filter(([, value]) => value !== 1).slice(-keptVolumes);
+      savePreference(volumesKey, JSON.stringify(saved));
       participant.setVolume(volume);
       updateParticipants(session);
     },

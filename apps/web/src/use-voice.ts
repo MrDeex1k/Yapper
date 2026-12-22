@@ -4,6 +4,7 @@ import { reloadIfUpdated } from "./update";
 import { createVoiceSounds } from "./voice-sounds";
 import {
   initialVoiceState,
+  savePreference,
   storedPreference,
   type AudioDeviceKind,
   type VoiceState,
@@ -197,7 +198,9 @@ export function useVoice(forcedMuted = false, kicked = false) {
     toggleMute: () => controller.current?.get()?.toggleMute(),
     toggleDeafen: () => controller.current?.get()?.toggleDeafen(),
     setPushToTalk: (enabled: boolean) => {
-      if (!enabled || canUsePushToTalk) controller.current?.get()?.setPushToTalk(enabled);
+      if (enabled && !canUsePushToTalk) return;
+      savePreference("yapper.push-to-talk", String(enabled));
+      controller.current?.get()?.setPushToTalk(enabled);
     },
     setMicrophoneOnJoin: (enabled: boolean) =>
       controller.current?.get()?.setMicrophoneOnJoin(enabled),

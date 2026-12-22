@@ -242,6 +242,7 @@ const refreshCommunity = async () => {};
 const { useConversation } = await import("../src/use-conversation");
 const { useVoice } = await import("../src/use-voice");
 const { createVoiceController } = await import("../src/voice-controller");
+const { initialVoiceState } = await import("../src/voice-state");
 
 const { ModerationPanel } = await import("../src/moderation-panel");
 const { MessageHistory } = await import("../src/message-history");
@@ -252,7 +253,7 @@ function mountConversation(refresh: (signal: AbortSignal) => Promise<void> = ref
   const view = { current: null as unknown as ReturnType<typeof useConversation> };
   let renders = 0;
   function Harness({ channel }: { channel: string }) {
-    const value = useConversation(channel, refresh);
+    const value = useConversation(channel, "guest", refresh);
     renders++;
     useLayoutEffect(() => {
       view.current = value;
@@ -513,7 +514,7 @@ test("chat shows the empty state only after the new channel's history resolves e
     account: false,
   };
   function Harness({ channel }: { channel: string }) {
-    const conversation = useConversation(channel, refreshCommunity);
+    const conversation = useConversation(channel, "guest", refreshCommunity);
     return (
       <MessageHistory
         key={channel}
@@ -576,7 +577,7 @@ test("chat applies durable edits and reconnect deletions, ignoring a stale chann
   const root = createRoot(container);
   let conversation!: ReturnType<typeof useConversation>;
   function Harness({ channel }: { channel: string }) {
-    const value = useConversation(channel, refreshCommunity);
+    const value = useConversation(channel, "guest", refreshCommunity);
     useLayoutEffect(() => {
       conversation = value;
     });
@@ -609,7 +610,7 @@ test("chat publishes a deletion before the next change batch and clears its reco
   const root = createRoot(document.createElement("div"));
   let conversation!: ReturnType<typeof useConversation>;
   function Harness() {
-    const value = useConversation("a", refreshCommunity);
+    const value = useConversation("a", "guest", refreshCommunity);
     useLayoutEffect(() => {
       conversation = value;
     });
@@ -1177,6 +1178,27 @@ test("SDK playback without a status event cannot restore deafened remote audio",
   }
 });
 
+test("another channel is marked unread until it opens, except for this person's own messages", async () => {
+  const { view, open, close } = mountConversation();
+  const announce = (channelId: string, authorId: string) =>
+    act(async () => TestSocket.last.emit("message.created", { channelId, authorId }));
+  try {
+    await open("a");
+    await act(async () => TestSocket.last.emit("ready"));
+    await announce("a", "other");
+    await announce("b", "guest");
+    await act(async () => TestSocket.last.emit("messages.changed", { channelId: "b" }));
+    expect([...view.current.unread]).toEqual([]);
+    await announce("b", "other");
+    await announce("c", "other");
+    expect([...view.current.unread]).toEqual(["b", "c"]);
+    await open("b");
+    expect([...view.current.unread]).toEqual(["c"]);
+  } finally {
+    await close();
+  }
+});
+
 test("push-to-talk releases pending capture, applies the selected microphone and respects moderation", async () => {
   publications.length = 0;
   const pending = Promise.withResolvers<ReturnType<typeof mockStream>>();
@@ -1273,6 +1295,60 @@ test("participant volume survives a changed LiveKit session identity", async () 
     await controller.leave();
   } finally {
     controller.dispose();
+  }
+});
+
+test("voice settings return in the next session, without devices that are gone", async () => {
+  const storage = browser.localStorage;
+  storage.clear();
+  const media = browser.HTMLMediaElement.prototype;
+  const original = Object.getOwnPropertyDescriptor(media, "setSinkId");
+  Object.defineProperty(media, "setSinkId", { configurable: true, value: async () => {} });
+  const localDevices = spyOn(TestRoom, "getLocalDevices");
+  const listed = (...ids: string[]) =>
+    ids.map((deviceId) => ({ kind: "audioinput", deviceId, label: deviceId })) as never[];
+  const first = createVoiceController(() => {});
+  let state = initialVoiceState;
+  try {
+    await first.join("one");
+    TestRoom.latest.remoteParticipants.set("peer:first", {
+      identity: "peer:first",
+      name: "peer",
+      isSpeaking: false,
+      setVolume: () => {},
+    });
+    first.setVolume("peer:first", 0.25);
+    await first.setDevice("audioinput", "desk");
+    await first.setDevice("audiooutput", "headset");
+    await first.leave();
+    first.dispose();
+
+    localDevices.mockImplementation(async () => listed("desk"));
+    const second = createVoiceController((next) => {
+      state = next;
+    });
+    expect(state).toMatchObject({ input: "desk", output: "headset" });
+    await second.join("one");
+    expect(state).toMatchObject({ input: "desk", output: "default" });
+    second.dispose();
+
+    localDevices.mockImplementation(async () => listed("other"));
+    const third = createVoiceController((next) => {
+      state = next;
+    });
+    await third.join("one");
+    expect(state.input).toBe("default");
+    third.dispose();
+    expect(storage.getItem("yapper.voice-input")).toBe("desk");
+    expect(storage.getItem("yapper.voice-volumes")).toBe('[["peer",0.25]]');
+
+    storage.setItem("yapper.voice-volumes", '{"broken":');
+    createVoiceController(() => {}).dispose();
+  } finally {
+    localDevices.mockRestore();
+    storage.clear();
+    if (original) Object.defineProperty(media, "setSinkId", original);
+    else Reflect.deleteProperty(media, "setSinkId");
   }
 });
 

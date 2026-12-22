@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, safeStorage, session } from "electron";
+import { app, BrowserWindow, ipcMain, safeStorage, session, shell } from "electron";
 import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,7 +101,11 @@ async function start() {
         preload: fileURLToPath(new URL("preload.cjs", import.meta.url)),
       },
     });
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.setWindowOpenHandler(({ url }) => {
+      // Addresses in messages open in the default browser, never in this window.
+      if (/^https?:/i.test(url)) void shell.openExternal(url);
+      return { action: "deny" };
+    });
     window.webContents.on("will-navigate", (event, url) => {
       if (!trusted(url)) event.preventDefault();
     });
