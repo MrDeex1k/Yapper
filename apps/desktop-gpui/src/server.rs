@@ -18,12 +18,47 @@ pub enum Failure {
     CredentialStore,
     Setup,
     Denied,
+    Credentials,
+    Kicked,
+    Banned,
+    AddressBlocked,
+    Invitation,
+    Nickname,
+    MessageText,
+    MessageChanged,
+    MessageGone,
+    Archived,
     Refused,
     RateLimited,
     Data,
     Voice,
+    VoiceUnavailable,
     Microphone,
     VoiceTargetGone,
+}
+
+/// Picks the failure that a rejected request reports, by its error code when the server sent one.
+fn rejection(status: StatusCode, code: &str) -> Failure {
+    match code {
+        "participant_banned" => return Failure::Banned,
+        "ip_blocked" => return Failure::AddressBlocked,
+        "invalid_invitation" | "invitation_denied" | "invitation_required" => {
+            return Failure::Invitation;
+        }
+        "invalid_nickname" => return Failure::Nickname,
+        "invalid_message" => return Failure::MessageText,
+        "message_gone" => return Failure::MessageGone,
+        "channel_archived" => return Failure::Archived,
+        "media_unavailable" => return Failure::VoiceUnavailable,
+        _ => {}
+    }
+    match status {
+        status if status.is_server_error() => Failure::Network,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Failure::Denied,
+        StatusCode::BAD_REQUEST | StatusCode::CONFLICT => Failure::Refused,
+        StatusCode::TOO_MANY_REQUESTS => Failure::RateLimited,
+        _ => Failure::Data,
+    }
 }
 
 /// A failed request, with whether a fresh account token could change the outcome.
@@ -319,35 +354,23 @@ impl Server {
             request = request.json(&body);
         }
         let response = request.send().await.map_err(|_| Failure::Network)?;
-        let failure = match response.status() {
-            status if status.is_success() => return Ok(response),
-            status if status.is_server_error() => Failure::Network,
-            StatusCode::UNAUTHORIZED => {
-                return Err(Rejection {
-                    failure: Failure::Denied,
-                    may_reject_token: true,
-                });
-            }
-            StatusCode::FORBIDDEN => {
-                #[derive(Deserialize)]
-                struct Reply {
-                    code: String,
-                }
-                // The server gives a rejected token and a missing permission the same code.
-                let may_reject_token = response
-                    .json::<Reply>()
-                    .await
-                    .is_ok_and(|reply| reply.code == "access_denied");
-                return Err(Rejection {
-                    failure: Failure::Denied,
-                    may_reject_token,
-                });
-            }
-            StatusCode::BAD_REQUEST | StatusCode::CONFLICT => Failure::Refused,
-            StatusCode::TOO_MANY_REQUESTS => Failure::RateLimited,
-            _ => Failure::Data,
-        };
-        Err(failure.into())
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        #[derive(Default, Deserialize)]
+        struct Reply {
+            #[serde(default)]
+            code: String,
+        }
+        // A proxy can answer without a code, so the status still decides then.
+        let Reply { code } = response.json().await.unwrap_or_default();
+        Err(Rejection {
+            failure: rejection(status, &code),
+            // The server gives a rejected token and a missing permission the same code.
+            may_reject_token: status == StatusCode::UNAUTHORIZED
+                || status == StatusCode::FORBIDDEN && code == "access_denied",
+        })
     }
 }
 
@@ -469,6 +492,10 @@ impl Session {
             json!({"body": body, "revision": revision}),
         )
         .await
+        .map_err(|error| match error {
+            Failure::Refused => Failure::MessageChanged,
+            error => error,
+        })
     }
 
     pub async fn delete_message(&self, channel_id: &str, message_id: &str) -> Result<(), Failure> {
@@ -514,15 +541,14 @@ impl Session {
         channel: &str,
         body: &str,
         request_id: uuid::Uuid,
-    ) -> Result<(), Failure> {
+    ) -> Result<Message, Failure> {
         let id = uuid::Uuid::parse_str(channel).map_err(|_| Failure::Data)?;
-        self.send(
+        self.request(
             Method::POST,
             &format!("/api/v1/channels/{id}/messages"),
             Some(json!({ "body": body, "requestId": request_id.to_string() })),
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     pub async fn grant(&self, channel_id: &str) -> Result<Grant, Failure> {

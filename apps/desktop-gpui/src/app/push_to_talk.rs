@@ -35,7 +35,7 @@ impl Yapper {
         } else {
             MicrophoneMode::PushToTalk
         };
-        if let Some(call) = &self.call {
+        if let Some(call) = &mut self.call {
             call.set_microphone_intent(false);
         }
         window.focus(&self.workspace_focus, cx);
@@ -77,7 +77,7 @@ impl Yapper {
         {
             return;
         }
-        if let Some(call) = self.call.as_ref().filter(|call| call.can_speak()) {
+        if let Some(call) = self.call.as_mut().filter(|call| call.can_speak()) {
             self.microphone_mode = MicrophoneMode::PushToTalkKeyHeld;
             call.set_microphone_intent(true);
             cx.stop_propagation();
@@ -102,7 +102,7 @@ impl Yapper {
 
     pub(super) fn release_push_to_talk(&mut self, cx: &mut Context<Self>) {
         if self.microphone_mode.release_key() {
-            if let Some(call) = &self.call {
+            if let Some(call) = &mut self.call {
                 call.set_microphone_intent(false);
             }
             cx.notify();

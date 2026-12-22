@@ -48,7 +48,10 @@ pub enum Event {
     Devices(Vec<RecordingDeviceInfo>, Vec<PlayoutDeviceInfo>),
     CanPublish(bool),
     MicrophoneActiveChanged(bool),
+    /// The current voice session lost its connection and may resume.
     Reconnecting,
+    /// The voice session ended, so a new one replaces it.
+    Replacing,
     Ended(Option<Failure>),
     Failed(Failure),
 }
@@ -258,7 +261,7 @@ pub async fn run(
             if controls.drain().is_break() {
                 break Ok(());
             }
-            let _ = events.send(Event::Reconnecting);
+            let _ = events.send(Event::Replacing);
             if controls
                 .wait_for(tokio::time::sleep(Duration::from_secs(1)))
                 .await
@@ -282,7 +285,7 @@ pub async fn run(
         }
     };
     let mut leave = session.leave(&grant.identity).await;
-    if matches!(leave, Err(Failure::Network)) {
+    if matches!(leave, Err(Failure::Network | Failure::VoiceUnavailable)) {
         leave = session.leave(&grant.identity).await;
     }
     let _ = events.send(Event::Ended(result.and(leave).err()));

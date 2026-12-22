@@ -18,6 +18,9 @@ pub(super) struct Preferences {
     pub(super) microphone_on_join: bool,
     #[serde(default)]
     pub(super) servers: Vec<SavedServer>,
+    /// The server to open at start. It is empty after the user chose to change the server.
+    #[serde(default)]
+    last_server: Option<String>,
 }
 
 impl Preferences {
@@ -38,8 +41,22 @@ impl Preferences {
 
     pub(super) fn remember(&mut self, address: String, name: String) {
         self.servers.retain(|server| server.address != address);
+        self.last_server = Some(address.clone());
         self.servers.insert(0, SavedServer { address, name });
         self.save();
+    }
+
+    pub(super) fn forget_last_server(&mut self) {
+        self.last_server = Some(String::new());
+        self.save();
+    }
+
+    /// Returns the server to open at start. Older preferences only listed the saved servers.
+    pub(super) fn last_server(&self) -> Option<&str> {
+        self.last_server
+            .as_deref()
+            .or_else(|| self.servers.first().map(|server| server.address.as_str()))
+            .filter(|address| !address.is_empty())
     }
 
     pub(super) fn save(&self) {
@@ -70,4 +87,26 @@ fn path() -> Option<PathBuf> {
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
     }?;
     Some(base.join("Yapper").join("preferences.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_server_opens_until_the_user_changes_it() {
+        let saved = |last: &str| -> Preferences {
+            serde_json::from_str(&format!(
+                r#"{{"servers":[{{"address":"https://a.example","name":"A"}}]{last}}}"#
+            ))
+            .expect("valid preferences")
+        };
+        assert_eq!(saved("").last_server(), Some("https://a.example"));
+        assert_eq!(
+            saved(r#","last_server":"https://b.example""#).last_server(),
+            Some("https://b.example")
+        );
+        assert_eq!(saved(r#","last_server":"""#).last_server(), None);
+        assert_eq!(Preferences::default().last_server(), None);
+    }
 }

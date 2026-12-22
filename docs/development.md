@@ -18,7 +18,8 @@ apps/landing/         Astro project website
 packages/ui/          Shared design-system components
 packages/i18n/        Shared UI translations and locale helpers
 packages/api/         Generated TS contracts and client transport
-crates/voice-policy/  Shared Rust microphone publication rule
+crates/event-policy/  Shared Rust timing rules for the live event connection
+crates/voice-policy/  Shared Rust microphone publication and return rules
 server/               Go application module
 deploy/               Compose, ingress, and deployment configuration
 scripts/              Development and operational commands

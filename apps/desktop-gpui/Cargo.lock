@@ -8601,8 +8601,13 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "url",
  "uuid",
+ "yapper-event-policy",
  "yapper-voice-policy",
 ]
+
+[[package]]
+name = "yapper-event-policy"
+version = "0.1.0"
 
 [[package]]
 name = "yapper-voice-policy"

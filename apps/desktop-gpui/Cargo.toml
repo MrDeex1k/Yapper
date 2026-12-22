@@ -33,4 +33,5 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 ] }
 url = "=2.5.9"
 uuid = { version = "=1.29.3", features = ["v4"] }
+yapper-event-policy = { path = "../../crates/event-policy" }
 yapper-voice-policy = { path = "../../crates/voice-policy" }

@@ -333,9 +333,57 @@ impl Language {
                 "The server owner must complete setup first.",
                 "Właściciel musi najpierw skonfigurować serwer.",
             ),
-            Failure::Denied | Failure::Refused => (
-                "The server denied the request. Check your invitation or permissions.",
-                "Serwer odrzucił żądanie. Sprawdź zaproszenie lub uprawnienia.",
+            Failure::Denied => (
+                "The server denied the request. Your access may have ended.",
+                "Serwer odrzucił żądanie. Twój dostęp mógł wygasnąć.",
+            ),
+            Failure::Credentials => (
+                "Sign-in failed. Check your credentials.",
+                "Logowanie nie powiodło się. Sprawdź dane.",
+            ),
+            Failure::Kicked => (
+                "The server disconnected you. Open it again to return.",
+                "Serwer Cię rozłączył. Otwórz go ponownie, aby wrócić.",
+            ),
+            Failure::Banned => (
+                "This identity is banned from the server.",
+                "Ta tożsamość jest zbanowana na serwerze.",
+            ),
+            Failure::AddressBlocked => (
+                "Guest access from this address is blocked.",
+                "Dostęp gości z tego adresu jest zablokowany.",
+            ),
+            Failure::Invitation => (
+                "This invitation code is invalid, expired, or already used.",
+                "Ten kod zaproszenia jest nieprawidłowy, wygasł lub został już użyty.",
+            ),
+            Failure::Nickname => (
+                "Enter a nickname with 1–32 characters.",
+                "Wpisz nick o długości od 1 do 32 znaków.",
+            ),
+            Failure::MessageText => (
+                "Enter a message of up to 2,000 characters.",
+                "Wpisz wiadomość do 2000 znaków.",
+            ),
+            Failure::MessageChanged => (
+                "This message has changed. Open it again before editing.",
+                "Wiadomość została zmieniona. Otwórz ją ponownie przed edycją.",
+            ),
+            Failure::MessageGone => (
+                "This message has been deleted or expired.",
+                "Ta wiadomość została usunięta lub wygasła.",
+            ),
+            Failure::Archived => (
+                "This channel is archived. You can only read it.",
+                "Ten kanał jest zarchiwizowany. Możesz go tylko czytać.",
+            ),
+            Failure::Refused => (
+                "The server refused this action. Refresh and try again.",
+                "Serwer odrzucił tę operację. Odśwież dane i spróbuj ponownie.",
+            ),
+            Failure::VoiceUnavailable => (
+                "The voice service is unavailable. Chat still works.",
+                "Usługa głosowa jest niedostępna. Czat nadal działa.",
             ),
             Failure::RateLimited => (
                 "Too many requests. Wait a moment and try again.",

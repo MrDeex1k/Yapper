@@ -20,11 +20,13 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
+    time::Instant,
 };
 use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc, watch},
 };
+use yapper_voice_policy::MicrophoneReturn;
 
 mod appearance;
 mod chat;
@@ -63,7 +65,11 @@ pub fn run() -> gpui::Result<()> {
                 },
                 |window, cx| {
                     window.set_window_title("Yapper");
-                    let app = cx.new(|cx| Yapper::new(window, cx, handle));
+                    let app = cx.new(|cx| {
+                        let mut app = Yapper::new(window, cx, handle);
+                        app.open_last_server(window, cx);
+                        app
+                    });
                     cx.new(|cx| Root::new(app, window, cx))
                 },
             );
@@ -102,6 +108,7 @@ struct Yapper {
     catalog_refresh: Arc<Notify>,
     event_task: Option<Task<()>>,
     events_connected: bool,
+    events_wake: Arc<Notify>,
     call: Option<Call>,
     chat: Option<chat::Chat>,
     inactive_chats: HashMap<String, chat::Chat>,
@@ -130,6 +137,7 @@ struct Call {
     state: CallState,
     can_publish: bool,
     microphone_active: bool,
+    microphone_return: MicrophoneReturn,
 }
 
 #[derive(PartialEq, Eq)]
@@ -189,7 +197,9 @@ impl Yapper {
         })
         .detach();
         cx.observe_window_activation(window, |app, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                app.events_wake.notify_one();
+            } else {
                 app.release_push_to_talk(cx);
             }
         })
@@ -216,6 +226,7 @@ impl Yapper {
             catalog_refresh: Arc::new(Notify::new()),
             event_task: None,
             events_connected: false,
+            events_wake: Arc::new(Notify::new()),
             call: None,
             chat: None,
             inactive_chats: HashMap::new(),
@@ -233,6 +244,16 @@ impl Yapper {
 
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.connect_address(self.address.read(cx).value().to_string(), window, cx);
+    }
+
+    fn open_last_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = self.preferences.last_server().map(str::to_owned) else {
+            return;
+        };
+        self.address.update(cx, |input, cx| {
+            input.set_value(address.clone(), window, cx);
+        });
+        self.connect_address(address, window, cx);
     }
 
     fn connect_address(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -420,6 +441,7 @@ impl Yapper {
             state: CallState::Joining,
             can_publish: false,
             microphone_active: false,
+            microphone_return: MicrophoneReturn::default(),
         });
         self.runtime
             .spawn(voice::run(session, id, receive, desired_microphone, send));
@@ -481,6 +503,13 @@ impl Yapper {
                 {
                     call.set_microphone_intent(true);
                 }
+                if call.state == CallState::Reconnecting
+                    && call.microphone_return.resumed(Instant::now())
+                    && can_publish
+                    && !call.deafened
+                {
+                    call.set_microphone_intent(true);
+                }
                 if call.state != CallState::Leaving {
                     call.state = CallState::Connected;
                 }
@@ -504,6 +533,20 @@ impl Yapper {
                 self.error = None;
             }
             Event::Reconnecting => {
+                if call.state != CallState::Leaving {
+                    call.state = CallState::Reconnecting;
+                }
+                call.microphone_active = false;
+                let interrupted = self.microphone_mode == MicrophoneMode::Manual
+                    && call.microphone_intent.borrow().is_some();
+                call.set_microphone_intent(false);
+                if interrupted {
+                    call.microphone_return.interrupted(Instant::now());
+                }
+                self.microphone_mode.release_key();
+            }
+            Event::Replacing => {
+                // A replacement session starts muted, like every new one.
                 if call.state != CallState::Leaving {
                     call.state = CallState::Reconnecting;
                 }
@@ -535,6 +578,7 @@ impl Yapper {
             return;
         }
         self.switching_server = false;
+        self.preferences.forget_last_server();
         self.installation = None;
         self.clear_session(window, cx);
         cx.notify();
@@ -562,7 +606,9 @@ impl Yapper {
 }
 
 impl Call {
-    fn set_microphone_intent(&self, enabled: bool) {
+    /// Turns the microphone on or off, which also cancels its pending return after a gap.
+    fn set_microphone_intent(&mut self, enabled: bool) {
+        self.microphone_return.cancel();
         self.microphone_intent
             .send_replace(enabled.then_some(self.connection));
     }

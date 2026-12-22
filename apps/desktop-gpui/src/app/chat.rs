@@ -5,9 +5,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL};
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const MAX_MESSAGE_LENGTH: usize = 2000;
 
 pub(super) struct Chat {
@@ -101,6 +100,22 @@ impl Chat {
 
         self.retry = None;
         input_matches_submission.then(String::new)
+    }
+
+    /// Shows a sent message before the live update delivers it.
+    ///
+    /// The known revision stays, because earlier changes by others may still be on their way.
+    /// Returns whether the loaded history now reflects the message.
+    fn show_sent(&mut self, message: Message) -> bool {
+        let (Some(messages), Some(revision)) = (&mut self.messages, self.revision) else {
+            return false;
+        };
+        if message.revision > revision && message.sequence >= self.before {
+            upsert(messages, message);
+            messages.sort_unstable_by_key(|message| message.sequence);
+            self.scroll.scroll_to_bottom();
+        }
+        true
     }
 
     fn apply(&mut self, update: HistoryRead) -> bool {
@@ -262,7 +277,7 @@ impl Yapper {
                     })
                     .await
                     .unwrap_or(Err(Failure::Network));
-                let read_more = this
+                let next = this
                     .update(cx, |app, cx| {
                         let chat = app
                             .chat
@@ -273,21 +288,21 @@ impl Yapper {
                                 let changed = !matches!(&update, HistoryRead::Changes(changes) if changes.is_empty());
                                 let more = chat.apply(update);
                                 if chat.error.take().is_some() || changed { cx.notify(); }
-                                Some(more)
+                                Some((more, app.refresh_interval()))
                             }
                             Err(error) => {
                                 chat.error = Some(error);
                                 if older != 0 { chat.loading_older = false; }
                                 cx.notify();
-                                Some(false)
+                                Some((false, FALLBACK_INTERVAL))
                             }
                         }
                     })
                     .ok().flatten();
-                let Some(read_more) = read_more else { break; };
+                let Some((read_more, interval)) = next else { break; };
                 if read_more { continue; }
                 let refreshed = refresh.notified();
-                let timer = cx.background_executor().timer(REFRESH_INTERVAL);
+                let timer = cx.background_executor().timer(interval);
                 tokio::select! {
                     () = refreshed => {}
                     () = timer => {}
@@ -425,8 +440,9 @@ impl Yapper {
         let runtime = self.runtime.clone();
         let refresh = self.catalog_refresh.clone();
         self.catalog_task = Some(cx.spawn(async move |this, cx| {
+            let mut interval = FALLBACK_INTERVAL;
             loop {
-                let timer = cx.background_executor().timer(CATALOG_REFRESH_INTERVAL);
+                let timer = cx.background_executor().timer(interval);
                 tokio::select! {
                     () = timer => {}
                     () = refresh.notified() => {}
@@ -436,24 +452,32 @@ impl Yapper {
                     .spawn(async move { session.membership().await })
                     .await
                 else {
+                    interval = FALLBACK_INTERVAL;
                     continue;
                 };
-                if this
-                    .update(cx, |app, cx| {
-                        if let Some(admission) = &mut app.admission
-                            && admission.membership != membership
-                        {
-                            admission.membership = membership;
-                            app.open_default_text(cx);
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+                let updated = this.update(cx, |app, cx| {
+                    if let Some(admission) = &mut app.admission
+                        && admission.membership != membership
+                    {
+                        admission.membership = membership;
+                        app.open_default_text(cx);
+                        cx.notify();
+                    }
+                    app.refresh_interval()
+                });
+                let Ok(next) = updated else { break };
+                interval = next;
             }
         }));
+    }
+
+    /// Live updates make regular refreshes a mere control.
+    fn refresh_interval(&self) -> Duration {
+        if self.events_connected {
+            CONTROL_INTERVAL
+        } else {
+            FALLBACK_INTERVAL
+        }
     }
 
     pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -478,17 +502,17 @@ impl Yapper {
         let submitted = body.clone();
         let request = self.runtime.spawn(async move {
             match submission {
-                Submission::Send(request_id) => {
-                    session.send_message(&channel, &body, request_id).await
-                }
+                Submission::Send(request_id) => session
+                    .send_message(&channel, &body, request_id)
+                    .await
+                    .map(Some),
                 Submission::Edit {
                     message_id,
                     revision,
-                } => {
-                    session
-                        .edit_message(&channel, &message_id, &body, revision)
-                        .await
-                }
+                } => session
+                    .edit_message(&channel, &message_id, &body, revision)
+                    .await
+                    .map(|()| None),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -511,7 +535,13 @@ impl Yapper {
                 } else {
                     chat.draft.trim() == submitted
                 };
-                if let Some(draft) = chat.finish_submission(result, input_matches_submission) {
+                let (result, sent) = match result {
+                    Ok(sent) => (Ok(()), sent),
+                    Err(error) => (Err(error), None),
+                };
+                let draft = chat.finish_submission(result, input_matches_submission);
+                let shown = sent.is_some_and(|message| chat.show_sent(message));
+                if let Some(draft) = draft {
                     if is_current {
                         app.message_input
                             .update(cx, |input, cx| input.set_value(draft, window, cx));
@@ -519,7 +549,7 @@ impl Yapper {
                         chat.draft = draft;
                     }
                 }
-                if is_current && result.is_ok() {
+                if is_current && result.is_ok() && !(shown && app.events_connected) {
                     app.chat_refresh.notify_one();
                 }
                 cx.notify();
@@ -569,6 +599,37 @@ mod tests {
             chat.begin_submission("unsent draft"),
             Submission::Send(request_id) if request_id == original_request_id
         ));
+    }
+
+    #[test]
+    fn a_sent_message_appears_without_hiding_earlier_changes() {
+        let message = |sequence: i64, revision| Message {
+            id: sequence.to_string(),
+            author_id: "author".to_owned(),
+            sequence,
+            revision,
+            nickname: "Ada".to_owned(),
+            body: "text".to_owned(),
+        };
+        let mut chat = Chat::new("general".to_owned());
+        assert!(!chat.show_sent(message(2, 2)), "the history is not loaded");
+
+        chat.messages = Some(vec![message(3, 3)]);
+        chat.revision = Some(3);
+        assert!(chat.show_sent(message(5, 5)));
+        assert_eq!(
+            chat.revision,
+            Some(3),
+            "a change with revision 4 may follow"
+        );
+        assert!(chat.show_sent(message(2, 2)), "it was deleted meanwhile");
+        let sequences: Vec<_> = chat
+            .messages
+            .iter()
+            .flatten()
+            .map(|message| message.sequence)
+            .collect();
+        assert_eq!(sequences, [3, 5]);
     }
 
     #[test]

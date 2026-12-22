@@ -84,7 +84,11 @@ impl Server {
                 None,
                 Some(json!({ "username": username, "password": password })),
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                Failure::Denied | Failure::Refused => Failure::Credentials,
+                error => error,
+            })?;
         let secret = response
             .headers()
             .get_all(SET_COOKIE)
@@ -129,7 +133,8 @@ impl Server {
         };
         match pending.finish().await {
             Ok(account) => Ok(Some(account)),
-            Err(Failure::Denied) => {
+            // The form that follows a ban lets another account sign in.
+            Err(Failure::Denied | Failure::Banned) => {
                 self.forget_account().await?;
                 Ok(None)
             }
@@ -212,7 +217,7 @@ mod tests {
                 Some(Failure::Network),
                 vec!["/api/v1/me", "/api/auth/token"],
             ),
-            (vec![BANNED], Some(Failure::Denied), vec!["/api/v1/me"]),
+            (vec![BANNED], Some(Failure::Banned), vec!["/api/v1/me"]),
             (
                 vec!["409 Conflict\n{}"],
                 Some(Failure::Refused),
