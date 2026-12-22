@@ -83,9 +83,8 @@ impl Yapper {
             || key.modifiers != Modifiers::default()
             || !window.is_window_active()
             || window.has_active_dialog(cx)
-            || [&self.message_input, &self.staff_search]
-                .iter()
-                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            || self.message_input.focus_handle(cx).is_focused(window)
+            || self.staff_search.focus_handle(cx).is_focused(window)
         {
             return;
         }

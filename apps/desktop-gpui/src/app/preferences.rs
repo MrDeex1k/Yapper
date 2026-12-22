@@ -1,3 +1,4 @@
+use super::placement::Placement;
 use crate::voice;
 use serde::{Deserialize, Serialize};
 use std::{env, fs, path::PathBuf};
@@ -17,6 +18,11 @@ pub(super) struct Preferences {
     pub(super) message_size: Option<u8>,
     #[serde(default)]
     pub(super) microphone_on_join: bool,
+    /// Off until the user asks for it.
+    #[serde(default)]
+    pub(super) message_notifications: bool,
+    #[serde(default)]
+    pub(super) window: Option<Placement>,
     #[serde(default)]
     pub(super) push_to_talk: bool,
     #[serde(default)]
@@ -120,6 +126,8 @@ mod tests {
         let mut preferences: Preferences =
             serde_json::from_str(r#"{"servers":[]}"#).expect("a file from an older version");
         assert!(!preferences.push_to_talk);
+        assert!(!preferences.message_notifications);
+        assert_eq!(preferences.window, None);
         assert_eq!(preferences.voice, voice::Settings::default());
 
         preferences.push_to_talk = true;

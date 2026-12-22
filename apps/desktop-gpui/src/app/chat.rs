@@ -310,6 +310,7 @@ impl Yapper {
             self.inactive_chats.insert(chat.channel_id.clone(), chat);
         }
         self.open_text(id, cx);
+        self.note_seen(cx);
         if let Some(chat) = &self.chat {
             self.message_input.update(cx, |input, cx| {
                 input.set_value(chat.draft.clone(), window, cx);

@@ -4,7 +4,7 @@ use gpui::{Context, Window};
 use tokio::sync::mpsc;
 
 impl Yapper {
-    fn shows_channel(&self, channel: &str) -> bool {
+    pub(super) fn shows_channel(&self, channel: &str) -> bool {
         self.chat
             .as_ref()
             .is_some_and(|chat| chat.channel_id == channel)
@@ -54,6 +54,10 @@ impl Yapper {
                             sequence,
                             created,
                         } => {
+                            let from_other = author.is_some_and(|author| app.is_other(&author));
+                            if from_other {
+                                app.note_unseen(&channel, cx);
+                            }
                             if app.shows_channel(&channel) {
                                 if created.is_some_and(|created| app.show_created(*created)) {
                                     app.note_read(cx);
@@ -61,14 +65,13 @@ impl Yapper {
                                 } else {
                                     app.chat_refresh.notify_one();
                                 }
-                            } else if author.is_some_and(|author| app.is_other(&author))
-                                && app.unread.announce(channel, sequence)
-                            {
+                            } else if from_other && app.unread.announce(channel, sequence) {
                                 cx.notify();
                             }
                         }
                         Hint::Read { channel, sequence } => {
-                            if app.unread.read_elsewhere(channel, sequence) {
+                            if app.unread.read_elsewhere(channel.clone(), sequence) {
+                                cx.dismiss_system_notification(&channel).detach();
                                 cx.notify();
                             }
                         }

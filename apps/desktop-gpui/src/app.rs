@@ -4,13 +4,10 @@ use crate::{
     signaling,
     voice::{self, Command, Event, Peer},
 };
-use gpui::{
-    AppContext, Bounds, Context, Entity, FocusHandle, Task, Window, WindowBounds, WindowOptions,
-    px, size,
-};
+use gpui::{AppContext, Context, Entity, FocusHandle, Task, Window, WindowOptions, px, size};
 use gpui_component::{
     Root,
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, TextareaState},
 };
 use livekit::{PlayoutDeviceInfo, RecordingDeviceInfo};
 use preferences::Preferences;
@@ -25,9 +22,11 @@ use yapper_voice_policy::MicrophoneReturn;
 
 mod account;
 mod appearance;
+mod attention;
 mod chat;
 mod chat_view;
 mod events;
+mod placement;
 mod preferences;
 mod push_to_talk;
 mod staff;
@@ -52,17 +51,21 @@ pub fn run() -> gpui::Result<()> {
             })
             .detach();
 
-            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+            let preferences = Preferences::load();
+            let (bounds, display) = placement::restore(preferences.window.as_ref(), cx);
             let window_task = cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(560.), px(480.))),
+                    window_bounds: Some(bounds),
+                    display_id: display,
+                    window_min_size: Some(size(
+                        px(placement::MIN_WIDTH),
+                        px(placement::MIN_HEIGHT),
+                    )),
                     ..Default::default()
                 },
                 |window, cx| {
-                    window.set_window_title("Yapper");
                     let app = cx.new(|cx| {
-                        let mut app = Yapper::new(window, cx, handle);
+                        let mut app = Yapper::new(window, cx, handle, preferences);
                         app.open_last_server(window, cx);
                         app
                     });
@@ -91,7 +94,7 @@ struct Yapper {
     password: Entity<InputState>,
     nickname: Entity<InputState>,
     invitation: Entity<InputState>,
-    message_input: Entity<InputState>,
+    message_input: Entity<TextareaState>,
     staff_search: Entity<InputState>,
     roles: Option<staff::Roles>,
     staff_revision: u64,
@@ -114,6 +117,11 @@ struct Yapper {
     unread: Unread<String>,
     report_task: Option<Task<()>>,
     window_active: bool,
+    /// The open channel got a message from someone else while the window was in the background.
+    missed: bool,
+    /// The number of channels in the window title.
+    titled: usize,
+    placement_task: Option<Task<()>>,
     microphone_mode: MicrophoneMode,
     channels_open: bool,
     show_sign_in_form: bool,
@@ -148,8 +156,14 @@ enum CallState {
 }
 
 impl Yapper {
-    fn new(window: &mut Window, cx: &mut Context<Self>, runtime: Handle) -> Self {
-        let preferences = Preferences::load();
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        runtime: Handle,
+        preferences: Preferences,
+    ) -> Self {
+        Self::watch_attention(window, cx);
+        Self::watch_placement(window, cx);
         appearance::apply_message_size(preferences.message_size(), cx);
         let language = match preferences.language.as_deref() {
             Some("pl") => Language::Polish,
@@ -173,15 +187,18 @@ impl Yapper {
             }
         })
         .detach();
-        let message_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(language.copy().message_placeholder));
+        let message_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder(language.copy().message_placeholder)
+        });
         cx.subscribe_in(
             &message_input,
             window,
             |app, _, event, window, cx| match event {
-                InputEvent::PressEnter {
-                    secondary: false, ..
-                } => app.send_chat(window, cx),
+                // Shift+Enter has already added a line.
+                InputEvent::PressEnter { shift: false, .. } => app.send_chat(window, cx),
                 InputEvent::Focus => app.release_push_to_talk(cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
@@ -201,6 +218,7 @@ impl Yapper {
             if app.window_active {
                 app.events_wake.notify_one();
                 app.schedule_report(cx);
+                app.note_seen(cx);
             } else {
                 app.release_push_to_talk(cx);
             }
@@ -237,6 +255,9 @@ impl Yapper {
             unread: Unread::default(),
             report_task: None,
             window_active: window.is_window_active(),
+            missed: false,
+            titled: 0,
+            placement_task: None,
             microphone_mode,
             channels_open: false,
             show_sign_in_form: false,
@@ -611,6 +632,7 @@ impl Yapper {
         self.chat = None;
         self.inactive_chats.clear();
         self.unread = Unread::default();
+        self.missed = false;
         self.report_task = None;
         self.message_input
             .update(cx, |input, cx| input.set_value("", window, cx));

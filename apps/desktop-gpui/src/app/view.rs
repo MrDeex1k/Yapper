@@ -580,7 +580,6 @@ impl Yapper {
             )
             .w_full()
             .h(px(row_height))
-            .justify_start()
             .px(px(7.))
             .text_size(text_length(13.))
             .when(selected, |row| row.bg(rgb(SELECTED)))
@@ -589,6 +588,8 @@ impl Yapper {
                     .flex()
                     .items_center()
                     .gap(px(10.))
+                    // The button centers its content, so the row fills it.
+                    .w_full()
                     .min_w(px(0.))
                     .child(icon("icons/volume-2.svg", 16., MUTED))
                     .child(
@@ -821,13 +822,13 @@ impl Yapper {
                         .ghost()
                         .flex_1()
                         .min_w(px(0.))
-                        .justify_start()
                         .h(px(44.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(9.))
+                                .w_full()
                                 .min_w(px(0.))
                                 .child(icon("icons/panel-left.svg", 17., MUTED))
                                 .child(div().truncate().child(title.clone()))
@@ -1167,12 +1168,28 @@ impl Yapper {
     fn display_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let copy = self.language.copy();
         let current_size = self.preferences.message_size();
+        let message_notifications = self.preferences.message_notifications;
         let owner = cx.entity().downgrade();
         let settings = outline_button("display-settings", cx)
             .tooltip(copy.settings)
             .child(icon("icons/sliders-horizontal.svg", 16., TEXT).into_any_element())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let menu = menu.label(copy.message_size);
+                let app = owner.clone();
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new(copy.message_notifications)
+                            .checked(message_notifications)
+                            .on_click(move |_, _, cx| {
+                                let _ = app.update(cx, |app, cx| {
+                                    app.preferences.message_notifications =
+                                        !app.preferences.message_notifications;
+                                    app.preferences.save();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .separator()
+                    .label(copy.message_size);
                 super::Preferences::MESSAGE_SIZES
                     .into_iter()
                     .fold(menu, |menu, size| {

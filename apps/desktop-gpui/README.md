@@ -46,6 +46,12 @@ Use a trusted HTTPS installation. Debug builds also allow HTTP on a loopback add
 
 Join a voice channel and use **Enable microphone** or open **Audio settings** and turn on **Push to talk**. In push-to-talk mode, hold Space with the window active. The message field and role search capture Space for typing. Moving focus to either field, releasing Space, or switching to another window mutes the microphone. If a short connection loss silences an active microphone, it turns on again when the same session resumes within 10 seconds. It stays muted in push-to-talk mode, after a forced mute or deafening, and when a new voice session replaces the old one. Leave voice before changing servers. If saved credentials cannot be read or restored, retry from the server chooser. If an admitted session cannot be saved, it stays in memory for the current run.
 
+Press Enter or Ctrl+Enter to send a message and Shift+Enter to add a line.
+
+The window title counts the channels with new messages. To get system notifications while the window is in the background, choose **Notify about new messages** in the display settings menu. A notification names the channel and leaves out the message text. On Windows, a newer one replaces it. On Linux, each one stays until the desktop removes it.
+
+The window reopens at its last size and maximized state. Windows also restores its position; on Linux, the desktop chooses it.
+
 ## Staff actions
 
 Sign in with an owner or moderator account and use the ellipsis beside a channel or category in the sidebar. **Categories** includes empty categories. **Archived channels** lists archived voice channels. Use the ellipsis beside an eligible participant in the current voice room to force or lift microphone mute or remove them from that room.

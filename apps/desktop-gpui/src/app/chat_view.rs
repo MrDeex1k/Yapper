@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::{
     Disableable, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    input::Input,
+    input::Textarea,
     menu::{DropdownMenu, PopupMenuItem},
 };
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
@@ -41,7 +41,6 @@ impl Yapper {
             )
             .w_full()
             .h(px(height))
-            .justify_start()
             .px(px(7.))
             .when(selected, |button| button.bg(rgb(SELECTED)))
             .child(
@@ -49,6 +48,8 @@ impl Yapper {
                     .flex()
                     .items_center()
                     .gap(px(10.))
+                    // The button centers its content, so the row fills it.
+                    .w_full()
                     .min_w(px(0.))
                     .child(icon("icons/hash.svg", 16., MUTED))
                     .child(
@@ -298,7 +299,7 @@ impl Yapper {
             .on_click(cx.listener(|app, _, window, cx| app.send_chat(window, cx)));
         let field = div()
             .flex()
-            .items_center()
+            .items_end()
             .gap(px(14.))
             .rounded(px(10.))
             .border_1()
@@ -308,7 +309,8 @@ impl Yapper {
             .py(px(8.))
             .child(
                 div().flex_1().min_w(px(0.)).child(
-                    Input::new(&self.message_input)
+                    Textarea::new(&self.message_input)
+                        .aria_label(copy.message_placeholder)
                         .appearance(false)
                         .disabled(editing && chat.sending),
                 ),
