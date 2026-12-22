@@ -137,14 +137,26 @@ func (s *Service) FinishPendingRemovals(ctx context.Context, sessions []communit
 func (s *Service) finishRemovals(ctx context.Context, sessions []community.MediaSession, forget func(context.Context, string) error) {
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	for _, session := range sessions {
-		if bounded.Err() != nil {
-			return
-		}
+	forEach(sessions, func(session community.MediaSession) {
 		if s.remove(bounded, session) == nil {
 			_ = forget(bounded, session.Identity)
 		}
+	})
+}
+
+// forEach handles a few items at once, so one slow LiveKit call does not hold up the rest.
+func forEach[T any](items []T, handle func(T)) {
+	const parallel = 8
+	slots := make(chan struct{}, parallel)
+	var running sync.WaitGroup
+	for _, item := range items {
+		slots <- struct{}{}
+		running.Go(func() {
+			defer func() { <-slots }()
+			handle(item)
+		})
 	}
+	running.Wait()
 }
 
 func (s *Service) remove(ctx context.Context, m community.MediaSession) error {
@@ -163,6 +175,10 @@ func (s *Service) remove(ctx context.Context, m community.MediaSession) error {
 	}
 	return err
 }
+
+// admissionTimeout bounds the checks of one signaling handshake, not the connection.
+const admissionTimeout = 10 * time.Second
+
 func (s *Service) current(ctx context.Context, mediaIdentity string) (community.MediaSession, error) {
 	m, err := s.store.VoiceSession(ctx, mediaIdentity)
 	if err != nil && !errors.Is(err, community.ErrVoiceResumePending) {
@@ -231,10 +247,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	m, err := s.current(r.Context(), claims.Subject)
+	admission, cancel := context.WithTimeout(r.Context(), admissionTimeout)
+	m, err := s.current(admission, claims.Subject)
 	if err == nil && m.AuthSubject == "" {
-		err = s.store.CheckGuestAddress(r.Context(), identity.ClientAddress(r.Context()))
+		err = s.store.CheckGuestAddress(admission, identity.ClientAddress(admission))
 	}
+	cancel()
 	if err != nil && !denied(err) {
 		if r.Context().Err() == nil {
 			slog.Warn("media admission unavailable", "error", err)
@@ -275,11 +293,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			response.Body = tracked
-			if _, err := s.current(r.Context(), m.Identity); err != nil {
+			recheck, cancel := context.WithTimeout(r.Context(), admissionTimeout)
+			defer cancel()
+			if _, err := s.current(recheck, m.Identity); err != nil {
 				return errors.New("media membership revoked")
 			}
 			if m.AuthSubject == "" {
-				if err := s.store.RecordVoiceAddress(r.Context(), m.Identity, identity.ClientAddress(r.Context())); err != nil {
+				if err := s.store.RecordVoiceAddress(recheck, m.Identity, identity.ClientAddress(recheck)); err != nil {
 					return err
 				}
 			}
@@ -313,13 +333,13 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 	removals, err := s.store.PendingVoiceRemovals(list)
 	cancel()
 	if err == nil {
-		for _, m := range removals {
+		forEach(removals, func(m community.MediaSession) {
 			item, done := context.WithTimeout(ctx, 6*time.Second)
+			defer done()
 			if s.remove(item, m) == nil {
 				_ = s.store.ForgetVoiceRemoval(item, m.Identity)
 			}
-			done()
-		}
+		})
 	}
 	list, cancel = context.WithTimeout(ctx, 3*time.Second)
 	sessions, err := s.store.AllVoiceSessions(list)
@@ -330,21 +350,22 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 	unauthorized := s.unauthorizedSessions(ctx, sessions)
 	now := time.Now()
 	stored := make(map[string]struct{}, len(sessions))
+	var ended []string
 	for _, m := range sessions {
-		if ctx.Err() != nil {
-			return
-		}
 		stored[m.Identity] = struct{}{}
 		if m.Allowed && !unauthorized[m.Identity] && (m.ResumePending || !s.abandoned(m.Identity, now)) {
 			continue
 		}
+		ended = append(ended, m.Identity)
+	}
+	forEach(ended, func(mediaIdentity string) {
 		cleanup, cancel := context.WithTimeout(ctx, 6*time.Second)
-		stale, err := s.store.RevokeVoiceIdentity(cleanup, m.Identity)
+		defer cancel()
+		stale, err := s.store.RevokeVoiceIdentity(cleanup, mediaIdentity)
 		if err == nil && s.remove(cleanup, stale) == nil {
 			_ = s.store.ForgetVoice(cleanup, stale.Identity)
 		}
-		cancel()
-	}
+	})
 	maps.DeleteFunc(s.absent, func(identity string, _ time.Time) bool {
 		_, found := stored[identity]
 		return !found

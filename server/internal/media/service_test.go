@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -739,4 +740,19 @@ func requireRemoved(t *testing.T, ctx context.Context, service *Service, room, i
 	if rpc, ok := errors.AsType[twirp.Error](err); !ok || rpc.Code() != twirp.NotFound {
 		t.Fatalf("LiveKit did not confirm participant removal: %v", err)
 	}
+}
+
+func TestForEachRunsAFewItemsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var handled atomic.Int32
+		start := time.Now()
+		forEach(make([]struct{}, 20), func(struct{}) {
+			time.Sleep(time.Second)
+			handled.Add(1)
+		})
+		// Twenty one-second calls, eight at a time.
+		if took := time.Since(start); handled.Load() != 20 || took != 3*time.Second {
+			t.Fatalf("handled %d items in %s", handled.Load(), took)
+		}
+	})
 }
