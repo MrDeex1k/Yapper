@@ -11,7 +11,7 @@
 "audit:kick" = "Participant disconnected";
 "audit:mute" = "Microphone muted";
 "audit:revoke_moderator" = "Moderator role revoked";
-"audit:unban" = "Participant unbanned";
+"audit:unban" = "Ban lifted";
 "audit:unmute" = "Microphone enabled";
 "automatic" = "Automatic";
 "back" = "Back";
@@ -136,7 +136,7 @@
 "staffSignIn" = "Staff sign in";
 "textChannels" = "Text channels";
 "try_later" = "Too many requests. Wait a moment and try again.";
-"unban" = "Unban participant";
+"unban" = "Lift ban";
 "uncategorized" = "Uncategorized";
 "undeafen" = "Enable sound";
 "unmuteMember" = "Allow participant microphone";

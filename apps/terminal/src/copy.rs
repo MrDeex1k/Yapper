@@ -43,7 +43,7 @@ impl Language {
         match error {
             Error::Address => self.text(
                 "Enter a valid HTTPS server address.",
-                "Podaj prawidłowy adres serwera HTTPS.",
+                "Wpisz prawidłowy adres HTTPS serwera.",
             ),
             Error::Network => self.text(
                 "Server unavailable. Try again.",
@@ -88,7 +88,7 @@ impl Language {
             ),
             Error::Nickname => self.text(
                 "Enter a nickname with 1–32 characters.",
-                "Podaj pseudonim o długości od 1 do 32 znaków.",
+                "Wpisz nick o długości od 1 do 32 znaków.",
             ),
             Error::MessageText => self.text(
                 "Enter a message of up to 2,000 characters.",
@@ -108,7 +108,7 @@ impl Language {
             ),
             Error::RateLimit => self.text(
                 "Too many requests. Wait a moment and try again.",
-                "Za dużo żądań. Poczekaj chwilę i spróbuj ponownie.",
+                "Za dużo żądań. Odczekaj chwilę i spróbuj ponownie.",
             ),
             Error::Invalid => self.text(
                 "The server rejected this request.",
@@ -235,9 +235,7 @@ impl Language {
                 "Yapper requires an interactive terminal.",
                 "Yapper wymaga interaktywnego terminala.",
             ),
-            Label::StaffSignIn => {
-                self.text("Staff sign in", "Zaloguj się jako moderator lub właściciel")
-            }
+            Label::StaffSignIn => self.text("Staff sign in", "Logowanie obsługi serwera"),
             Label::Username => self.text("Username", "Nazwa użytkownika"),
             Label::Password => self.text("Password", "Hasło"),
             Label::Usage => self.text(
@@ -282,7 +280,7 @@ impl Language {
             Label::Microphone => self.text("Microphone", "Mikrofon"),
             Label::Output => self.text("Speakers", "Głośniki"),
             Label::People => self.text("People in this call", "Osoby w rozmowie"),
-            Label::SystemDevice => self.text("System default", "Domyślne w systemie"),
+            Label::SystemDevice => self.text("System default", "Domyślne urządzenie systemowe"),
             Label::AbsentDevice => self.text("not connected", "niepodłączone"),
             Label::DevicesInCall => self.text(
                 "Join a voice channel to see your devices and mute people.",

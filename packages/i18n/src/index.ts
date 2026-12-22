@@ -456,7 +456,7 @@ export const pl: Record<keyof typeof en, string> = {
   auditOutcomeUnknown: "Wynik niepotwierdzony. Zmiana mogła zostać wprowadzona.",
   auditOutcomeFailed: "Nie wykonano",
   moderationSaved: "Akcja moderacyjna zapisana.",
-  confirmBan: "Zablokować tego uczestnika? Jego bieżące połączenie zostanie zamknięte.",
+  confirmBan: "Zbanować tego uczestnika? Jego bieżące połączenie zostanie zamknięte.",
   cancel: "Anuluj",
   confirm: "Potwierdź",
   owner: "Właściciel",

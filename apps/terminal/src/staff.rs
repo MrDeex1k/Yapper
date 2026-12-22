@@ -212,7 +212,7 @@ pub(crate) async fn manage(
             Action::Search => {
                 let label = lang.text(
                     "Search nickname or account ID",
-                    "Szukaj po pseudonimie lub identyfikatorze konta",
+                    "Szukaj po nicku lub identyfikatorze konta",
                 );
                 match read_field(terminal, input, label, Edit::Name).await? {
                     Entry::Text(search) => {
@@ -499,11 +499,11 @@ fn root(
         .filter(|channel| Some(channel.id) != selected)
     {
         let kind = if channel.archived {
-            lang.text("Archived", "Zarchiwizowany")
+            lang.text("Archived", "Archiwalny")
         } else if matches!(channel.kind, Kind::Voice) {
-            lang.text("Voice", "Głosowy")
+            lang.text("Voice channel", "Kanał głosowy")
         } else {
-            lang.text("Text", "Tekstowy")
+            lang.text("Text channel", "Kanał tekstowy")
         };
         choices.push(item(
             format!("{kind} · {}", safe_text(&channel.name)),
@@ -610,7 +610,7 @@ fn channel_actions(member: &Membership, channel: &Channel, lang: Language) -> Ve
 fn ordering(options: &mut Vec<Choice>, path: &str, index: usize, count: usize, lang: Language) {
     if index > 0 {
         options.push(change(
-            lang.text("Move up", "Przenieś w górę"),
+            lang.text("Move up", "Przesuń w górę"),
             format!("{path}/move"),
             Method::POST,
             json!({"direction":-1}),
@@ -619,7 +619,7 @@ fn ordering(options: &mut Vec<Choice>, path: &str, index: usize, count: usize, l
     }
     if index + 1 < count {
         options.push(change(
-            lang.text("Move down", "Przenieś w dół"),
+            lang.text("Move down", "Przesuń w dół"),
             format!("{path}/move"),
             Method::POST,
             json!({"direction":1}),
