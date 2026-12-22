@@ -176,14 +176,17 @@ export function createVoiceController(
   }
 
   async function open(version: number, channel: string | null, resumeIdentity?: string) {
-    if (active) {
-      const previous = active;
-      active = null;
-      await stop(previous);
-      if (previous.grant.identity !== resumeIdentity) await release(previous.grant.identity);
-    }
+    const previous = active;
+    active = null;
+    const stopped = previous && stop(previous);
+    // A new grant revokes the earlier identity, so only a missing grant needs a separate leave.
+    const releaseEarlier = async () => {
+      await stopped;
+      const earlier = new Set([previous?.grant.identity, resumeIdentity]);
+      for (const identity of earlier) if (identity) await release(identity);
+    };
     if (!channel || generation !== version || disposed) {
-      if (resumeIdentity) await release(resumeIdentity);
+      await releaseEarlier();
       return;
     }
     let grant: VoiceGrant;
@@ -203,9 +206,10 @@ export function createVoiceController(
         grant = await requestGrant();
       }
     } catch (e) {
-      if (resumeIdentity) await release(resumeIdentity);
+      await releaseEarlier();
       throw e;
     }
+    await stopped;
     if (generation !== version || disposed) {
       await release(grant.identity);
       return;

@@ -198,6 +198,7 @@ const sendMessage = mock(async (channelId: string, input: { requestId: string; b
   revision: 2,
 }));
 let useRealVoiceRequests = false;
+let beforeGrant: ((channelId?: string) => Promise<void>) | undefined;
 mock.module("../src/api", () => ({
   api: {
     ticket: async () => ({ ticket: "ticket" }),
@@ -223,6 +224,7 @@ async function fakeVoiceRequest(
     voiceRequests.push(
       `grant:${identity}${input.resumeIdentity ? `/resume:${input.resumeIdentity}` : ""}`,
     );
+    await beforeGrant?.(input.channelId);
     if (input.resumeIdentity && failNextResume) {
       failNextResume = false;
       throw new APIError("test_failure", 503);
@@ -1008,7 +1010,7 @@ test("leaving during voice connection does not display a connection error", asyn
   }
 });
 
-test("a rapid switch cancels the old room before issuing a new grant", async () => {
+test("a rapid switch closes the old room and leaves its identity to the new grant", async () => {
   voiceRequests = [];
   activeRooms = new Set();
   peakRooms = 0;
@@ -1026,7 +1028,6 @@ test("a rapid switch cancels the old room before issuing a new grant", async () 
     await Promise.all([first, another]);
     expect(voiceRequests.map((entry) => entry.split(":").slice(0, 3).join(":"))).toEqual([
       "grant:guest:first",
-      "leave:guest:first",
       "grant:guest:second",
     ]);
     expect(peakRooms).toBe(1);
@@ -1034,6 +1035,52 @@ test("a rapid switch cancels the old room before issuing a new grant", async () 
     await controller.leave();
     expect(activeRooms.size).toBe(0);
   } finally {
+    controller.dispose();
+  }
+});
+
+test("a switch without a new grant releases the earlier identity", async () => {
+  voiceRequests = [];
+  activeRooms = new Set();
+  const controller = createVoiceController(() => {});
+  try {
+    await controller.join("first");
+    const earlier = voiceRequests[0]?.slice("grant:".length);
+    beforeGrant = async () => {
+      throw new APIError("test_failure", 503);
+    };
+    await controller.join("second");
+    expect(voiceRequests).toHaveLength(3);
+    expect(voiceRequests[2]).toBe(`leave:${earlier}`);
+    expect(activeRooms.size).toBe(0);
+  } finally {
+    beforeGrant = undefined;
+    controller.dispose();
+  }
+});
+
+test("leaving during a switch keeps no room or identity", async () => {
+  voiceRequests = [];
+  activeRooms = new Set();
+  const requested = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  const controller = createVoiceController(() => {});
+  try {
+    await controller.join("first");
+    beforeGrant = () => {
+      requested.resolve();
+      return answer.promise;
+    };
+    const change = controller.join("second");
+    await requested.promise;
+    const leave = controller.leave();
+    answer.resolve();
+    await Promise.all([change, leave]);
+    const latest = voiceRequests[1]?.slice("grant:".length);
+    expect(voiceRequests.slice(2)).toEqual([`leave:${latest}`]);
+    expect(activeRooms.size).toBe(0);
+  } finally {
+    beforeGrant = undefined;
     controller.dispose();
   }
 });
