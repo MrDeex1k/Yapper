@@ -33,7 +33,13 @@ Use both files on subsequent `up`, `restart`, `logs` and `down` commands. Do not
 
 Open these server firewall ports and preserve the port numbers through any host NAT. Clients using TURN/TLS need outbound TCP 443; the server still needs UDP connectivity for relayed traffic. The 128-port relay pool is an initial operational bound, not a capacity claim. The overlay allows four concurrent allocations per participant; revisit pool size, matching port mappings and the per-participant quota during measured capacity/reconnect testing. Private, loopback, link-local and multicast TURN peers retain LiveKit's default denial policy.
 
-Caddy manages the application hostname's certificate as before. The operator must obtain and renew the separate TURN certificate; no automatic TURN certificate renewal is implemented. Replace both PEM files in the mounted directory and restart LiveKit during the documented maintenance window to load them. Active voice connections are interrupted. Test renewed certificate validity and a relay connection before returning the server to service. Never disable client TLS validation to accommodate an invalid certificate.
+Caddy manages the application hostname's certificate as before. It also obtains and renews a certificate for the TURN hostname through the HTTP challenge on TCP 80. LiveKit reads PEM files only when it starts, so `turn-certificate` copies a newer certificate to `YAPPER_TURN_CERT_DIR` and restarts LiveKit. It does nothing while the installed certificate is valid for longer. A restart interrupts active voice connections.
+
+```sh
+node scripts/operations.ts turn-certificate --turn --project yapper --env-file .env
+```
+
+On a new installation LiveKit cannot start without the files. Create the empty directory, start `tls-router` and `ingress` with `docker compose … up -d --no-deps tls-router ingress`, wait for the certificate in the ingress log, run the command, and then start everything. The `yapper-turn-certificate` units in [`deploy/systemd`](../deploy/systemd) repeat the command every week. You can also supply your own certificate: replace both PEM files and restart LiveKit. Test renewed certificate validity and a relay connection before returning the server to service. Never disable client TLS validation to accommodate an invalid certificate.
 
 See the [LiveKit 1.14.1 TURN listener and peer policy](https://github.com/livekit/livekit/blob/v1.14.1/pkg/service/turn.go), the [LiveKit 1.14.1 configuration](https://github.com/livekit/livekit/blob/v1.14.1/config-sample.yaml), and the [HAProxy 3.5 configuration](https://docs.haproxy.org/3.5/configuration.html).
 
@@ -51,6 +57,8 @@ Use a Linux host with Docker and Compose 2.24.4 or newer. Build for the host arc
 2. Allow TCP 80/443 and 7881 and UDP 443 and 7882. PostgreSQL 5432, AUTH 3001, Go 8080, and LiveKit signaling 7880 stay on the private Compose network. Use the TURN overlay above for additional ports and certificate requirements.
 3. Run `docker compose --env-file .env up -d --build --wait`. PostgreSQL creates two separate databases and roles. Compose runs each service migration before starting its dependent service. Open the configured HTTPS origin and supply the one-time setup token locally. A configured installation rejects reuse of that token.
 4. Check `GET /api/v1/health` through the trusted HTTPS origin. Sign in, join as a guest, send a message, and verify voice and any configured TURN path with a real client. Use the diagnostics command below to check dependent services.
+
+Each container has a memory limit: 1 GiB for PostgreSQL and LiveKit, 512 MiB for Go and AUTH, and 256 MiB for the ingress. The [20-person rehearsal](evidence/stage-3-automated.md) peaked at about 330 MiB in all containers together. Set the `YAPPER_*_MEMORY` values from the environment template to raise a limit.
 
 Set `YAPPER_AUTH_IMAGE`, `YAPPER_SERVER_IMAGE`, and `YAPPER_INGRESS_IMAGE` to release-specific references and retain the corresponding images or reproducible source. Record the installed source revision and all image IDs. The Web client is served by the same installation.
 
@@ -102,12 +110,29 @@ node scripts/operations.ts scheduled-backup --project yapper --env-file .env --k
 
 The units in [`deploy/systemd`](../deploy/systemd) run this command every night at 04:00 host time and the [installation check](#installation-check) every five minutes. Adjust the user, paths, and overlay flags, and use one account for both units, because the operator lock belongs to an account. Copy the units to `/etc/systemd/system`, then run `systemctl enable --now yapper-backup.timer yapper-check.timer`. The backup directory must belong to that account with mode `0700`, and the account needs access to Docker. The archives stay on the same host, so copy them elsewhere as described above.
 
-## Manual update and rollback
+## Update and rollback
 
-1. Announce downtime and block public access at the host firewall or upstream proxy. Keep access available from the operator's test client for HTTPS and voice. Take a verified backup with `--leave-stopped`. Record the old and new source revisions and image IDs. The backup timestamp is the recovery point.
-2. On the new release checkout, keep the existing project and original environment. Build or load the selected image set. Run `docker compose run --rm --no-deps auth-migrate` and then `docker compose run --rm --no-deps server-migrate` with the same project, environment and overlays. Keep the public services stopped until both commands pass. The server migration is one transaction, so a failure leaves the previous schema in place. An older release refuses a newer database with `database schema is newer than this release`. Restore the backup to go back.
-3. Run `docker compose up -d --wait` with the same arguments while the public access block is in place. Check diagnostics, sign-in, guest continuity, chat, and voice from the operator's client. Confirm that an ordinary client still cannot reach the public ingress, then lift the block after the smoke checks pass.
-4. If a migration fails or the checks require rollback, keep public access blocked and the failed instance stopped. Before restoring a TURN project on the same host, run `docker compose down` for the failed project while retaining its named volumes. This releases the fixed TURN subnet for the clean project. Restore with the corresponding old revision and image set. Confirm the restored snapshot before reopening traffic. The restored state omits writes made after the archived recovery point.
+Run `update` from the checkout of the installed release. Fetch the new revision first and name it with `--to`. Use the same overlay flags as for a backup.
+
+```sh
+git fetch
+node scripts/operations.ts update --project yapper --env-file .env --to <revision> /protected/before-update
+```
+
+The command does the following:
+
+1. It checks that the checkout is clean, that the new revision contains the installed one, that the new release accepts the environment file, and that the PostgreSQL major version stays the same.
+2. It names the running images `<project>-<service>:before-update-<revision>` and builds the new release in a temporary checkout. The application keeps running, and a failed build changes nothing for users.
+3. It stops the application and writes a backup, as `backup --leave-stopped` does. The backup is the recovery point. `--recipient` encrypts it. If the backup fails, the application starts again.
+4. It switches the checkout to the new revision, migrates both databases, starts the services, and checks them.
+
+If step 4 fails, the application stays stopped and the command prints the backup, the previous revision, and the image names. Public traffic returns as soon as an update succeeds. To test a release before users reach it, block public access at the host firewall and keep it open for your own client. Then check sign-in, guest continuity, chat, and voice, and lift the block. Remove old `before-update` images when you no longer need them.
+
+To go back after a failed update:
+
+1. Run `git checkout --detach <previous revision>`. Tag each `before-update` image with the name that Compose uses for that service, for example `yapper-server:0.1.0-dev`.
+2. Run `docker compose up -d --no-build --wait` with the original arguments. Each server migration run is one transaction, so a failed migration leaves the previous schema in place and the previous release starts.
+3. If the server reports `database schema is newer than this release`, restore the backup instead. Before restoring a TURN project on the same host, run `docker compose down` for the failed project and keep its named volumes. This releases the fixed TURN subnet. The restored state omits writes made after the backup.
 
 A major PostgreSQL version change requires restoring logical dumps into a compatible fresh version. Never point a newer major version at an older version's data directory.
 

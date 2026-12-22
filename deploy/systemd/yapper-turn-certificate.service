@@ -1,0 +1,11 @@
+# Only for an installation with the TURN overlay. Adjust the paths and the user.
+[Unit]
+Description=Install the renewed TURN certificate of Yapper
+After=docker.service
+
+[Service]
+Type=oneshot
+User=yapper
+WorkingDirectory=/opt/yapper
+UMask=0077
+ExecStart=/usr/bin/node scripts/operations.ts turn-certificate --turn --project yapper --env-file .env

@@ -2,6 +2,8 @@
   import proxy.d/*
 }
 
+import certificates.d/*
+
 {$YAPPER_DOMAIN} {
   import site.d/*
   encode zstd gzip

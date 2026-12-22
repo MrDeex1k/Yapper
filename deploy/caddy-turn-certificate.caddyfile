@@ -1,0 +1,10 @@
+# Keeps a certificate for the TURN hostname. HAProxy sends port 443 of that hostname to
+# LiveKit, so only the HTTP challenge on port 80 can reach Caddy.
+{$YAPPER_TURN_DOMAIN} {
+  tls {
+    issuer acme {
+      disable_tlsalpn_challenge
+    }
+  }
+  respond 404
+}

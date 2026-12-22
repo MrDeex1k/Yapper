@@ -32,6 +32,7 @@ x-server-environment: &server-environment
 services:
   postgres:
     logging: *local-logging
+    mem_limit: ${YAPPER_POSTGRES_MEMORY:-1g}
     image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     restart: unless-stopped
     environment:
@@ -60,6 +61,7 @@ services:
     logging: *local-logging
     image: ${YAPPER_AUTH_IMAGE:-yapper-auth:0.1.0-dev}
     build: { context: ., target: auth }
+    mem_limit: ${YAPPER_AUTH_MEMORY:-512m}
     restart: unless-stopped
     environment: *auth-environment
     depends_on:
@@ -84,6 +86,7 @@ services:
     logging: *local-logging
     image: ${YAPPER_SERVER_IMAGE:-yapper-server:0.1.0-dev}
     build: { context: ., target: server }
+    mem_limit: ${YAPPER_SERVER_MEMORY:-512m}
     restart: unless-stopped
     environment: *server-environment
     depends_on:
@@ -100,6 +103,7 @@ services:
       start_interval: 500ms
   livekit:
     logging: *local-logging
+    mem_limit: ${YAPPER_LIVEKIT_MEMORY:-1g}
     image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     restart: unless-stopped
     environment:
@@ -132,6 +136,7 @@ services:
     logging: *local-logging
     image: ${YAPPER_INGRESS_IMAGE:-yapper-ingress:0.1.0-dev}
     build: { context: ., target: ingress }
+    mem_limit: ${YAPPER_INGRESS_MEMORY:-256m}
     restart: unless-stopped
     environment:
       YAPPER_DOMAIN: ${YAPPER_DOMAIN:?Required}

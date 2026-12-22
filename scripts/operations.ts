@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { X509Certificate, createHash } from "node:crypto";
+import { X509Certificate, createHash, createPrivateKey } from "node:crypto";
 import {
   closeSync,
   createReadStream,
@@ -9,6 +9,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   rmdirSync,
   statSync,
@@ -36,6 +37,7 @@ const { values, positionals } = parseArgs({
     recipient: { type: "string" },
     identity: { type: "string" },
     "leave-stopped": { type: "boolean" },
+    to: { type: "string" },
     keep: { type: "string", default: "14" },
     "max-backup-age": { type: "string", default: "26" },
   },
@@ -72,11 +74,11 @@ const maintenance = [
   ...(values.turn ? ["tls-router", "turn-proxy"] : []),
 ];
 let envFile = resolve(values["env-file"]);
-function deploymentEnvironment() {
+function deploymentEnvironment(checkout = root) {
   const env = { ...process.env };
   // Compose gives the shell precedence over --env-file. Keep Docker client
   // settings, but resolve deployment values entirely from the selected file.
-  const sources = [...files.map((file) => join(root, file)), envFile];
+  const sources = [...files.map((file) => join(checkout, file)), envFile];
   for (const path of sources) {
     const source = readFileSync(path, "utf8");
     for (const [, braced, bare] of source.matchAll(/\$(?:\{([A-Za-z_]\w*)|([A-Za-z_]\w*))/g)) {
@@ -86,15 +88,16 @@ function deploymentEnvironment() {
   }
   return env;
 }
-const compose = (...args: string[]) => [
+const composeIn = (checkout: string, ...args: string[]) => [
   "compose",
   "--project-name",
   project,
   "--env-file",
   envFile,
-  ...files.flatMap((file) => ["-f", file]),
+  ...files.flatMap((file) => ["-f", join(checkout, file)]),
   ...args,
 ];
+const compose = (...args: string[]) => composeIn(root, ...args);
 const docker = (...args: string[]) =>
   execFileSync("docker", args, {
     cwd: root,
@@ -102,6 +105,12 @@ const docker = (...args: string[]) =>
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
+const git = (...args: string[]) =>
+  execFileSync("git", args, {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 const services = () =>
   docker(...compose("ps", "--services", "--status", "running"))
     .trim()
@@ -125,6 +134,7 @@ type Manifest = {
 
 type ComposeService = {
   image?: string;
+  build?: unknown;
   command?: string[] | null;
   environment?: Record<string, string | null>;
   volumes?: { source: string; target: string }[];
@@ -442,7 +452,9 @@ function transferDatabase(
   }
 }
 
-async function backup(destination: string, recipient?: string) {
+type AfterBackup = "resume" | "leave-stopped";
+
+async function backup(destination: string, recipient?: string, after: AfterBackup = "resume") {
   if (recipient) {
     const probe = spawnSync("age", ["--encrypt", "--recipient", recipient], {
       input: "",
@@ -528,7 +540,7 @@ async function backup(destination: string, recipient?: string) {
         transferDatabase(directory, db, "list");
         await setImmediate(undefined, { signal });
       }
-      if (needsResume && !values["leave-stopped"]) {
+      if (needsResume && after === "resume") {
         docker(...compose("start", ...paused));
         needsResume = false;
       }
@@ -590,6 +602,173 @@ async function restore(directory: string) {
   console.info(
     "Restored both databases. Start the verified image revision with the archived environment.",
   );
+}
+
+const postgresMajor = (model: { services: Record<string, ComposeService> }) =>
+  /:(\d+)/.exec(model.services.postgres?.image ?? "")?.[1];
+
+/** Replaces the running release with another source revision after a verified backup. */
+async function update(destination: string, target: string) {
+  const previous = git("rev-parse", "HEAD");
+  let next: string;
+  try {
+    next = git("rev-parse", "--verify", "--end-of-options", target + "^{commit}");
+  } catch {
+    throw new Error("The source revision was not found. Fetch it first");
+  }
+  if (next === previous) throw new Error("The checkout already uses this revision");
+  if (git("status", "--porcelain", "--untracked-files=no"))
+    throw new Error("Commit or remove the source changes before an update");
+  if (git("rev-list", "--count", next + ".." + previous) !== "0")
+    throw new Error("The new revision does not contain the installed one");
+  if (existsSync(destination)) throw new Error("Provide a new backup directory");
+  const installed = sourceConfiguration();
+
+  await withInterruption("Update", async (signal) => {
+    const parent = mkdtempSync(join(tmpdir(), "yapper-update-"));
+    const checkout = join(parent, "source");
+    try {
+      git("worktree", "add", "--detach", checkout, next);
+      const env = deploymentEnvironment(checkout);
+      const read = spawnSync("docker", composeIn(checkout, "config", "--format", "json"), {
+        cwd: checkout,
+        env,
+        encoding: "utf8",
+      });
+      if (read.status !== 0)
+        throw new Error(
+          "The new release rejects the environment file. Compare it with the new .env.example",
+        );
+      const model = JSON.parse(read.stdout) as { services: Record<string, ComposeService> };
+      if (postgresMajor(model) !== postgresMajor(installed))
+        throw new Error(
+          "The new release needs another PostgreSQL major version. Move the data by dump",
+        );
+      // The build can take over an image name, so the running images get names of their own.
+      for (const [service, { image, build }] of Object.entries(installed.services)) {
+        if (!image || !build || migrationServices.includes(service)) continue;
+        const id = docker(...compose("ps", "--quiet", "--all", service)).trim();
+        if (!id) throw new Error("The " + service + " service has no container");
+        docker(
+          "tag",
+          docker("inspect", "--format", "{{.Image}}", id).trim(),
+          rollbackImage(service, previous),
+        );
+      }
+      console.info("Building the new release. The current one keeps running.");
+      const build = spawnSync("docker", composeIn(checkout, "build"), {
+        cwd: checkout,
+        env,
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      signal.throwIfAborted();
+      if (build.status !== 0)
+        throw new Error("The new release could not be built. The current one keeps running");
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+      git("worktree", "prune");
+    }
+  });
+
+  console.info("Stopping the application for the backup.");
+  await backup(destination, values.recipient, "leave-stopped");
+
+  await withInterruption("Update", async (signal) => {
+    try {
+      git("checkout", "--detach", next);
+    } catch {
+      docker(...compose("start", ...maintenance));
+      throw new Error(
+        "Git could not switch to the new revision, so the installed release was started again",
+      );
+    }
+    try {
+      console.info("Migrating the databases and starting the new release.");
+      docker(...compose("up", "-d", "--no-build", "--remove-orphans", "--wait"));
+      signal.throwIfAborted();
+      const problems = serviceProblems();
+      if (problems.length > 0) throw new Error(problems.map(({ message }) => message).join(". "));
+    } catch {
+      // Traffic must not reach a release that did not start completely.
+      try {
+        docker(...compose("stop", ...maintenance));
+      } catch {
+        console.error("The application could not be stopped. Stop it before you restore.");
+      }
+      throw new Error(
+        [
+          "The update failed and the application is stopped.",
+          "Backup: " + destination,
+          "Previous revision: " + previous,
+          "Previous images: " + rollbackImage("<service>", previous),
+          "Follow the rollback steps in docs/operations.md.",
+        ].join("\n"),
+      );
+    }
+  });
+  console.info("Updated from " + previous + " to " + next + ".");
+}
+
+const rollbackImage = (service: string, revision: string) =>
+  project + "-" + service + ":before-update-" + revision.slice(0, 12);
+
+/** Hands the certificate that Caddy renews for the TURN hostname over to LiveKit. */
+function renewTurnCertificate() {
+  const model = JSON.parse(docker(...compose("config", "--format", "json"))) as {
+    services: Record<string, ComposeService>;
+  };
+  const domain = model.services.ingress?.environment?.YAPPER_TURN_DOMAIN;
+  const directory = model.services.livekit?.volumes?.find(
+    ({ target }) => target === "/turn-certs",
+  )?.source;
+  if (!domain || !directory)
+    throw new Error("The TURN hostname or certificate directory is missing");
+  let pem: string;
+  try {
+    pem = docker(
+      ...compose(
+        "exec",
+        "-T",
+        "ingress",
+        "sh",
+        "-c",
+        'crt=$(ls -t /data/caddy/certificates/*/"$1"/"$1".crt | head -n 1) && cat "$crt" "${crt%.crt}.key"',
+        "sh",
+        domain,
+      ),
+    );
+  } catch {
+    throw new Error("Caddy has no certificate for the TURN hostname yet. Check the ingress log");
+  }
+  const split = pem.search(/-----BEGIN [A-Z ]*PRIVATE KEY-----/);
+  if (split < 0) throw new Error("Caddy returned no private key for the TURN hostname");
+  const [chain, key] = [pem.slice(0, split), pem.slice(split)];
+  const certificate = new X509Certificate(chain);
+  if (
+    !certificate.checkHost(domain) ||
+    !certificate.checkPrivateKey(createPrivateKey(key)) ||
+    Date.parse(certificate.validTo) <= Date.now()
+  )
+    throw new Error("The certificate from Caddy does not fit the TURN hostname");
+  const chainPath = join(directory, "fullchain.pem");
+  if (existsSync(chainPath)) {
+    const current = new X509Certificate(readFileSync(chainPath));
+    if (Date.parse(current.validTo) >= Date.parse(certificate.validTo)) {
+      console.info("The TURN certificate is current.");
+      return;
+    }
+  }
+  for (const [name, content] of [
+    ["privkey.pem", key],
+    ["fullchain.pem", chain],
+  ] as const) {
+    const path = join(directory, name);
+    writeFileSync(path + ".new", content, { mode: 0o600 });
+    renameSync(path + ".new", path);
+  }
+  // LiveKit reads the files only when it starts.
+  if (services().includes("livekit")) docker(...compose("restart", "livekit"));
+  console.info("Installed the TURN certificate valid until " + certificate.validTo + ".");
 }
 
 function recoverOwner() {
@@ -917,7 +1096,7 @@ try {
   if (values.smoke && values.pqc) throw new Error("The HTTP smoke profile cannot use public PQC");
   if (
     values.recipient !== undefined &&
-    (!["backup", "scheduled-backup"].includes(command ?? "") ||
+    (!["backup", "scheduled-backup", "update"].includes(command ?? "") ||
       !/^age1pq1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(values.recipient))
   ) {
     throw new Error("Use --recipient with a backup and supply a hybrid age recipient");
@@ -925,6 +1104,8 @@ try {
   if (values.identity !== undefined && command !== "unseal-backup") {
     throw new Error("Use --identity with unseal-backup");
   }
+  if ((values.to !== undefined) !== (command === "update"))
+    throw new Error("Use --to with update and name the new source revision");
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error("Invalid Compose project name");
   const count = (name: "keep" | "max-backup-age") => {
     if (!/^[1-9]\d{0,4}$/.test(values[name]))
@@ -935,7 +1116,19 @@ try {
   switch (command) {
     case "backup":
       if (!directory) throw new Error("Provide a new backup directory");
-      await withOperatorLock(() => backup(directory, values.recipient));
+      await withOperatorLock(() =>
+        backup(directory, values.recipient, values["leave-stopped"] ? "leave-stopped" : "resume"),
+      );
+      break;
+    case "update": {
+      const target = values.to;
+      if (!directory || !target) throw new Error("Provide a new backup directory and --to");
+      await withOperatorLock(() => update(directory, target));
+      break;
+    }
+    case "turn-certificate":
+      if (!values.turn) throw new Error("Use turn-certificate with --turn");
+      await withOperatorLock(renewTurnCertificate);
       break;
     case "scheduled-backup": {
       if (!directory) throw new Error("Provide the directory that keeps scheduled backups");
@@ -973,7 +1166,7 @@ try {
       break;
     default:
       throw new Error(
-        "Expected backup, scheduled-backup, check, unseal-backup, verify, restore, recover-owner or diagnostics",
+        "Expected backup, scheduled-backup, update, turn-certificate, check, unseal-backup, verify, restore, recover-owner or diagnostics",
       );
   }
 } catch (error) {
