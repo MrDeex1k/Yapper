@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Message } from "@yapper/api";
 import { APIError } from "./api";
 import { retryDelay, subscribeEvents, type ConnectionState } from "./events";
@@ -50,6 +50,11 @@ export function useConversation(
     if (!paused) session.current?.show(channelId);
   }, [channelId, paused, participantId, refreshCommunity]);
 
+  const refresh = useCallback(
+    (changedChannelId: string) => session.current?.refresh(changedChannelId),
+    [],
+  );
+  const loadOlder = useCallback(() => session.current?.loadOlder(), []);
   const historyReady = history !== null || channelId === "";
   return {
     ...(history ?? emptyHistory),
@@ -61,9 +66,9 @@ export function useConversation(
     /** Channels with messages from other people since they were last open in this session. */
     unread,
     reconnect: () => setStatus("connecting"),
-    refresh: (changedChannelId: string) => session.current?.refresh(changedChannelId),
+    refresh,
     sent: (message: Message) => session.current?.sent(message),
-    loadOlder: () => session.current?.loadOlder(),
+    loadOlder,
   };
 }
 

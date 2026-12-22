@@ -455,14 +455,14 @@ function Conversation({
       document.getElementById("server-tools-toggle")?.focus();
     }
   }
-  function moderate(target: string) {
+  const moderate = useCallback((target: string) => {
     setModerationTarget((previous) => ({ id: target, request: previous.request + 1 }));
     setPanel("moderation");
-  }
-  function updateModerationNotice(notice: ModerationNotice | null) {
+  }, []);
+  const updateModerationNotice = useCallback((notice: ModerationNotice | null) => {
     if (notice === null) setError(null);
     setModerationNotice(notice);
-  }
+  }, []);
   function switchChannel(nextChannelId: string) {
     closeChannels();
     if (nextChannelId === channelId) return;

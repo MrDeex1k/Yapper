@@ -1,4 +1,12 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Hash, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
@@ -20,7 +28,8 @@ const dayFormatters = {
 /** Older messages load by themselves when this little is left above the visible ones. */
 const loadOlderPx = 300;
 
-export function MessageHistory({
+/** Memoized, because speaking changes in a call redraw the workspace several times a second. */
+export const MessageHistory = memo(function MessageHistory({
   items,
   user,
   locale,
@@ -125,7 +134,7 @@ export function MessageHistory({
       ))}
     </section>
   );
-}
+});
 
 type Action = { kind: "edit"; body: string; revision: number } | { kind: "delete" };
 
@@ -134,7 +143,7 @@ function validEdit(body: string) {
   return length >= 1 && length <= 2000;
 }
 
-function MessageRow({
+const MessageRow = memo(function MessageRow({
   message,
   locale,
   own,
@@ -282,7 +291,7 @@ function MessageRow({
       </div>
     </article>
   );
-}
+});
 
 function MessageActionForm({
   form,

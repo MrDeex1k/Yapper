@@ -794,13 +794,17 @@ test("a change read without changes does not render the messages again", async (
   try {
     await open("a");
     await act(async () => TestSocket.last.emit("ready"));
-    const { messages } = view.current;
+    const { messages, refresh, loadOlder } = view.current;
     const before = renders();
     calls.length = 0;
     await act(async () => TestSocket.last.emit("messages.changed", { channelId: "a" }));
     expect(calls).toEqual(["a"]);
     expect(renders()).toBe(before);
     expect(view.current.messages).toBe(messages);
+    // The memoized history is drawn again only if what it receives changes.
+    await open("b");
+    expect(view.current.refresh).toBe(refresh);
+    expect(view.current.loadOlder).toBe(loadOlder);
   } finally {
     await close();
   }
