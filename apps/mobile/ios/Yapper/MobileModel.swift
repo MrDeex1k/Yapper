@@ -5,6 +5,7 @@ import AVFAudio
 #endif
 import Foundation
 import LiveKit
+import Network
 import Security
 import SwiftUI
 #if os(iOS)
@@ -75,6 +76,11 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     @Published private var volumes: [String: Double] = [:]
     private let mic = MicrophoneIntent()
     private var micCommand: Task<Void, Never>?
+    /// Reasons why others cannot hear this microphone now.
+    private enum Gap { case connection, background, audioInterruption }
+    private var gaps: Set<Gap> = []
+    private let network = NWPathMonitor()
+    private var route: (online: Bool, interface: String?)?
 
     override init() {
         let settings = SessionStore()
@@ -92,9 +98,58 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         super.init()
         client.observe { [weak self] state in
             guard let self else { return }
+            #if os(iOS)
+            if (self.state.voice != nil) != (state.voice != nil) {
+                UIApplication.shared.isIdleTimerDisabled = state.voice != nil
+            }
+            #endif
             self.state = state
             if state.connectionProblem != nil && room != nil { closeVoice(failed: false) }
         }
+        client.resume()
+        watchConnectivity()
+    }
+
+    private func watchConnectivity() {
+        network.pathUpdateHandler = { [weak self] path in
+            let next = (online: path.status == .satisfied, interface: path.availableInterfaces.first?.name)
+            Task { @MainActor in self?.routeChanged(to: next) }
+        }
+        network.start(queue: .main)
+        #if os(iOS)
+        observe(UIApplication.didEnterBackgroundNotification) { model, _ in model.beginGap(.background) }
+        observe(UIApplication.didBecomeActiveNotification) { model, _ in
+            model.client.foregrounded()
+            // The system does not always announce the end of an interruption.
+            model.endGaps([.background, .audioInterruption])
+        }
+        observe(AVAudioSession.interruptionNotification) { model, type in
+            if type == AVAudioSession.InterruptionType.began.rawValue { model.beginGap(.audioInterruption) }
+            else { model.endGaps([.audioInterruption]) }
+        }
+        #else
+        observe(NSApplication.didBecomeActiveNotification) { model, _ in model.client.foregrounded() }
+        observe(NSWorkspace.didWakeNotification, in: NSWorkspace.shared.notificationCenter) { model, _ in model.client.foregrounded() }
+        #endif
+    }
+
+    private func observe(_ name: Notification.Name, in center: NotificationCenter = .default,
+                         _ handle: @escaping @MainActor (CommunityModel, UInt?) -> Void) {
+        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+            #if os(iOS)
+            let interruption = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            #else
+            let interruption: UInt? = nil
+            #endif
+            MainActor.assumeIsolated { if let self { handle(self, interruption) } }
+        }
+    }
+
+    private func routeChanged(to next: (online: Bool, interface: String?)) {
+        defer { route = next }
+        // The first report only describes the network that the app started with.
+        guard let route, next.online, !route.online || route.interface != next.interface else { return }
+        client.networkAvailable()
     }
 
     func text(_ key: String) -> String { appleText(language, key) }
@@ -105,7 +160,7 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     }
 
     func joinVoice(_ channel: Channel) {
-        guard state.voice?.channel.id != channel.id, !state.busy else { return }
+        guard state.voice?.channel.id != channel.id, !state.joiningVoice else { return }
         leaveVoice()
         client.requestVoice(channel: channel) { [weak self] in self?.startVoice($0, recovery: false) }
     }
@@ -154,9 +209,38 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     #endif
 
     private func setMicrophone(_ enabled: Bool) {
-        guard let session = room else { return }
+        guard room != nil else { return }
         mic.update(enabled: enabled)
-        guard micCommand == nil else { return }
+        applyMicrophone()
+    }
+
+    /// Mutes while others cannot hear this microphone. It returns by itself only after a short gap.
+    private func beginGap(_ gap: Gap) {
+        guard let room else { return }
+        gaps.insert(gap)
+        #if os(macOS)
+        let held = UserDefaults.standard.bool(forKey: "foregroundPushToTalk")
+        #else
+        let held = false
+        #endif
+        mic.interrupt(now: Self.now, live: !held && room.localParticipant.isMicrophoneEnabled())
+        applyMicrophone()
+    }
+
+    private func endGaps(_ ended: Set<Gap>) {
+        guard let room, !gaps.isDisjoint(with: ended) else { return }
+        gaps.subtract(ended)
+        // A moderator can mute the participant during the gap.
+        if gaps.isEmpty && mic.resume(now: Self.now) && canUseMicrophone && room.localParticipant.permissions.canPublish {
+            setMicrophone(true)
+        }
+    }
+
+    /// Milliseconds on a clock that also runs while the device sleeps.
+    private static var now: Int64 { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000) }
+
+    private func applyMicrophone() {
+        guard let session = room, micCommand == nil else { return }
         micCommand = Task {
             defer { if room === session { micCommand = nil } }
             while room === session && !Task.isCancelled {
@@ -254,6 +338,7 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         grant = nil
         connection?.cancel()
         connection = nil
+        gaps = []
         mic.update(enabled: false)
         micCommand?.cancel()
         micCommand = nil
@@ -267,11 +352,12 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
             guard self.room === room else { return }
             if state == .reconnecting {
                 self.endConnectedPeriod()
-                self.setMicrophone(false)
+                self.beginGap(.connection)
             } else if state == .connected && self.established {
                 self.connectedAt = self.connectedAt ?? .now
             }
             self.refreshVoice(room)
+            if state == .connected { self.endGaps([.connection]) }
         }
     }
 

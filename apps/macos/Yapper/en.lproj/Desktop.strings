@@ -48,7 +48,7 @@
 "grantModerator" = "Grant moderator role";
 "holdSpace" = "Hold Space to talk";
 "inputDevice" = "Microphone";
-"invalid_invitation" = "The invitation is invalid or expired.";
+"invalid_invitation" = "This invitation code is invalid, expired, or already used.";
 "invalid_message" = "Enter a message of up to 2,000 characters.";
 "invalid_nickname" = "Enter a nickname with 1–32 characters.";
 "invalid_request" = "Check the entered values.";
@@ -164,3 +164,14 @@
 "searchRoles" = "Search eligible accounts";
 "allRoles" = "All roles";
 "audit:remove_from_voice" = "Removed from voice channel";
+"resetPassword" = "Reset password";
+"newPassword" = "New password";
+"passwordResetNotice" = "This ends all current sessions of this account. Share the new password privately.";
+"invalid_password" = "Use a password with 12–128 characters.";
+"audit:reset_password" = "Moderator password reset";
+"channel_archived" = "This channel is archived. You can only read it.";
+"media_unavailable" = "The voice service is unavailable. Chat still works.";
+"setup_denied" = "The setup token is invalid or expired. Check your server.";
+"request_too_large" = "The sent data is too large.";
+"unsupported_media" = "The server did not accept this data format.";
+"unauthorized" = "Access denied. Sign in again.";

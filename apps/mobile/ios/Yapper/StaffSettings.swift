@@ -77,6 +77,7 @@ struct StaffSettings: View {
                             if pending.key == "mod:mute" || pending.key == "mod:unmute" {
                                 Text(t("forcedMuteScope"))
                             }
+                            if pending.key == "resetPassword" { Text(t("passwordResetNotice")) }
                             if pending.key == "moveCategory" {
                                 Button(t("uncategorized")) { submit(pending, values: [""]) }.frame(minHeight: 44)
                                 ForEach(model.state.membership?.categories ?? [], id: \.id) { category in

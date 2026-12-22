@@ -49,6 +49,9 @@ struct CommunityState {
     var connected = false
     var connectionProblem: String?
     var busy = false
+    var sending = false
+    var loadingOlder = false
+    var joiningVoice = false
     var error: String?
 }
 
@@ -60,12 +63,31 @@ protocol CredentialStore {
     func saveSetting(key: String, value: String)
 }
 
+/// Whether the user wants the microphone on, including its return after a short interruption.
 final class MicrophoneIntent {
+    private static let longestGap: Int64 = 10_000
     private(set) var enabled = false
     private(set) var revision = 0
+    private var returnBy: Int64?
+
+    /// Records a decision. It also cancels a pending return, so a mute during a gap stays.
     func update(enabled: Bool) {
         self.enabled = enabled
         revision += 1
+        returnBy = nil
+    }
+
+    /// Mutes for a gap. `live` tells whether others could hear this microphone until now.
+    func interrupt(now: Int64, live: Bool) {
+        let deadline = enabled && live ? now + Self.longestGap : returnBy
+        update(enabled: false)
+        returnBy = deadline
+    }
+
+    /// Ends the gap and tells whether the microphone should return.
+    func resume(now: Int64) -> Bool {
+        defer { returnBy = nil }
+        return returnBy.map { now <= $0 } ?? false
     }
 }
 

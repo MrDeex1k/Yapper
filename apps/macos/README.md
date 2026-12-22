@@ -13,6 +13,8 @@ open .tmp/mac-build/Build/Products/Debug/Yapper.app
 
 The sandbox permits outbound connections and the local socket bindings used by WebRTC ICE. macOS requests microphone permission when enabling capture. Enable **Push to talk** in **Audio settings**. Space activates foreground push-to-talk while the workspace has keyboard focus. Typing in chat and switching away release the shortcut.
 
+Yapper opens the last server again at launch. It keeps the unsent text of each channel until you quit, and it reconnects when the network returns or the Mac wakes. After a connection gap of up to 10 seconds, a microphone that was on returns by itself. After a longer gap, or in push-to-talk, it stays muted.
+
 Message text size is selectable in **Settings** and persists across launches. Local Debug and ad-hoc Release builds have been exercised on Apple Silicon. Clean-machine installation, notarization, and physical two-way audio remain open. See the [Stage 7 verification record](../../docs/evidence/stage-7-macos.md).
 
 ## Moving from Web
@@ -23,11 +25,11 @@ Select the same trusted HTTPS community used in Web. Staff sign in with their ex
 
 Use the ellipsis beside a channel in the sidebar for channel actions. In the active voice channel, use the ellipsis beside an eligible participant to force or lift microphone mute or remove them from that room.
 
-From the gear beside your name, open **Settings** for the full catalog in **Manage channels**, including archived channels. Owners can permanently delete channels and use **Members and roles** to find registered users by nickname or participant UUID and grant or revoke moderator access.
+From the gear beside your name, open **Settings** for the full catalog in **Manage channels**, including archived channels. Owners can permanently delete channels and use **Members and roles** to find registered users by nickname or participant UUID and grant or revoke moderator access. Owners can also set a new password for a moderator there; that signs the moderator out everywhere.
 
 ## Local chat smoke test
 
-Use an existing disposable, open-admission loopback server with a writable default text channel. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also checks origin normalization and message limits.
+Use an existing disposable, open-admission loopback server with a writable default text channel. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, and opening the last server again. It also checks origin normalization and message limits.
 
 ```sh
 mkdir -p .tmp
@@ -35,3 +37,5 @@ swiftc -parse-as-library apps/macos/Yapper/{CommunityClient,CommunityTransport,C
   apps/macos/Tests/CommunitySmoke.swift -o .tmp/mac-community-smoke
 .tmp/mac-community-smoke http://127.0.0.1:8090
 ```
+
+Add `--watch` to keep one guest connected and print each connection change. Pause or restart the disposable server meanwhile to check dead-connection detection and retries. Stop it with Ctrl+C.

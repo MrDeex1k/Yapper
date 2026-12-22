@@ -207,7 +207,7 @@ struct DesktopWorkspace: View {
                     }
                     .buttonStyle(.plain).background(active ? selectedSurface : .clear, in: .rect(cornerRadius: 7))
                     .accessibilityAddTraits(active ? .isSelected : [])
-                    .disabled(state.busy || state.connectionProblem != nil)
+                    .disabled(state.connectionProblem != nil || voice && state.joiningVoice)
                     ChannelStaffButton(channel: channel)
                     }
                     if voice, let call = state.voice, call.channel.id == channel.id {

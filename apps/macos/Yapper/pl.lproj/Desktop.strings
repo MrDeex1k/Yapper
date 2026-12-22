@@ -48,7 +48,7 @@
 "grantModerator" = "Nadaj rolę moderatora";
 "holdSpace" = "Przytrzymaj spację, aby mówić";
 "inputDevice" = "Mikrofon";
-"invalid_invitation" = "Zaproszenie jest nieprawidłowe lub wygasło.";
+"invalid_invitation" = "Ten kod zaproszenia jest nieprawidłowy, wygasł lub został już użyty.";
 "invalid_message" = "Wpisz wiadomość do 2000 znaków.";
 "invalid_nickname" = "Wpisz nick o długości od 1 do 32 znaków.";
 "invalid_request" = "Sprawdź wprowadzone wartości.";
@@ -164,3 +164,14 @@
 "searchRoles" = "Szukaj kont uprawnionych do zmiany roli";
 "allRoles" = "Wszystkie role";
 "audit:remove_from_voice" = "Usunięto z kanału głosowego";
+"resetPassword" = "Zresetuj hasło";
+"newPassword" = "Nowe hasło";
+"passwordResetNotice" = "Zakończy to wszystkie bieżące sesje tego konta. Nowe hasło przekaż prywatnie.";
+"invalid_password" = "Użyj hasła o długości od 12 do 128 znaków.";
+"audit:reset_password" = "Zresetowano hasło moderatora";
+"channel_archived" = "Ten kanał jest zarchiwizowany. Możesz go tylko czytać.";
+"media_unavailable" = "Usługa głosowa jest niedostępna. Czat nadal działa.";
+"setup_denied" = "Token konfiguracji jest nieprawidłowy lub wygasł. Sprawdź swój serwer.";
+"request_too_large" = "Wysłane dane są za duże.";
+"unsupported_media" = "Serwer nie przyjął tego formatu danych.";
+"unauthorized" = "Odmowa dostępu. Zaloguj się ponownie.";

@@ -188,7 +188,7 @@ struct Workspace: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(state.busy || state.connectionProblem != nil)
+                .disabled(state.connectionProblem != nil || voice && state.joiningVoice)
                 .accessibilityAddTraits(active ? .isSelected : [])
                 ChannelStaffButton(channel: channel)
                 }
@@ -227,19 +227,22 @@ struct Chat: View {
     @State private var draft = ""
     @State private var editing: Message?
     @State private var confirming: Message?
-    @State private var initialScroll = true
-    @State private var isAtBottom = true
+    @State private var sentCount = 0
     @State private var editBody = ""
     var composerFocused: FocusState<Bool>.Binding
 
     private var state: CommunityState { model.state }
     private var actionsAllowed: Bool { !state.busy && state.connectionProblem == nil }
+    private var mayCompose: Bool { !state.sending && state.connectionProblem == nil }
     private func t(_ key: String) -> String { model.text(key) }
 
     var body: some View {
         VStack(spacing: 0) {
             if let channel = state.channel, let messages = state.messages, !messages.isEmpty || state.hasOlder {
-                history(messages, channel: channel)
+                Timeline(messages: messages, hasOlder: state.hasOlder, loadingOlder: state.loadingOlder || state.connectionProblem != nil,
+                         olderTitle: t("loadOlder"), sentCount: sentCount, loadOlder: model.client.loadOlder) {
+                    messageRow($0, channel: channel)
+                }.id(channel.id)
             } else {
                 empty
             }
@@ -260,7 +263,7 @@ struct Chat: View {
             } else if state.channel != nil {
                 Rectangle().fill(divider).frame(height: 1)
                 HStack(spacing: 4) {
-                    TextField(t("messagePlaceholder"), text: $draft,
+                    TextField(t("messagePlaceholder"), text: Binding(get: { draft }, set: updateDraft),
                               prompt: Text(t("messagePlaceholder")).foregroundStyle(muted), axis: .vertical)
                         #if os(macOS)
                         .textFieldStyle(.plain)
@@ -272,13 +275,15 @@ struct Chat: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(composerFocused.wrappedValue ? accent : controlLine))
                         .disabled(state.connectionProblem != nil)
                     SymbolButton(symbol: "arrow.right", title: t("send"), color: accent,
-                                 enabled: validChatMessage(draft) && actionsAllowed, action: sendDraft)
+                                 enabled: validChatMessage(draft) && mayCompose, action: sendDraft)
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: state.channel?.id) {
-            draft = ""; editing = nil; confirming = nil; initialScroll = true
+        .onChange(of: state.channel?.id, initial: true) {
+            draft = state.channel.map { model.client.draft(channelId: $0.id) } ?? ""
+            editing = nil
+            confirming = nil
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             NavigationStack {
@@ -315,10 +320,23 @@ struct Chat: View {
         } message: { _ in Text(t("confirmMessageDelete")) }
     }
 
+    private func updateDraft(_ body: String) {
+        draft = body
+        if let channel = state.channel { model.client.saveDraft(channelId: channel.id, body: body) }
+    }
+
     private func sendDraft() {
-        guard actionsAllowed, validChatMessage(draft) else { return }
+        guard mayCompose, validChatMessage(draft), let channel = state.channel?.id else { return }
         let sent = draft
-        model.client.send(body: sent) { success in if appleBool(success) && draft == sent { draft = "" } }
+        model.client.send(body: sent) { success in
+            let succeeded = appleBool(success)
+            // Both clients answer on the main thread.
+            MainActor.assumeIsolated {
+                guard succeeded, model.state.channel?.id == channel else { return }
+                if draft == sent { draft = "" }
+                sentCount += 1
+            }
+        }
     }
 
     private var empty: some View {
@@ -336,35 +354,6 @@ struct Chat: View {
             }
         }.multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 20)
-    }
-
-    private func history(_ messages: [Message], channel: Channel) -> some View {
-        GeometryReader { viewport in
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 9) {
-                        if state.hasOlder {
-                            Button(t("loadOlder"), action: model.client.loadOlder).frame(maxWidth: .infinity, minHeight: 44)
-                                .disabled(!actionsAllowed)
-                        }
-                        ForEach(messages, id: \.id) { message in
-                            messageRow(message, channel: channel)
-                        }
-                        Color.clear.frame(height: 1).id("latest")
-                            .onAppear { isAtBottom = true }
-                            .onDisappear { isAtBottom = false }
-                    }.padding(.horizontal, 14).padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottomLeading)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: messages.last?.id, initial: true) {
-                    if initialScroll || isAtBottom {
-                        reader.scrollTo("latest", anchor: .bottom)
-                        initialScroll = false
-                    }
-                }
-            }
-        }
     }
 
     private func messageRow(_ message: Message, channel: Channel) -> some View {
@@ -402,5 +391,60 @@ struct Chat: View {
     private func messageDate(_ timestamp: String) -> Date? {
         (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
             ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
+    }
+}
+
+/// The messages of one channel. Its identity is the channel, so every visit starts at the newest message.
+private struct Timeline<Row: View>: View {
+    let messages: [Message]
+    let hasOlder: Bool
+    let loadingOlder: Bool
+    let olderTitle: String
+    let sentCount: Int
+    let loadOlder: () -> Void
+    @ViewBuilder let row: (Message) -> Row
+    @State private var isAtBottom = true
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 9) {
+                        if hasOlder {
+                            Button(olderTitle, action: loadOlder).frame(maxWidth: .infinity, minHeight: 44)
+                                .disabled(loadingOlder)
+                        }
+                        ForEach(messages, id: \.id) { message in
+                            row(message)
+                        }
+                        Color.clear.frame(height: 1).id("latest")
+                            .onAppear { isAtBottom = true }
+                            .onDisappear { isAtBottom = false }
+                    }.padding(.horizontal, 14).padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottomLeading)
+                }
+                // At the bottom, the newest message stays visible when the keyboard or the channel list takes space.
+                .defaultScrollAnchor(.bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: messages.first?.id) { previous, _ in
+                    // Older messages arrive above, so keep the message that was the first one in place.
+                    if let previous, messages.contains(where: { $0.id == previous }) { reader.scrollTo(previous, anchor: .top) }
+                }
+                .onChange(of: messages.last?.id, initial: true) { previous, latest in
+                    if previous == latest || isAtBottom { reader.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: sentCount) { reader.scrollTo("latest", anchor: .bottom) }
+                .onChange(of: viewport.size.height) {
+                    // Before iOS 18, the default anchor ignores a change of the viewport itself,
+                    // and a scroll during the keyboard animation ends in the wrong place.
+                    if #available(iOS 18, *) { return }
+                    guard isAtBottom else { return }
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        reader.scrollTo("latest", anchor: .bottom)
+                    }
+                }
+            }
+        }
     }
 }

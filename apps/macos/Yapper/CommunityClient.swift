@@ -3,6 +3,14 @@ import Foundation
 
 @MainActor
 final class CommunityClient {
+    /// A connection has this long to deliver its first event.
+    private static let openingLimit = Duration.seconds(15)
+    /// Connections that end sooner keep the growing delay, so a flapping server is not hammered.
+    private static let stablePeriod = Duration.seconds(10)
+    private static let keptHistories = 20
+    private static let serverRestart = "server_restart"
+    private static let lastServer = "lastServer"
+
     struct Session {
         let id = UUID()
         let origin, cookie: String
@@ -16,11 +24,23 @@ final class CommunityClient {
     private var token: (sessionID: UUID, value: String, expires: ContinuousClock.Instant)?
     private var eventLoop: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
-    private var history: Task<Void, Error>?
+    private var attempt = 0
+    private var waiting = false
+    // The continuous clock also counts the time while the Mac sleeps.
+    private var readyAt: ContinuousClock.Instant?
+    private var lastDataAt = ContinuousClock.now
+    private var silence: Duration?
+    private var memberSync: Task<Void, Never>?
+    private var memberSyncID: UUID?
+    private var memberStale = false
+    private var memberWaiting = false
+    private var memberFailures = 0
     private var latestMembershipRead = UUID()
-    private var historyID = UUID()
-    private var before: Int64 = 0
-    private var revision: Int64?
+    /// Ordered from the least to the most recently opened channel.
+    private var histories: [History] = []
+    private var history: History?
+    private var drafts: [String: String] = [:]
+    private var unreachableServer: String?
     private var grant: VoiceGrant?
     private var voiceID = UUID()
     private var observer: ((CommunityState) -> Void)?
@@ -36,16 +56,32 @@ final class CommunityClient {
     func observe(_ update: @escaping (CommunityState) -> Void) { observer = update; update(state) }
 
     func action(_ work: @escaping () async throws -> Void) {
-        guard !state.busy else { return }
-        state.busy = true
+        if !state.busy { perform(\.busy, work) }
+    }
+
+    /// Marks only its own kind of work, so sending or loading does not block the other actions.
+    @discardableResult
+    private func perform(_ mark: WritableKeyPath<CommunityState, Bool>, while current: @escaping () -> Bool = { true },
+                         _ work: @escaping () async throws -> Void) -> Task<Void, Never> {
+        state[keyPath: mark] = true
         state.error = nil
-        Task {
-            defer { state.busy = false }
+        return Task {
+            defer { if current() { state[keyPath: mark] = false } }
             do { try await work() }
-            catch is CancellationError { }
-            catch { state.error = (error as? ServiceError)?.code ?? "network_error" }
+            catch where Self.isCancellation(error) { }
+            catch { state.error = Self.code(error) }
         }
     }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    private static func isDenied(_ error: Error) -> Bool {
+        (error as? ServiceError).map { [401, 403].contains($0.status) } ?? false
+    }
+
+    private static func code(_ error: Error) -> String { (error as? ServiceError)?.code ?? "network_error" }
 
     private func cookieName(_ origin: String, staff: Bool) -> String {
         if staff { return (origin.hasPrefix("https:") ? "__Secure-" : "") + "better-auth.session_token" }
@@ -56,26 +92,48 @@ final class CommunityClient {
         !secret.isEmpty && secret.utf8.count <= 4096 && secret.utf8.allSatisfy { (33...126).contains($0) && ![34,44,59,92].contains($0) }
     }
 
-    func connect(address: String) {
+    /// Returns to the last used server when the app starts.
+    func resume() {
+        guard state.origin.isEmpty,
+              let origin = store.readSetting(key: Self.lastServer) ?? state.savedServers.first?.origin, !origin.isEmpty else { return }
         action { [self] in
-            let origin = try CommunityTransport.origin(address, debugLoopback: debugLoopback)
-            let data = try await transport.exchange(origin, "/api/v1/state").0
-            let installation = try JSONDecoder().decode(Installation.self, from: data)
-            guard installation.configured else { throw ServiceError("setup_required") }
-            reset()
-            state.origin = origin
-            state.installation = installation
-            state.savedServers = Array(([SavedServer(name: installation.name, origin: origin)] + state.savedServers.filter { $0.origin != origin }).prefix(20))
-            store.saveSetting(key: "servers", value: String(decoding: try JSONEncoder().encode(state.savedServers), as: UTF8.self))
-            for staff in [true, false] {
-                let key = (staff ? "staff:" : "guest:") + origin
-                guard let secret = store.readSecret(key: key), validSecret(secret) else { continue }
-                do {
-                    try await activate(Session(origin: origin, cookie: cookieName(origin, staff: staff) + "=" + secret, staff: staff))
-                    return
-                } catch let error as ServiceError where [401,403].contains(error.status) && !["participant_banned","ip_blocked"].contains(error.code) {
-                    if staff && error.status == 401 { store.removeSecret(key: key) }
+            do { try await open(origin) }
+            catch {
+                if !(error is ServiceError) && !Self.isCancellation(error) { unreachableServer = origin }
+                throw error
+            }
+        }
+    }
+
+    func connect(address: String) { action { try await self.open(address) } }
+
+    private func open(_ address: String) async throws {
+        unreachableServer = nil
+        let origin = try CommunityTransport.origin(address, debugLoopback: debugLoopback)
+        let data = try await transport.exchange(origin, "/api/v1/state").0
+        let installation = try JSONDecoder().decode(Installation.self, from: data)
+        guard installation.configured else { throw ServiceError("setup_required") }
+        reset()
+        state.origin = origin
+        state.installation = installation
+        state.savedServers = Array(([SavedServer(name: installation.name, origin: origin)] + state.savedServers.filter { $0.origin != origin }).prefix(20))
+        store.saveSetting(key: "servers", value: String(decoding: try JSONEncoder().encode(state.savedServers), as: UTF8.self))
+        store.saveSetting(key: Self.lastServer, value: origin)
+        for staff in [true, false] {
+            let key = (staff ? "staff:" : "guest:") + origin
+            guard let secret = store.readSecret(key: key), validSecret(secret) else { continue }
+            do {
+                try await activate(Session(origin: origin, cookie: cookieName(origin, staff: staff) + "=" + secret, staff: staff))
+                return
+            } catch let error as ServiceError where [401,403].contains(error.status) && !["participant_banned","ip_blocked"].contains(error.code) {
+                if staff && error.status == 401 { store.removeSecret(key: key) }
+            } catch {
+                if ((error as? ServiceError)?.status ?? 500) >= 500 {
+                    // The saved identity still works later, so do not ask for a new one.
+                    state.origin = ""
+                    state.installation = nil
                 }
+                throw error
             }
         }
     }
@@ -141,6 +199,7 @@ final class CommunityClient {
         let member = try await JSONDecoder().decode(Membership.self, from: request("/api/v1/me", using: owner))
         session = owner
         apply(member)
+        attempt = 0
         startEvents(owner)
     }
 
@@ -149,8 +208,7 @@ final class CommunityClient {
         let channel = member.channels.first { $0.id == state.channel?.id }
             ?? member.channels.first { $0.kind == "text" && !$0.archived }
             ?? member.channels.first { $0.kind == "text" }
-        if channel?.id != state.channel?.id { clearHistory() }
-        state.channel = channel
+        if channel?.id != state.channel?.id { show(channel) } else { state.channel = channel }
     }
 
     func refreshMembership() async throws {
@@ -163,151 +221,323 @@ final class CommunityClient {
 
     private func startEvents(_ owner: Session) {
         eventLoop?.cancel()
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        waiting = false
         eventLoop = Task {
             while !Task.isCancelled && session?.id == owner.id {
-                do {
-                    struct Ticket: Decodable { let ticket: String }
-                    let ticket = try await JSONDecoder().decode(Ticket.self, from: request("/api/v1/events/ticket", body: [:], using: owner))
-                    try Task.checkCancellation()
-                    let stream = try transport.events(origin: owner.origin, ticket: ticket.ticket)
-                    socket = stream
-                    stream.resume()
-                    defer { stream.cancel(with: .goingAway, reason: nil) }
-                    try await receive(stream, owner: owner)
-                } catch {
+                readyAt = nil
+                do { try await listen(owner) }
+                catch {
                     guard !Task.isCancelled, session?.id == owner.id else { return }
-                    state.connected = false
-                    if socket?.closeCode.rawValue == 4001 {
-                        state.connectionProblem = "kicked"
-                        cancelVoice()
-                        return
-                    }
-                    if let error = error as? ServiceError, [401,403].contains(error.status) {
-                        state.connectionProblem = error.code
-                        cancelVoice()
-                        return
-                    }
-                    try? await Task.sleep(for: .seconds(2))
+                    if Self.isDenied(error) { pause(owner, problem: Self.code(error)); return }
+                    // Everyone loses the connection at once during a restart, so spread the returns.
+                    if Self.code(error) == Self.serverRestart { attempt = max(attempt, 1) }
                 }
+                guard !Task.isCancelled, session?.id == owner.id else { return }
+                state.connected = false
+                if let readyAt, .now - readyAt >= Self.stablePeriod { attempt = 0 }
+                // Also reconcile while the event transport is unavailable.
+                refreshMember()
+                syncChat()
+                let delay = retryDelay(attempt)
+                attempt += 1
+                waiting = true
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { waiting = false }
             }
         }
     }
 
-    private func receive(_ stream: URLSessionWebSocketTask, owner: Session) async throws {
+    private func listen(_ owner: Session) async throws {
+        struct Ticket: Decodable { let ticket: String }
         struct Event: Decodable {
-            struct Payload: Decodable { let channelId: String? }
+            struct Payload: Decodable { let channelId: String?; let heartbeat: Int? }
             let version: Int
             let type: String
             let payload: Payload?
         }
-        while !Task.isCancelled && session?.id == owner.id {
-            let frame = try await stream.receive()
+        let ticket = try await JSONDecoder().decode(Ticket.self, from: request("/api/v1/events/ticket", body: [:], using: owner))
+        try Task.checkCancellation()
+        let stream = try transport.events(origin: owner.origin, ticket: ticket.ticket)
+        var watchdog: Task<Void, Never>?
+        func expectData(within limit: Duration?) {
+            watchdog?.cancel()
+            watchdog = limit.map { limit in
+                Task {
+                    try? await Task.sleep(for: limit)
+                    if !Task.isCancelled { stream.cancel() }
+                }
+            }
+        }
+        silence = nil
+        socket = stream
+        stream.resume()
+        expectData(within: Self.openingLimit)
+        defer {
+            watchdog?.cancel()
+            stream.cancel(with: .goingAway, reason: nil)
+        }
+        while session?.id == owner.id {
+            let frame: URLSessionWebSocketTask.Message
+            do { frame = try await stream.receive() }
+            catch {
+                switch stream.closeCode.rawValue {
+                case 4001: throw ServiceError("kicked", status: 403)
+                case 1012: throw ServiceError(Self.serverRestart)
+                default: throw error
+                }
+            }
+            try Task.checkCancellation()
             let data: Data
             switch frame {
             case .string(let text): data = Data(text.utf8)
             case .data(let bytes): data = bytes
             @unknown default: continue
             }
-            try Task.checkCancellation()
             guard let event = try? JSONDecoder().decode(Event.self, from: data), event.version == 1 else { continue }
-            switch event.type {
-            case "ready":
+            lastDataAt = .now
+            if event.type == "ready" {
+                // Older servers do not announce heartbeats, so their silence proves nothing.
+                silence = event.payload?.heartbeat.flatMap { $0 > 0 ? .milliseconds($0 * 2_500) : nil }
+                readyAt = .now
                 state.connectionProblem = nil
                 state.connected = true
-                try await refreshMembership()
-                try await syncChat()
-            case "catalog.changed", "members.changed":
-                try await refreshMembership()
-                try await syncChat()
+            }
+            expectData(within: silence)
+            switch event.type {
+            case "ready":
+                refreshMember()
+                syncChat()
+            case "catalog.changed", "members.changed": refreshMember()
             case "message.created", "messages.changed":
-                if event.payload?.channelId == nil || event.payload?.channelId == state.channel?.id { try await syncChat() }
+                if event.payload?.channelId == nil || event.payload?.channelId == state.channel?.id { syncChat() }
             default: break
             }
         }
     }
 
+    /// Stops all work until the user reconnects: the server ended this identity's access.
+    private func pause(_ owner: Session, problem: String) {
+        guard session?.id == owner.id else { return }
+        state.connected = false
+        state.connectionProblem = problem
+        cancelVoice()
+        stopMemberSync()
+        history?.cancel()
+        state.loadingOlder = false
+        eventLoop?.cancel()
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+    }
+
     func reconnect() {
         guard let owner = session, state.connectionProblem != nil, !state.busy else { return }
-        socket = nil
         state.connectionProblem = nil
+        attempt = 0
         startEvents(owner)
     }
 
-    private func clearHistory() {
-        history?.cancel()
-        history = nil
-        historyID = UUID()
-        before = 0
-        revision = nil
-        state.messages = nil
-        state.hasOlder = false
+    /// The Mac gained or changed its network. A connection from before cannot be trusted.
+    func networkAvailable() {
+        guard !retryUnreachable(), let owner = session, state.connectionProblem == nil else { return }
+        state.connected = false
+        startEvents(owner)
+    }
+
+    /// The app became active or the Mac woke up, so check the connection now.
+    func foregrounded() {
+        guard !retryUnreachable(), let owner = session, state.connectionProblem == nil else { return }
+        if state.connected {
+            guard let silence, .now - lastDataAt > silence / 2 else { return }
+            state.connected = false
+        } else if !waiting { return }
+        startEvents(owner)
+    }
+
+    private func retryUnreachable() -> Bool {
+        guard unreachableServer != nil, !state.busy else { return false }
+        resume()
+        return true
+    }
+
+    /// Reads the membership in the background. A failure is retried and keeps the live connection.
+    private func refreshMember() {
+        guard let owner = session else { return }
+        memberStale = true
+        if memberSync != nil && !memberWaiting { return }
+        stopMemberSync()
+        let id = UUID()
+        memberSyncID = id
+        memberSync = Task {
+            defer { if memberSyncID == id { stopMemberSync() } }
+            while memberStale && session?.id == owner.id && state.connectionProblem == nil {
+                memberStale = false
+                do {
+                    try await refreshMembership()
+                    memberFailures = 0
+                } catch {
+                    guard memberSyncID == id, !Task.isCancelled else { return }
+                    if Self.isDenied(error) { pause(owner, problem: Self.code(error)); return }
+                    memberStale = true
+                    memberWaiting = true
+                    memberFailures += 1
+                    try? await Task.sleep(for: retryDelay(memberFailures - 1, base: .seconds(2)))
+                    guard memberSyncID == id else { return }
+                    memberWaiting = false
+                }
+            }
+        }
+    }
+
+    private func stopMemberSync() {
+        memberSync?.cancel()
+        memberSync = nil
+        memberSyncID = nil
+        memberWaiting = false
     }
 
     func select(channel: Channel) {
-        guard !state.busy, state.connectionProblem == nil, channel.kind == "text", channel.id != state.channel?.id else { return }
-        clearHistory()
-        state.channel = channel
-        action { try await self.syncChat() }
+        guard state.connectionProblem == nil, channel.kind == "text", channel.id != state.channel?.id else { return }
+        show(channel)
     }
 
-    func loadOlder() { action { try await self.syncChat(older: true) } }
-
-    private func syncChat(older: Bool = false) async throws {
-        guard let channel = state.channel, state.connectionProblem == nil else { return }
-        let generation = historyID
-        let previous = history
-        let next = Task {
-            _ = await previous?.result
-            guard !Task.isCancelled, generation == historyID else { return }
-            try await readHistory(channel, older: older, generation: generation)
+    /// Opens a channel from memory at once and reads only what changed since the last visit.
+    private func show(_ channel: Channel?) {
+        history?.cancel()
+        history = channel.map { channel in histories.first { $0.channelId == channel.id } ?? History(channelId: channel.id) }
+        if let history {
+            histories.removeAll { $0 === history }
+            histories.append(history)
+            if histories.count > Self.keptHistories { histories.removeFirst() }
         }
-        history = next
-        try await next.value
+        var next = state
+        next.channel = channel
+        next.messages = history?.messages
+        next.hasOlder = (history?.before ?? 0) != 0
+        next.loadingOlder = false
+        state = next
+        syncChat()
     }
 
-    private func readHistory(_ channel: Channel, older: Bool, generation: UUID) async throws {
+    private func publish(_ source: History) {
+        guard source === history else { return }
+        var next = state
+        next.messages = source.messages
+        next.hasOlder = source.before != 0
+        state = next
+    }
+
+    private func syncChat() {
+        guard let target = history, let owner = session, state.connectionProblem == nil else { return }
+        target.stale = true
+        if target.sync != nil && !target.waiting { return }
+        target.stopSync()
+        let id = UUID()
+        target.syncID = id
+        target.sync = Task {
+            defer { if target.syncID == id { target.stopSync() } }
+            while target.stale {
+                target.stale = false
+                do {
+                    try await target.exclusively { try await self.readLatest(target, owner: owner) }
+                    target.failures = 0
+                    if target.reported != nil && state.error == target.reported { state.error = nil }
+                    target.reported = nil
+                } catch {
+                    guard target.syncID == id, !Task.isCancelled else { return }
+                    let denied = Self.isDenied(error)
+                    // A background refresh retries quietly, but an empty channel needs an explanation.
+                    if denied || target.messages == nil && target.reported == nil {
+                        target.reported = Self.code(error)
+                        state.error = target.reported
+                    }
+                    if denied { return }
+                    target.stale = true
+                    target.waiting = true
+                    target.failures += 1
+                    try? await Task.sleep(for: retryDelay(target.failures - 1, base: .seconds(2)))
+                    guard target.syncID == id else { return }
+                    target.waiting = false
+                }
+            }
+        }
+    }
+
+    private func readPage(_ target: History, owner: Session, before: Int64) async throws {
         struct Page: Decodable { let messages: [Message]; let before, revision: Int64 }
+        let path = "/api/v1/channels/\(pathSegment(target.channelId))/timeline?before=\(before)"
+        let page = try await JSONDecoder().decode(Page.self, from: request(path, using: owner))
+        try Task.checkCancellation()
+        var items = Dictionary(uniqueKeysWithValues: page.messages.map { ($0.id, $0) })
+        for message in target.messages ?? [] { items[message.id] = message }
+        target.before = page.before
+        if before == 0 { target.revision = page.revision }
+        target.messages = items.values.sorted { $0.sequence < $1.sequence }
+        publish(target)
+    }
+
+    private func readLatest(_ target: History, owner: Session) async throws {
         struct Change: Decodable { let id: String; let revision: Int64; let message: Message? }
         struct Changes: Decodable { let changes: [Change] }
-        let base = "/api/v1/channels/" + pathSegment(channel.id)
-        if revision == nil || older {
-            let page = try await JSONDecoder().decode(Page.self, from: request(base + "/timeline?before=\(older ? before : 0)"))
-            guard generation == historyID else { return }
-            var items = Dictionary(uniqueKeysWithValues: page.messages.map { ($0.id, $0) })
-            if older { for message in state.messages ?? [] { items[message.id] = message } }
-            else { revision = page.revision }
-            before = page.before
-            state.hasOlder = before != 0
-            state.messages = items.values.sorted { $0.sequence < $1.sequence }
-        }
-        while let cursor = revision, generation == historyID {
-            let changes = try await JSONDecoder().decode(Changes.self, from: request(base + "/messages/changes?after=\(cursor)")).changes
-            guard generation == historyID, let latest = changes.map(\.revision).max(), latest > cursor else { return }
-            var items = Dictionary(uniqueKeysWithValues: (state.messages ?? []).map { ($0.id, $0) })
+        if target.revision == nil { try await readPage(target, owner: owner, before: 0) }
+        while let cursor = target.revision {
+            let path = "/api/v1/channels/\(pathSegment(target.channelId))/messages/changes?after=\(cursor)"
+            let changes = try await JSONDecoder().decode(Changes.self, from: request(path, using: owner)).changes
+            try Task.checkCancellation()
+            guard let latest = changes.map(\.revision).max(), latest > cursor else { return }
+            var items = Dictionary(uniqueKeysWithValues: (target.messages ?? []).map { ($0.id, $0) })
             for change in changes where change.revision > (items[change.id]?.revision ?? -1) {
                 if let message = change.message {
-                    if message.sequence >= before { items[change.id] = message }
+                    if message.sequence >= target.before { items[change.id] = message }
                 } else { items.removeValue(forKey: change.id) }
             }
-            revision = latest
-            state.messages = items.values.sorted { $0.sequence < $1.sequence }
+            target.revision = latest
+            target.messages = items.values.sorted { $0.sequence < $1.sequence }
+            publish(target)
             if changes.count < 100 { return }
         }
     }
 
+    func loadOlder() {
+        guard let target = history, let owner = session, !state.loadingOlder, state.connectionProblem == nil, target.before != 0 else { return }
+        target.older = perform(\.loadingOlder, while: { target === self.history }) {
+            try await target.exclusively {
+                if target.before != 0 { try await self.readPage(target, owner: owner, before: target.before) }
+            }
+        }
+    }
+
+    private func draftKey(_ channelId: String) -> String { "\(state.origin):\(state.membership?.participant.id ?? ""):\(channelId)" }
+
+    /// Unsent text of one channel. It stays in memory only.
+    func draft(channelId: String) -> String { drafts[draftKey(channelId)] ?? "" }
+
+    func saveDraft(channelId: String, body: String) { drafts[draftKey(channelId)] = body.isEmpty ? nil : body }
+
+    /// Clears the channel's draft on success, unless it changed while the message was on its way.
     func send(body: String, completion: @escaping (Bool) -> Void) {
-        guard let channel = state.channel, let member = state.membership?.participant, !channel.archived, validChatMessage(body), state.connectionProblem == nil else { return }
-        action { [self] in
+        guard !state.sending, let target = history, let channel = state.channel, channel.id == target.channelId,
+              let member = state.membership?.participant, !channel.archived, validChatMessage(body), state.connectionProblem == nil else { return }
+        let draft = draftKey(channel.id)
+        let key = "pending:\(state.origin):\(member.id):\(channel.id)"
+        perform(\.sending) { [self] in
             let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = "pending:\(state.origin):\(member.id):\(channel.id)"
             let digest = Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
             let pending = store.readSetting(key: key)?.components(separatedBy: "|") ?? []
             let id = pending.count == 2 && pending[0] == digest ? pending[1].lowercased() : UUID().uuidString.lowercased()
             store.saveSetting(key: key, value: digest + "|" + id)
-            try await request("/api/v1/channels/\(pathSegment(channel.id))/messages", body: ["body": text, "requestId": id])
+            let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages", body: ["body": text, "requestId": id])
             store.saveSetting(key: key, value: "")
+            if drafts[draft]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[draft] = nil }
+            let sent = try? JSONDecoder().decode(Message.self, from: reply)
+            if let sent {
+                target.add(sent)
+                publish(target)
+            }
             completion(true)
-            try await syncChat()
+            // The event connection announces the message too and reads the changes before it.
+            if target === history && (sent == nil || !state.connected) { syncChat() }
         }
     }
 
@@ -317,7 +547,7 @@ final class CommunityClient {
             try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/edit",
                               body: ["body": body.trimmingCharacters(in: .whitespacesAndNewlines), "revision": message.revision])
             completion(true)
-            try await syncChat()
+            syncChat()
         }
     }
 
@@ -325,7 +555,7 @@ final class CommunityClient {
         guard let channel = state.channel, state.connectionProblem == nil else { return }
         action { [self] in
             try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/delete", body: [:])
-            try await syncChat()
+            syncChat()
         }
     }
 
@@ -336,22 +566,22 @@ final class CommunityClient {
 
     func recoverVoice(identity: String, start: @escaping (VoiceGrant) -> Void) {
         Task {
-            while state.busy && grant?.identity == identity { try? await Task.sleep(for: .milliseconds(30)) }
+            while state.joiningVoice && grant?.identity == identity { try? await Task.sleep(for: .milliseconds(30)) }
             if grant?.identity == identity, let channel = state.voice?.channel { openVoice(channel, resume: identity, start: start) }
         }
     }
 
     private func openVoice(_ channel: Channel, resume: String?, start: @escaping (VoiceGrant) -> Void) {
-        guard state.connectionProblem == nil, let owner = session else { return }
+        guard state.connectionProblem == nil, !state.joiningVoice, let owner = session else { return }
         let generation = UUID()
         voiceID = generation
-        action { [self] in
+        perform(\.joiningVoice) { [self] in
             var payload = ["channelId": channel.id]
             payload["resumeIdentity"] = resume
             do {
                 let incoming = try await JSONDecoder().decode(VoiceGrant.self, from: request("/api/v1/voice/grant", body: payload, using: owner))
                 guard generation == voiceID, incoming.channelId == channel.id, incoming.url == "ws" + owner.origin.dropFirst(4) + "/livekit" else {
-                    try await request("/api/v1/voice/leave", body: ["identity": incoming.identity], using: owner)
+                    _ = try? await request("/api/v1/voice/leave", body: ["identity": incoming.identity], using: owner)
                     if generation == voiceID { throw ServiceError("voice_error") }
                     return
                 }
@@ -408,7 +638,12 @@ final class CommunityClient {
         }
     }
 
-    func switchServer() { if !state.busy { reset() } }
+    func switchServer() {
+        guard !state.busy else { return }
+        store.saveSetting(key: Self.lastServer, value: "")
+        unreachableServer = nil
+        reset()
+    }
 
     private func reset() {
         eventLoop?.cancel()
@@ -417,7 +652,68 @@ final class CommunityClient {
         cancelVoice()
         session = nil
         token = nil
-        clearHistory()
+        stopMemberSync()
+        memberFailures = 0
+        history?.cancel()
+        history = nil
+        histories = []
         state = CommunityState(savedServers: state.savedServers, busy: state.busy)
     }
+}
+
+/// One text channel's loaded messages. They outlive the visit, so returning shows them at once.
+@MainActor
+private final class History {
+    let channelId: String
+    var messages: [Message]?
+    var revision: Int64?
+    var before: Int64 = 0
+    var sync: Task<Void, Never>?
+    var syncID: UUID?
+    var older: Task<Void, Never>?
+    var stale = false
+    var waiting = false
+    var failures = 0
+    var reported: String?
+    private var turn: Task<Void, Error>?
+
+    init(channelId: String) { self.channelId = channelId }
+
+    /// Page reads and change reads take turns, so a late page cannot restore a deleted message.
+    func exclusively(_ work: @escaping () async throws -> Void) async throws {
+        let previous = turn
+        let next = Task {
+            _ = await previous?.result
+            try Task.checkCancellation()
+            try await work()
+        }
+        turn = next
+        try await withTaskCancellationHandler { try await next.value } onCancel: { next.cancel() }
+    }
+
+    /// Shows a sent message before the event that announces it.
+    func add(_ message: Message) {
+        // Changes up to the known revision are applied already, possibly with its deletion.
+        guard let revision, message.revision > revision else { return }
+        messages = ((messages ?? []).filter { $0.id != message.id } + [message]).sorted { $0.sequence < $1.sequence }
+    }
+
+    func stopSync() {
+        sync?.cancel()
+        sync = nil
+        syncID = nil
+        waiting = false
+    }
+
+    func cancel() {
+        stopSync()
+        older?.cancel()
+        older = nil
+    }
+}
+
+/// Waits between half and all of a delay that doubles with every attempt.
+private func retryDelay(_ attempt: Int, base: Duration = .seconds(1)) -> Duration {
+    let ceiling = min(.seconds(30), base * (1 << min(attempt, 10)))
+    return ceiling * Double.random(in: 0.5...1)
 }

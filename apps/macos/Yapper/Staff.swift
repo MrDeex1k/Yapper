@@ -139,7 +139,9 @@ extension CommunityClient {
                                        option(person.banned ? "unban" : "ban", person.banned ? "mod:unban" : "mod:ban", person.id),
                                        option(person.micMuted ? "unmuteMember" : "muteMember", person.micMuted ? "mod:unmute" : "mod:mute", person.id)]
                             if person.canBlockIp && !person.ipBlocked { actions.append(option("banIp", "mod:banIp", person.id)) }
-
+                            if owner && person.registered {
+                                actions.append(option("resetPassword", "resetPassword", person.id, [StaffField(label: "newPassword", kind: "password")]))
+                            }
                         }
                         items.append(StaffItem(title: person.nickname, detail: t(person.role), actions: actions))
                     }
@@ -177,7 +179,13 @@ extension CommunityClient {
         case "retention":
             guard let days = Int(value), (0...36500).contains(days) else { completion(StaffResult(error: "invalid_request")); return }
             path = "message-retention"; body["days"] = days
-        case "provisionModerator": path = "moderators"; body = ["username": value, "password": values.dropFirst().first ?? ""]
+        case "provisionModerator", "resetPassword":
+            // Spaces belong to the password, so it is sent exactly as entered.
+            let password = values.last ?? ""
+            guard (12...128).contains(password.unicodeScalars.count) else { completion(StaffResult(error: "invalid_password")); return }
+            path = option.key == "resetPassword" ? "participants/\(id)/password" : "moderators"
+            body["password"] = password
+            if option.key == "provisionModerator" { body["username"] = value }
         case "newCategory": path = "categories"; body["name"] = value
         case "saveCategory": path = "categories/" + id; body["name"] = value
         case "categoryUp", "categoryDown": path = "categories/\(id)/move"; body["direction"] = option.key == "categoryUp" ? -1 : 1
