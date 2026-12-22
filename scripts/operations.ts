@@ -1,19 +1,24 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { X509Certificate, createHash } from "node:crypto";
 import {
   closeSync,
   createReadStream,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   rmSync,
   rmdirSync,
+  statSync,
+  statfsSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { connect } from "node:tls";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
@@ -30,6 +35,8 @@ const { values, positionals } = parseArgs({
     recipient: { type: "string" },
     identity: { type: "string" },
     "leave-stopped": { type: "boolean" },
+    keep: { type: "string", default: "14" },
+    "max-backup-age": { type: "string", default: "26" },
   },
 });
 const [command, archive, output] = positionals;
@@ -602,7 +609,230 @@ function recoverOwner() {
   if (result.status !== 0) throw new Error("Owner recovery failed");
 }
 
-function diagnostics() {
+// Only directories that this command names itself are candidates for removal.
+const scheduledName = new RegExp(
+  "^" + project + "-(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})Z$",
+);
+function scheduledBackups(directory: string) {
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && scheduledName.test(entry.name))
+    .map(({ name }) => ({ name, path: join(directory, name) }))
+    .filter(
+      ({ path }) =>
+        existsSync(join(path, manifestName)) || existsSync(join(path, manifestName + ".age")),
+    )
+    .map(({ name, path }) => ({
+      path,
+      createdAt: Date.parse(name.replace(scheduledName, "$1-$2-$3T$4:$5:$6Z")),
+    }))
+    .toSorted((a, b) => b.createdAt - a.createdAt);
+}
+
+async function scheduledBackup(directory: string, keep: number, recipient?: string) {
+  if (!existsSync(directory)) throw new Error("The backup directory does not exist");
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
+  const destination = join(directory, project + "-" + stamp);
+  if (existsSync(destination)) throw new Error("A backup with this timestamp already exists");
+  try {
+    await backup(destination, recipient);
+  } catch (error) {
+    // A partial copy would keep dumps and credentials that nothing removes later.
+    rmSync(destination, { recursive: true, force: true });
+    throw error;
+  }
+  // Old copies go only after the new one is complete.
+  const expired = scheduledBackups(directory).slice(keep);
+  for (const { path } of expired) rmSync(path, { recursive: true, force: true });
+  if (expired.length > 0) console.info("Removed " + expired.length + " expired backups");
+}
+
+type Problem = { key: string; message: string };
+const DAY = 24 * 60 * 60 * 1000;
+const CERTIFICATE_WARNING_DAYS = 14;
+const MIN_FREE_FRACTION = 0.1;
+const MIN_FREE_BYTES = 2 * 1024 ** 3;
+// A large disk has room left for backups and images even below the fraction.
+const AMPLE_FREE_BYTES = 20 * 1024 ** 3;
+
+function publicCertificateExpiry(domain: string) {
+  return new Promise<number>((done, fail) => {
+    // The expiry matters here. An untrusted certificate still reports one.
+    const socket = connect(
+      { host: "127.0.0.1", port: 443, servername: domain, rejectUnauthorized: false },
+      () => {
+        const { valid_to: expiry } = socket.getPeerCertificate();
+        socket.destroy();
+        done(Date.parse(expiry));
+      },
+    );
+    socket.setTimeout(5000, () => socket.destroy(new Error("Timed out")));
+    socket.once("error", fail);
+  });
+}
+
+function serviceProblems(): Problem[] {
+  const expected = docker(...compose("config", "--services"))
+    .trim()
+    .split(/\s+/)
+    .filter((service) => !migrationServices.includes(service));
+  const { inventory, checks } = collectDiagnostics();
+  const problems = expected.flatMap((service): Problem[] => {
+    const container = inventory.find((row) => row.service === service);
+    if (container?.state !== "running")
+      return [{ key: "service:" + service, message: "The " + service + " service is not running" }];
+    return container.health === "unhealthy"
+      ? [{ key: "service:" + service, message: "The " + service + " service is unhealthy" }]
+      : [];
+  });
+  // Running containers can still fail to reach each other.
+  if (problems.length === 0 && checks?.application?.ready !== true) {
+    const failed = ["database", "auth", "media"].filter(
+      (name) => checks?.application?.[name] === false,
+    );
+    problems.push({
+      key: "readiness",
+      message: "The application is not ready" + (failed.length ? ": " + failed.join(", ") : ""),
+    });
+  }
+  return problems;
+}
+
+async function certificateProblems(): Promise<Problem[]> {
+  const model = JSON.parse(docker(...compose("config", "--format", "json"))) as {
+    services: Record<string, ComposeService>;
+  };
+  const sources: { name: string; expiry: () => number | Promise<number> }[] = [];
+  const domain = model.services.ingress?.environment?.YAPPER_DOMAIN;
+  if (!values.smoke && domain)
+    sources.push({ name: "public", expiry: () => publicCertificateExpiry(domain) });
+  const file = (name: string, path: string) =>
+    sources.push({
+      name,
+      expiry: () => Date.parse(new X509Certificate(readFileSync(path)).validTo),
+    });
+  for (const [service, { volumes }] of Object.entries(model.services)) {
+    for (const { source, target } of volumes ?? []) {
+      if (target === "/turn-certs") file("TURN", join(source, "fullchain.pem"));
+      if (target === "/run/yapper-tls/" + service.replace(/-tls$/, ""))
+        file("internal " + service, join(source, "tls.crt"));
+      if (target === "/run/yapper-tls/ca.crt" && service === "server") file("internal CA", source);
+    }
+  }
+  const problems: Problem[] = [];
+  for (const { name, expiry } of sources) {
+    const key = "certificate:" + name;
+    try {
+      const days = Math.floor(((await expiry()) - Date.now()) / DAY);
+      if (Number.isNaN(days)) throw new Error("No expiry date");
+      if (days < CERTIFICATE_WARNING_DAYS)
+        problems.push({
+          key,
+          message:
+            "The " +
+            name +
+            " certificate " +
+            (days < 0 ? "expired" : "expires in " + days + " days"),
+        });
+    } catch {
+      problems.push({ key, message: "The " + name + " certificate could not be checked" });
+    }
+  }
+  return problems;
+}
+
+function diskProblems(backups?: string): Problem[] {
+  const dockerRoot = docker("info", "--format", "{{.DockerRootDir}}").trim();
+  const paths = new Set([
+    existsSync(dockerRoot) ? dockerRoot : root,
+    ...(backups ? [backups] : []),
+  ]);
+  return [...paths].flatMap((path) => {
+    const { bavail, blocks, bsize } = statfsSync(path);
+    const free = bavail * bsize;
+    if (
+      free >= AMPLE_FREE_BYTES ||
+      (free >= MIN_FREE_BYTES && bavail >= blocks * MIN_FREE_FRACTION)
+    )
+      return [];
+    const size = (free / 1024 ** 3).toFixed(1);
+    return [{ key: "disk:" + path, message: "Only " + size + " GiB is free at " + path }];
+  });
+}
+
+function backupProblems(directory: string, maxAgeHours: number): Problem[] {
+  const newest = scheduledBackups(directory)[0];
+  if (!newest) return [{ key: "backup", message: "No completed backup was found" }];
+  const hours = Math.floor((Date.now() - newest.createdAt) / (60 * 60 * 1000));
+  return hours < maxAgeHours
+    ? []
+    : [{ key: "backup", message: "The newest backup is " + hours + " hours old" }];
+}
+
+async function check(backups: string | undefined, maxAgeHours: number) {
+  const problems: Problem[] = [];
+  const inspect = async (key: string, run: () => Problem[] | Promise<Problem[]>) => {
+    try {
+      problems.push(...(await run()));
+    } catch {
+      problems.push({ key, message: "The " + key + " check failed to run" });
+    }
+  };
+  const lock = statSync(operatorLock, { throwIfNoEntry: false });
+  // Maintenance stops services on purpose. A lock left behind is a problem of its own.
+  if (!lock) await inspect("service", serviceProblems);
+  else if (Date.now() - lock.mtimeMs > 60 * 60 * 1000)
+    problems.push({
+      key: "lock",
+      message: "An operator command has held its lock for over an hour",
+    });
+  if (!lock) await inspect("certificate", certificateProblems);
+  await inspect("disk", () => diskProblems(backups));
+  if (backups) await inspect("backup", () => backupProblems(backups, maxAgeHours));
+  for (const { message } of problems) console.error(message);
+  if (problems.length > 0) process.exitCode = 1;
+  else console.info("All checks passed.");
+  const url = process.env.YAPPER_ALERT_URL;
+  if (url) await sendAlert(url, problems);
+}
+
+async function sendAlert(url: string, problems: Problem[]) {
+  // Report a change at once and repeat an unresolved problem daily.
+  const statePath = join(
+    process.env.STATE_DIRECTORY ?? tmpdir(),
+    "yapper-check-" + (process.getuid?.() ?? "host") + "-" + project + ".json",
+  );
+  let previous: { keys: string; sentAt: number } = { keys: "", sentAt: 0 };
+  try {
+    previous = JSON.parse(readFileSync(statePath, "utf8")) as typeof previous;
+  } catch {
+    // The first run has no state.
+  }
+  const keys = problems
+    .map(({ key }) => key)
+    .toSorted()
+    .join("\n");
+  if (keys === previous.keys && (keys === "" || Date.now() - previous.sentAt < DAY)) return;
+  const lines = problems.map(({ message }) => "- " + message);
+  const text = lines.length
+    ? "Yapper (" + project + ") needs attention:\n" + lines.join("\n")
+    : "Yapper (" + project + "): all checks pass again.";
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+      body: text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error("Rejected");
+  } catch {
+    // The URL can carry a token, so it stays out of the output.
+    throw new Error("The alert could not be delivered");
+  }
+  writeFileSync(statePath, JSON.stringify({ keys, sentAt: Date.now() }), { mode: 0o600 });
+}
+
+type Probe = { ready?: boolean } & Record<string, unknown>;
+function collectDiagnostics() {
   const statuses = docker(...compose("ps", "--all", "--format", "json")).trim();
   const containers = statuses
     ? statuses.split("\n").flatMap((row) => JSON.parse(row) as unknown)
@@ -616,7 +846,12 @@ function diagnostics() {
       image: typeof Image === "string" ? basename(Image) : "",
     };
   });
-  let checks: unknown = null;
+  let checks: {
+    application?: Probe;
+    auth?: Probe;
+    media?: Probe;
+    unavailable?: boolean;
+  } | null = null;
   if (services().some((service) => ["auth", "server", "livekit"].includes(service))) {
     try {
       checks = JSON.parse(
@@ -646,7 +881,7 @@ function diagnostics() {
         const protocol = process.env.AUTH_TLS_CERT_FILE ? "https:" : "http:";
         const [application, auth, media] = await Promise.all([
           read(protocol + "//server:8080/internal/diagnostics", {
-            ready: "boolean", database: "boolean", eventStreams: "number", activeGrants: "number",
+            ready: "boolean", database: "boolean", auth: "boolean", media: "boolean", eventStreams: "number", activeGrants: "number",
           }),
           read(protocol + "//auth:3001/readyz", { ready: "boolean" }),
           fetch(process.env.LIVEKIT_DIAGNOSTICS_URL ?? "http://livekit:7880/", { signal: AbortSignal.timeout(2500) }).then(
@@ -657,28 +892,26 @@ function diagnostics() {
       `,
           ),
         ),
-      );
+      ) as typeof checks;
     } catch {
       checks = { unavailable: true };
     }
   }
-  console.log(
-    JSON.stringify({ project, collectedAt: new Date().toISOString(), inventory, checks }, null, 2),
-  );
+  return { project, collectedAt: new Date().toISOString(), inventory, checks };
 }
 
+const operatorLock = join(tmpdir(), "yapper-ops-" + (process.getuid?.() ?? "host") + "-" + project);
 async function withOperatorLock(run: () => void | Promise<void>) {
-  const lock = join(tmpdir(), "yapper-ops-" + (process.getuid?.() ?? "host") + "-" + project);
   try {
-    mkdirSync(lock, { mode: 0o700 });
+    mkdirSync(operatorLock, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    throw new Error("Another operator command owns " + lock);
+    throw new Error("Another operator command owns " + operatorLock);
   }
   try {
     await run();
   } finally {
-    rmdirSync(lock);
+    rmdirSync(operatorLock);
   }
 }
 
@@ -687,19 +920,35 @@ try {
   if (values.smoke && values.pqc) throw new Error("The HTTP smoke profile cannot use public PQC");
   if (
     values.recipient !== undefined &&
-    (command !== "backup" || !/^age1pq1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(values.recipient))
+    (!["backup", "scheduled-backup"].includes(command ?? "") ||
+      !/^age1pq1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(values.recipient))
   ) {
-    throw new Error("Use --recipient with backup and supply a hybrid age recipient");
+    throw new Error("Use --recipient with a backup and supply a hybrid age recipient");
   }
   if (values.identity !== undefined && command !== "unseal-backup") {
     throw new Error("Use --identity with unseal-backup");
   }
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error("Invalid Compose project name");
+  const count = (name: "keep" | "max-backup-age") => {
+    if (!/^[1-9]\d{0,4}$/.test(values[name]))
+      throw new Error("--" + name + " must be a positive whole number");
+    return Number(values[name]);
+  };
   const directory = archive ? resolve(archive) : undefined;
   switch (command) {
     case "backup":
       if (!directory) throw new Error("Provide a new backup directory");
       await withOperatorLock(() => backup(directory, values.recipient));
+      break;
+    case "scheduled-backup": {
+      if (!directory) throw new Error("Provide the directory that keeps scheduled backups");
+      if (values["leave-stopped"]) throw new Error("A scheduled backup always resumes services");
+      const keep = count("keep");
+      await withOperatorLock(() => scheduledBackup(directory, keep, values.recipient));
+      break;
+    }
+    case "check":
+      await check(directory, count("max-backup-age"));
       break;
     case "unseal-backup":
       if (!directory || !output || !values.identity) {
@@ -723,11 +972,11 @@ try {
       await withOperatorLock(recoverOwner);
       break;
     case "diagnostics":
-      diagnostics();
+      console.log(JSON.stringify(collectDiagnostics(), null, 2));
       break;
     default:
       throw new Error(
-        "Expected backup, unseal-backup, verify, restore, recover-owner or diagnostics",
+        "Expected backup, scheduled-backup, check, unseal-backup, verify, restore, recover-owner or diagnostics",
       );
   }
 } catch (error) {

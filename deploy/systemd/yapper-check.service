@@ -1,0 +1,14 @@
+# Adjust the paths, the user, and the overlay flags to the installation.
+[Unit]
+Description=Check the Yapper installation
+After=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=yapper
+WorkingDirectory=/opt/yapper
+StateDirectory=yapper
+# Optional file with YAPPER_ALERT_URL=https://...
+EnvironmentFile=-/etc/yapper/alerts.env
+ExecStart=/usr/bin/node scripts/operations.ts check --project yapper --env-file .env /var/backups/yapper

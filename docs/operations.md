@@ -92,6 +92,16 @@ node scripts/operations.ts restore --project yapper-restore /protected/restored-
 
 Pass the same overlay flags to backup, unseal, and restore. Unseal validates decrypted checksums before returning a directory usable by restore. Accept encrypted archives from authenticated operator storage and retain access to old identities until their backups expire. Keep decrypted recovery material on a protected filesystem and remove it after the recovered installation has been configured.
 
+### Scheduled backups
+
+`scheduled-backup` writes a new `<project>-<UTC timestamp>` archive to an existing directory and then removes its own oldest archives beyond `--keep` (default 14). It leaves other directories and incomplete archives alone. A failed run deletes its partial copy and keeps every older archive. All `backup` rules apply, including `--recipient`, the overlay flags, and a short interruption of the services while both databases are dumped.
+
+```sh
+node scripts/operations.ts scheduled-backup --project yapper --env-file .env --keep 14 /var/backups/yapper
+```
+
+The units in [`deploy/systemd`](../deploy/systemd) run this command every night at 04:00 host time and the [installation check](#installation-check) every five minutes. Adjust the user, paths, and overlay flags, and use one account for both units, because the operator lock belongs to an account. Copy the units to `/etc/systemd/system`, then run `systemctl enable --now yapper-backup.timer yapper-check.timer`. The backup directory must belong to that account with mode `0700`, and the account needs access to Docker. The archives stay on the same host, so copy them elsewhere as described above.
+
 ## Manual update and rollback
 
 1. Announce downtime and block public access at the host firewall or upstream proxy. Keep access available from the operator's test client for HTTPS and voice. Take a verified backup with `--leave-stopped`. Record the old and new source revisions and image IDs. The backup timestamp is the recovery point.
@@ -117,6 +127,20 @@ Signing keys rotate lazily on token issuance after a 30-day lifetime. AUTH publi
 ## Diagnostics and request limits
 
 Run `node scripts/operations.ts diagnostics --project yapper --env-file .env` on the host. A temporary probe uses the installed AUTH image on the private network and queries Go, AUTH and LiveKit independently. The structured output contains Compose service state and image references, application database readiness, AUTH readiness, LiveKit reachability, active event streams and unrevoked voice grants. Save the output privately and review it before sharing. The export omits raw logs and credentials.
+
+### Installation check
+
+`check` prints one line for each problem and exits with status 1 when it finds any. Add the scheduled backup directory to check its newest archive as well.
+
+```sh
+node scripts/operations.ts check --project yapper --env-file .env /var/backups/yapper
+```
+
+It reports a stopped or unhealthy service, an application that cannot reach its database, AUTH, or LiveKit, a public, TURN, or internal certificate that expires within 14 days, less than 2 GiB of free disk space or less than both 10% and 20 GiB, and a newest backup older than `--max-backup-age` hours (default 26). Service checks wait while another operator command holds the lock; a lock older than one hour is reported.
+
+Set `YAPPER_ALERT_URL` in the process environment to receive a plain-text `POST` when the set of problems changes, once a day while it stays the same, and once when all checks pass again. The state file is kept in `STATE_DIRECTORY` or the temporary directory. The message names the project and the problems and carries no credentials. This check runs on the same host and cannot report that the host itself is down, so add an external probe of `GET /api/v1/health` if that matters.
+
+Containers report their own health to Compose. A dependency outage leaves the Go container healthy, because restarting it would not help, and appears in `check` and `diagnostics` instead.
 
 After origin and ingress-address validation, Go includes a generated `X-Request-ID` on application responses and records the matching ID, route template and status for rejected API POST requests, including media grants and guest admission. Inspect local logs using `docker compose logs --tail 100 server`. The Compose local log driver keeps three files of up to 10 MB per service before compression. Diagnostic HTTP endpoints are private. A `request failed` entry records each 503 response with its route, duration, and cause. A grant count measures authenticated approvals and can include a client that has yet to establish media.
 

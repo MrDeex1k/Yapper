@@ -43,9 +43,11 @@ services:
       - ./deploy/init-databases.sh:/docker-entrypoint-initdb.d/10-yapper.sh:ro
     healthcheck:
       test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U postgres]
-      interval: 3s
+      interval: 5s
       timeout: 3s
-      retries: 20
+      retries: 12
+      start_period: 60s
+      start_interval: 500ms
   auth-migrate:
     logging: *local-logging
     image: ${YAPPER_AUTH_IMAGE:-yapper-auth:0.1.0-dev}
@@ -68,6 +70,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+      start_period: 60s
+      start_interval: 500ms
   server-migrate:
     logging: *local-logging
     image: ${YAPPER_SERVER_IMAGE:-yapper-server:0.1.0-dev}
@@ -85,7 +89,15 @@ services:
     depends_on:
       server-migrate: { condition: service_completed_successfully }
       auth: { condition: service_healthy }
-      livekit: { condition: service_started }
+      livekit: { condition: service_healthy }
+    # Liveness only: a dependency outage must not mark the server itself as broken.
+    healthcheck:
+      test: [CMD, /yapper, healthcheck]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 500ms
   livekit:
     logging: *local-logging
     image: livekit/livekit-server:v1.14.0@sha256:b0d5e14b41154c43a4b0128f58f82be2aa2ed1eaddbc4bb9aec2913b4fc23df2
@@ -109,6 +121,13 @@ services:
     ports:
       - "7881:7881/tcp"
       - "7882:7882/udp"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:7880/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 500ms
   ingress:
     logging: *local-logging
     image: ${YAPPER_INGRESS_IMAGE:-yapper-ingress:0.1.0-dev}
@@ -121,7 +140,14 @@ services:
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
-      server: { condition: service_started }
+      server: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 500ms
 volumes:
   postgres-data:
   caddy-data:

@@ -742,8 +742,17 @@ expect(
   409,
   "owner account cannot be rebound",
 );
+const attemptSignIn = async (credentials: Schemas["ModeratorInput"]) => {
+  // AUTH allows three sign-ins per ten seconds from one address.
+  for (let attempt = 0; ; attempt++) {
+    const login = await call("/api/auth/sign-in/username", { body: credentials });
+    if (login.response.status !== 429 || attempt === 2) return login;
+    const wait = Number(login.response.headers.get("X-Retry-After")) || 10;
+    await new Promise((done) => setTimeout(done, wait * 1000));
+  }
+};
 const signIn = async (credentials: Schemas["ModeratorInput"]) => {
-  const login = await call("/api/auth/sign-in/username", { body: credentials });
+  const login = await attemptSignIn(credentials);
   expect(login.response.status, 200, `login of ${credentials.username}`);
   const cookie = login.response.headers
     .getSetCookie()
@@ -779,7 +788,7 @@ expect(
   "a password reset ends open sessions",
 );
 expect(
-  (await call("/api/auth/sign-in/username", { body: moderatorCredentials })).response.status,
+  (await attemptSignIn(moderatorCredentials)).response.status,
   401,
   "former moderator password",
 );
