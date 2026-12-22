@@ -50,11 +50,17 @@ pub(crate) enum Hint {
     Message {
         channel: Uuid,
         author: Option<Uuid>,
+        sequence: Option<i64>,
         /// Missing when the server is older and announces no previous revision.
         created: Option<Box<CreatedMessage>>,
     },
     /// Existing messages of the channel changed.
     Chat(Uuid),
+    /// The user read this channel up to a message, here or on another device.
+    Read {
+        channel: Uuid,
+        sequence: i64,
+    },
     Reconnecting,
     Removed(Error),
 }
@@ -211,6 +217,7 @@ fn parse_hint(text: &str) -> Option<Hint> {
     struct Payload {
         channel_id: Option<String>,
         author_id: Option<String>,
+        sequence: Option<i64>,
         heartbeat: Option<u64>,
     }
     let envelope: Envelope = serde_json::from_str(text).ok()?;
@@ -230,6 +237,7 @@ fn parse_hint(text: &str) -> Option<Hint> {
             Some(Hint::Message {
                 channel: payload.channel_id?.parse().ok()?,
                 author: payload.author_id.and_then(|author| author.parse().ok()),
+                sequence: payload.sequence,
                 created: CreatedMessage::deserialize(envelope.payload)
                     .ok()
                     .map(Box::new),
@@ -238,6 +246,13 @@ fn parse_hint(text: &str) -> Option<Hint> {
         "messages.changed" => {
             let channel = payload?.channel_id?;
             Some(Hint::Chat(channel.parse().ok()?))
+        }
+        "channel.read" => {
+            let payload = payload?;
+            Some(Hint::Read {
+                channel: payload.channel_id?.parse().ok()?,
+                sequence: payload.sequence?,
+            })
         }
         _ => None,
     }
@@ -252,7 +267,7 @@ mod tests {
         let channel = Uuid::new_v4();
         let author = Uuid::new_v4();
         let message = format!(
-            r#"{{"version":1,"type":"message.created","payload":{{"channelId":"{channel}","authorId":"{author}"}}}}"#
+            r#"{{"version":1,"type":"message.created","payload":{{"channelId":"{channel}","authorId":"{author}","sequence":3}}}}"#
         );
         let anonymous = format!(
             r#"{{"version":1,"type":"message.created","payload":{{"channelId":"{channel}"}}}}"#
@@ -276,6 +291,7 @@ mod tests {
                 Some(Hint::Message {
                     channel,
                     author: Some(author),
+                    sequence: Some(3),
                     created: None,
                 }),
             ),
@@ -284,6 +300,7 @@ mod tests {
                 Some(Hint::Message {
                     channel,
                     author: None,
+                    sequence: None,
                     created: None,
                 }),
             ),

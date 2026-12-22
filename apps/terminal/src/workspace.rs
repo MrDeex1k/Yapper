@@ -6,7 +6,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
-use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL};
+use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL, REPORT_DELAY, Unread};
 
 use crate::{
     api::{Change, CreatedMessage, Error, Kind, Membership, Message, Session, Timeline},
@@ -118,7 +118,7 @@ pub(crate) struct Snapshot {
     pub history: Arc<History>,
     /// Unsent messages of all channels, in the order they were written.
     pub outbox: Arc<Vec<Outgoing>>,
-    /// Channels with messages that arrived since the user last opened them.
+    /// Channels with messages from others that the user has not read on any device.
     pub unread: Arc<HashSet<Uuid>>,
     pub link: Link,
     pub notice: Option<Error>,
@@ -154,12 +154,16 @@ pub(crate) struct Workspace {
     pub voice_settings: watch::Sender<voice::Settings>,
     /// Checks the live connection at once, for example when the user returns to the terminal.
     pub wake: Arc<Notify>,
+    /// Whether the terminal has the focus. Messages shown without it are not reported as read.
+    pub focused: watch::Sender<bool>,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
 impl Workspace {
-    pub fn start(session: Session, membership: Membership, settings: voice::Settings) -> Self {
+    pub fn start(session: Session, mut membership: Membership, settings: voice::Settings) -> Self {
+        let mut unread = Unread::default();
+        unread.refreshed(membership.unread.take().unwrap_or_default());
         let first = membership
             .channels
             .iter()
@@ -175,7 +179,7 @@ impl Workspace {
             membership: Arc::new(membership),
             history: Arc::new(History::default()),
             outbox: Arc::new(Vec::new()),
-            unread: Arc::default(),
+            unread: Arc::new(unread.channels().copied().collect()),
             link: Link::Connecting,
             notice: None,
         };
@@ -186,9 +190,14 @@ impl Workspace {
         let (voice_settings, chosen) = watch::channel(settings);
         let (stop, stopped) = watch::channel(false);
         let wake = Arc::new(Notify::new());
+        // Terminals without focus events never report a change, so the first value counts.
+        let (focused, focus) = watch::channel(true);
         let worker = Worker {
             session,
             snapshot,
+            unread,
+            focused: focus,
+            report_at: None,
             output,
             voice,
             voice_settings: chosen,
@@ -211,6 +220,7 @@ impl Workspace {
             voice: voice_state,
             voice_settings,
             wake,
+            focused,
             stop,
             task,
         }
@@ -278,6 +288,12 @@ enum Loaded {
     Latest(Result<Timeline, Error>),
     Changes(Result<Vec<Change>, Error>),
     Older(Result<Timeline, Error>),
+    /// The server did not store this read position.
+    Unreported {
+        channel: Uuid,
+        sequence: i64,
+    },
+    Reported,
 }
 
 struct Sent {
@@ -288,6 +304,10 @@ struct Sent {
 struct Worker {
     session: Session,
     snapshot: Snapshot,
+    unread: Unread<Uuid>,
+    focused: watch::Receiver<bool>,
+    /// When the collected read positions go to the server.
+    report_at: Option<Instant>,
     output: watch::Sender<Snapshot>,
     voice: watch::Sender<voice::Status>,
     voice_settings: watch::Receiver<voice::Settings>,
@@ -325,6 +345,7 @@ impl Worker {
                 break;
             }
             let next_check = checked + self.check_interval();
+            let report_at = self.report_at;
             tokio::select! {
                 _ = stopped.changed() => break,
                 hint = hints.recv() => {
@@ -351,6 +372,10 @@ impl Worker {
                 },
                 Some(sent) = self.sends.join_next() => self.sent(sent),
                 Some(loaded) = self.loads.join_next_with_id() => self.loaded(loaded),
+                Ok(()) = self.focused.changed() => self.schedule_report(),
+                () = sleep_until(report_at.unwrap_or(next_check)), if report_at.is_some() => {
+                    self.report_read();
+                }
                 () = sleep_until(next_check) => {
                     checked = Instant::now();
                     if self.catalog.is_idle() {
@@ -361,6 +386,7 @@ impl Worker {
                     }
                 }
             }
+            self.note_read();
             self.publish();
         }
         // A message sent just before the exit may still be in the channel.
@@ -399,6 +425,48 @@ impl Worker {
         });
     }
 
+    /// Remembers that the open channel is on screen up to its newest message.
+    fn note_read(&mut self) {
+        let history = &self.snapshot.history;
+        let user = self.snapshot.membership.participant.id;
+        let newest = history
+            .messages
+            .iter()
+            .rfind(|message| message.author_id != user);
+        if let (Some(channel), Some(message)) = (history.channel, newest)
+            && self.unread.seen(&channel, message.sequence)
+        {
+            self.schedule_report();
+        }
+    }
+
+    fn schedule_report(&mut self) {
+        if self.report_at.is_none() && self.unread.has_reports() && *self.focused.borrow() {
+            self.report_at = Some(Instant::now() + REPORT_DELAY);
+        }
+    }
+
+    fn report_read(&mut self) {
+        self.report_at = None;
+        // Without the focus, the positions wait until the user returns.
+        if !*self.focused.borrow() {
+            return;
+        }
+        for (channel, sequence) in self.unread.take_reports() {
+            let session = self.session.clone();
+            self.loads.spawn(async move {
+                match session.mark_read(channel, sequence).await {
+                    Ok(()) => Loaded::Reported,
+                    Err(_) => Loaded::Unreported { channel, sequence },
+                }
+            });
+        }
+    }
+
+    fn show_unread(&mut self) {
+        self.snapshot.unread = Arc::new(self.unread.channels().copied().collect());
+    }
+
     /// Live events announce changes, so a working connection needs only a rare control.
     fn check_interval(&self) -> Duration {
         if self.snapshot.link == Link::Online && !self.catalog_failed && !self.latest_failed {
@@ -414,6 +482,7 @@ impl Worker {
                 self.snapshot.link = Link::Online;
                 self.load_catalog();
                 self.load_latest();
+                self.schedule_report();
             }
             Hint::Catalog => self.load_catalog(),
             Hint::Chat(channel) if self.snapshot.history.channel == Some(channel) => {
@@ -433,12 +502,20 @@ impl Worker {
             // Other channels catch up when the user opens them.
             Hint::Chat(_) => {}
             Hint::Message {
-                channel, author, ..
+                channel,
+                author,
+                sequence,
+                ..
             } => {
                 if author != Some(self.snapshot.membership.participant.id)
-                    && !self.snapshot.unread.contains(&channel)
+                    && self.unread.announce(channel, sequence)
                 {
-                    Arc::make_mut(&mut self.snapshot.unread).insert(channel);
+                    self.show_unread();
+                }
+            }
+            Hint::Read { channel, sequence } => {
+                if self.unread.read_elsewhere(channel, sequence) {
+                    self.show_unread();
                 }
             }
             Hint::Reconnecting => self.snapshot.link = Link::Offline,
@@ -596,10 +673,8 @@ impl Worker {
             }
             self.kept.push(previous);
         }
-        if let Some(channel) = channel
-            && self.snapshot.unread.contains(&channel)
-        {
-            Arc::make_mut(&mut self.snapshot.unread).remove(&channel);
+        if self.unread.show(channel) {
+            self.show_unread();
         }
         self.snapshot.notice = None;
         self.latest_failed = false;
@@ -608,6 +683,7 @@ impl Worker {
 
     fn load_catalog(&mut self) {
         if self.catalog.claim() {
+            self.unread.refreshing();
             let session = self.session.clone();
             self.catalog = Load::Running(
                 self.loads
@@ -734,6 +810,9 @@ impl Worker {
                     Err(error) => self.snapshot.notice = Some(error),
                 }
             }
+            // The next message, reconnection or return to the terminal reports it again.
+            Loaded::Unreported { channel, sequence } => self.unread.failed(channel, sequence),
+            Loaded::Reported => {}
         }
     }
 
@@ -752,7 +831,7 @@ impl Worker {
         full && self.snapshot.history.revision > known
     }
 
-    fn apply_catalog(&mut self, membership: Membership) {
+    fn apply_catalog(&mut self, mut membership: Membership) {
         let texts: HashSet<Uuid> = membership
             .channels
             .iter()
@@ -773,9 +852,12 @@ impl Worker {
             self.latest.cancel();
             self.older.cancel();
             self.snapshot.history = Arc::new(History::default());
+            self.unread.show(None);
         }
-        if self.snapshot.unread.iter().any(|&id| !exists(Some(id))) {
-            Arc::make_mut(&mut self.snapshot.unread).retain(|&id| exists(Some(id)));
+        let listed = membership.unread.take();
+        let refreshed = listed.is_some_and(|channels| self.unread.refreshed(channels));
+        if self.unread.keep_existing(|&id| exists(Some(id))) || refreshed {
+            self.show_unread();
         }
         if *self.snapshot.membership != membership {
             self.snapshot.membership = Arc::new(membership);
@@ -832,6 +914,7 @@ mod tests {
                 id: Uuid::new_v4(),
                 sequence: 1,
                 revision: 10,
+                author_id: Uuid::nil(),
                 nickname: "Ada".into(),
                 body: "Hi".into(),
                 created_at: None,
@@ -853,6 +936,7 @@ mod tests {
             id,
             sequence: 1,
             revision: 1,
+            author_id: Uuid::nil(),
             nickname: "Ada".into(),
             body: "start".into(),
             created_at: None,

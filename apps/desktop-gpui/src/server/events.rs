@@ -36,8 +36,14 @@ pub enum Hint {
     Message {
         channel: String,
         author: Option<String>,
+        sequence: Option<i64>,
         /// Missing when the server is older and announces no previous revision.
         created: Option<Box<CreatedMessage>>,
+    },
+    /// The user read this channel up to a message, here or on another device.
+    Read {
+        channel: String,
+        sequence: i64,
     },
     Reconnecting,
     Removed(Failure),
@@ -199,6 +205,7 @@ fn parse_hint(text: &str) -> Option<Hint> {
     struct Payload {
         channel_id: Option<String>,
         author_id: Option<String>,
+        sequence: Option<i64>,
         heartbeat: Option<u64>,
     }
     let envelope: Envelope = serde_json::from_str(text).ok()?;
@@ -216,9 +223,17 @@ fn parse_hint(text: &str) -> Option<Hint> {
             Some(Hint::Message {
                 channel: payload.channel_id?,
                 author: payload.author_id,
+                sequence: payload.sequence,
                 created: CreatedMessage::deserialize(envelope.payload)
                     .ok()
                     .map(Box::new),
+            })
+        }
+        "channel.read" => {
+            let payload = payload?;
+            Some(Hint::Read {
+                channel: payload.channel_id?,
+                sequence: payload.sequence?,
             })
         }
         _ => None,
@@ -251,11 +266,12 @@ mod tests {
     fn a_new_message_names_its_author() {
         assert_eq!(
             parse_hint(
-                r#"{"version":1,"type":"message.created","payload":{"id":"m","channelId":"c","authorId":"a","body":"Hi"}}"#
+                r#"{"version":1,"type":"message.created","payload":{"id":"m","channelId":"c","authorId":"a","sequence":3,"body":"Hi"}}"#
             ),
             Some(Hint::Message {
                 channel: "c".to_owned(),
                 author: Some("a".to_owned()),
+                sequence: Some(3),
                 created: None,
             })
         );

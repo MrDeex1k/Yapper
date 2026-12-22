@@ -120,7 +120,13 @@ async fn interact(
                     action => model.key(key, action, &snapshot, work),
                 },
                 Some(Event::Paste(text)) => model.paste(&text, &snapshot, work),
-                Some(Event::FocusGained) => work.wake.notify_one(),
+                Some(Event::FocusGained) => {
+                    work.focused.send_replace(true);
+                    work.wake.notify_one();
+                }
+                Some(Event::FocusLost) => {
+                    work.focused.send_replace(false);
+                }
                 _ => {},
             },
             updated = work.snapshot.changed(), if snapshot_open => snapshot_open = updated.is_ok(),
@@ -779,6 +785,7 @@ mod tests {
                     banned: false,
                 },
                 categories: Vec::new(),
+                unread: None,
                 channels: Vec::new(),
             }),
             history: Arc::new(History::default()),
@@ -824,6 +831,7 @@ mod tests {
                     banned: false,
                 },
                 categories: Vec::new(),
+                unread: None,
                 channels: vec![
                     Channel {
                         id: shown,

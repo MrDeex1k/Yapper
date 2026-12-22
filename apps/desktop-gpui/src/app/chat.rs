@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
-use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL};
+use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL, REPORT_DELAY};
 
 pub(super) const MAX_MESSAGE_LENGTH: usize = 2000;
 
@@ -338,8 +338,9 @@ impl Yapper {
                 });
             }
         });
-        self.unread.remove(&id);
+        self.unread.show(Some(id.clone()));
         self.chat = Some(chat);
+        self.note_read(cx);
 
         let refresh = self.chat_refresh.clone();
         let runtime = self.runtime.clone();
@@ -376,6 +377,7 @@ impl Yapper {
                                 let changed = !matches!(&update, HistoryRead::Changes(changes) if changes.is_empty());
                                 let more = chat.apply(update);
                                 if chat.error.take().is_some() || changed { cx.notify(); }
+                                app.note_read(cx);
                                 Some((more, app.refresh_interval()))
                             }
                             Err(error) => {
@@ -398,6 +400,60 @@ impl Yapper {
             }
         }));
         cx.notify();
+    }
+
+    /// Remembers that the open channel is on screen up to its newest message.
+    pub(super) fn note_read(&mut self, cx: &mut Context<Self>) {
+        let (Some(chat), Some(admission)) = (&self.chat, &self.admission) else {
+            return;
+        };
+        let user = &admission.membership.participant.id;
+        let newest = chat
+            .messages
+            .iter()
+            .flatten()
+            .rfind(|message| message.author_id != *user);
+        if let Some(message) = newest
+            && self.unread.seen(&chat.channel_id, message.sequence)
+        {
+            self.schedule_report(cx);
+        }
+    }
+
+    /// Sends the collected read positions soon. Without the focus, they wait for its return.
+    pub(super) fn schedule_report(&mut self, cx: &mut Context<Self>) {
+        if self.report_task.is_some() || !self.window_active || !self.unread.has_reports() {
+            return;
+        }
+        self.report_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REPORT_DELAY).await;
+            let _ = this.update(cx, |app, cx| {
+                app.report_task = None;
+                if app.window_active {
+                    app.report_read(cx);
+                }
+            });
+        }));
+    }
+
+    fn report_read(&mut self, cx: &mut Context<Self>) {
+        let Some(admission) = &self.admission else {
+            return;
+        };
+        for (channel, sequence) in self.unread.take_reports() {
+            let session = admission.session.clone();
+            let request = self.runtime.spawn(async move {
+                let result = session.mark_read(&channel, sequence).await;
+                (channel, sequence, result)
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok((channel, sequence, Err(_))) = request.await {
+                    // The next message, reconnection or return to the window reports it again.
+                    let _ = this.update(cx, |app, _| app.unread.failed(channel, sequence));
+                }
+            })
+            .detach();
+        }
     }
 
     /// Forgets message heights after a change of the text size.
@@ -533,9 +589,12 @@ impl Yapper {
     }
 
     pub(super) fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
-        let Some(admission) = &self.admission else {
+        let Some(admission) = &mut self.admission else {
             return;
         };
+        if let Some(channels) = admission.membership.unread.take() {
+            self.unread.refreshed(channels);
+        }
         let session = admission.session.clone();
         let runtime = self.runtime.clone();
         let refresh = self.catalog_refresh.clone();
@@ -547,8 +606,11 @@ impl Yapper {
                     () = timer => {}
                     () = refresh.notified() => {}
                 }
+                if this.update(cx, |app, _| app.unread.refreshing()).is_err() {
+                    break;
+                }
                 let session = session.clone();
-                let Ok(Ok(membership)) = runtime
+                let Ok(Ok(mut membership)) = runtime
                     .spawn(async move { session.membership().await })
                     .await
                 else {
@@ -556,6 +618,11 @@ impl Yapper {
                     continue;
                 };
                 let updated = this.update(cx, |app, cx| {
+                    if let Some(channels) = membership.unread.take()
+                        && app.unread.refreshed(channels)
+                    {
+                        cx.notify();
+                    }
                     if let Some(admission) = &mut app.admission
                         && admission.membership != membership
                     {

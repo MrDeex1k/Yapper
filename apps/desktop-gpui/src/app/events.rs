@@ -39,6 +39,7 @@ impl Yapper {
                             app.events_connected = true;
                             app.chat_refresh.notify_one();
                             app.catalog_refresh.notify_one();
+                            app.schedule_report(cx);
                             cx.notify();
                         }
                         Hint::Catalog => app.catalog_refresh.notify_one(),
@@ -50,17 +51,24 @@ impl Yapper {
                         Hint::Message {
                             channel,
                             author,
+                            sequence,
                             created,
                         } => {
                             if app.shows_channel(&channel) {
                                 if created.is_some_and(|created| app.show_created(*created)) {
+                                    app.note_read(cx);
                                     cx.notify();
                                 } else {
                                     app.chat_refresh.notify_one();
                                 }
                             } else if author.is_some_and(|author| app.is_other(&author))
-                                && app.unread.insert(channel)
+                                && app.unread.announce(channel, sequence)
                             {
+                                cx.notify();
+                            }
+                        }
+                        Hint::Read { channel, sequence } => {
+                            if app.unread.read_elsewhere(channel, sequence) {
                                 cx.notify();
                             }
                         }

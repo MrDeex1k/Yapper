@@ -108,6 +108,9 @@ pub struct Membership {
     #[serde(default)]
     pub categories: Vec<Category>,
     pub channels: Vec<Channel>,
+    /// Text channels with unread messages. Older servers do not know them.
+    #[serde(default)]
+    pub unread: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -589,6 +592,18 @@ impl Session {
             Method::POST,
             &format!("/api/v1/participants/{participant_id}/moderate"),
             Some(json!({"action": action})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Tells the server how far the user read, so other devices drop their marks.
+    pub async fn mark_read(&self, channel: &str, sequence: i64) -> Result<(), Failure> {
+        let id = uuid::Uuid::parse_str(channel).map_err(|_| Failure::Data)?;
+        self.send(
+            Method::POST,
+            &format!("/api/v1/channels/{id}/read"),
+            Some(json!({ "sequence": sequence })),
         )
         .await?;
         Ok(())

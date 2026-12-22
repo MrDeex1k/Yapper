@@ -15,17 +15,12 @@ use gpui_component::{
 use livekit::{PlayoutDeviceInfo, RecordingDeviceInfo};
 use preferences::Preferences;
 use push_to_talk::MicrophoneMode;
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-    time::Instant,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc, watch},
 };
+use yapper_event_policy::Unread;
 use yapper_voice_policy::MicrophoneReturn;
 
 mod account;
@@ -115,8 +110,10 @@ struct Yapper {
     inactive_chats: HashMap<String, chat::Chat>,
     chat_task: Option<Task<()>>,
     chat_refresh: Arc<Notify>,
-    /// Channels with messages from others that arrived while another channel was open.
-    unread: HashSet<String>,
+    /// Channels with messages from others that the user has not read on any device.
+    unread: Unread<String>,
+    report_task: Option<Task<()>>,
+    window_active: bool,
     microphone_mode: MicrophoneMode,
     channels_open: bool,
     show_sign_in_form: bool,
@@ -200,8 +197,10 @@ impl Yapper {
         })
         .detach();
         cx.observe_window_activation(window, |app, window, cx| {
-            if window.is_window_active() {
+            app.window_active = window.is_window_active();
+            if app.window_active {
                 app.events_wake.notify_one();
+                app.schedule_report(cx);
             } else {
                 app.release_push_to_talk(cx);
             }
@@ -235,7 +234,9 @@ impl Yapper {
             inactive_chats: HashMap::new(),
             chat_task: None,
             chat_refresh: Arc::new(Notify::new()),
-            unread: HashSet::new(),
+            unread: Unread::default(),
+            report_task: None,
+            window_active: window.is_window_active(),
             microphone_mode,
             channels_open: false,
             show_sign_in_form: false,
@@ -609,7 +610,8 @@ impl Yapper {
         self.chat_task = None;
         self.chat = None;
         self.inactive_chats.clear();
-        self.unread.clear();
+        self.unread = Unread::default();
+        self.report_task = None;
         self.message_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.channels_open = false;

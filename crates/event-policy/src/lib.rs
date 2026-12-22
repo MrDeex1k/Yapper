@@ -1,6 +1,10 @@
-//! Shared timing rules for the live event connection of the Rust clients.
+//! Shared rules of the Rust clients for the live event connection and unread channels.
 
 #![forbid(unsafe_code)]
+
+mod unread;
+
+pub use unread::{REPORT_DELAY, Unread};
 
 use std::time::{Duration, Instant};
 
