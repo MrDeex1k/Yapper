@@ -34,7 +34,7 @@ import { useVoice } from "./use-voice";
 import { VoicePanel } from "./voice-panel";
 import { errorText } from "./errors";
 import { MessageHistory } from "./message-history";
-import { MessageComposer, type Draft } from "./message-composer";
+import { MessageComposer, createDrafts } from "./message-composer";
 import { groupedChannels, isStaff, type ModerationNotice, type StaffPanel } from "./staff";
 import { CategoryRowMenu, ChannelRowMenu, MemberMenu, StaffPanels } from "./staff-tools";
 import { AccountFields, StaffSignIn } from "./staff-sign-in";
@@ -380,7 +380,7 @@ function Conversation({
 }) {
   const t = messages[locale];
   const [user, setUser] = useState(initialUser);
-  const [drafts] = useState(() => new Map<string, Draft>());
+  const [drafts] = useState(createDrafts);
   const textChannels = user.channels.filter((c) => c.kind === "text");
   const { channel: requestedChannelId } = workspaceRoute.useSearch();
   const navigate = workspaceRoute.useNavigate();

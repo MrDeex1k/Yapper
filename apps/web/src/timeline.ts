@@ -15,7 +15,9 @@ export type Timeline = ReturnType<typeof createTimeline>;
  */
 // Page reads and change reads share a queue. A late page response cannot restore
 // a message whose deletion was already applied by the same timeline.
-export function createTimeline(channelId: string, signal: AbortSignal, observer: TimelineObserver) {
+export function createTimeline(channelId: string, observer: TimelineObserver) {
+  const controller = new AbortController();
+  const { signal } = controller;
   const messages = new Map<string, Message>();
   let revision: number | null = null;
   let olderPageBeforeSequence = 0;
@@ -26,7 +28,6 @@ export function createTimeline(channelId: string, signal: AbortSignal, observer:
   let failures = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let operations = Promise.resolve();
-  signal.addEventListener("abort", () => clearTimeout(retry), { once: true });
 
   function publish() {
     if (signal.aborted || !open || revision === null) return;
@@ -62,7 +63,7 @@ export function createTimeline(channelId: string, signal: AbortSignal, observer:
         afterRevision = change.revision;
       }
       revision = afterRevision;
-      publish();
+      if (changes.length > 0) publish();
       if (changes.length < 100) return;
     }
   }
@@ -102,6 +103,11 @@ export function createTimeline(channelId: string, signal: AbortSignal, observer:
     },
     hide() {
       open = false;
+      clearTimeout(retry);
+    },
+    /** Stops its requests and retries for good. */
+    dispose() {
+      controller.abort();
       clearTimeout(retry);
     },
     /** Shows a sent message without waiting for the event that announces it. */

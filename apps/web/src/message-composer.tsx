@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Send } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
@@ -7,8 +7,27 @@ import { api } from "./api";
 import { errorText } from "./errors";
 
 /** A message being written, with the request that may already have delivered it. */
-export type Draft = { body: string; pending: SendInput | null };
+type Draft = { body: string; pending: SendInput | null };
 const emptyDraft: Draft = { body: "", pending: null };
+export type Drafts = ReturnType<typeof createDrafts>;
+
+/** Drafts by channel. A composer that was left can still finish its message in the reopened one. */
+export function createDrafts() {
+  const drafts = new Map<string, Draft>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (channelId: string) => drafts.get(channelId) ?? emptyDraft,
+    set(channelId: string, draft: Draft) {
+      if (draft.body) drafts.set(channelId, draft);
+      else drafts.delete(channelId);
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+}
 
 export function MessageComposer({
   channelId,
@@ -21,21 +40,16 @@ export function MessageComposer({
   channelId: string;
   name: string;
   locale: Locale;
-  /** Drafts by channel. They outlive this composer, which is replaced with the channel. */
-  drafts: Map<string, Draft>;
+  /** They outlive this composer, which is replaced with the channel. */
+  drafts: Drafts;
   onSent: (message: Message) => void;
   disabled: boolean;
 }) {
   const t = messages[locale];
-  const [{ body, pending }, setDraft] = useState(() => drafts.get(channelId) ?? emptyDraft);
+  const { body, pending } = useSyncExternalStore(drafts.subscribe, () => drafts.get(channelId));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  function update(draft: Draft) {
-    if (draft.body) drafts.set(channelId, draft);
-    else drafts.delete(channelId);
-    setDraft(draft);
-  }
   async function send(event: FormEvent) {
     event.preventDefault();
     input.current?.focus();
@@ -44,13 +58,18 @@ export function MessageComposer({
       pending && pending.body === body.trim()
         ? pending
         : { requestId: crypto.randomUUID(), body: body.trim() };
-    update({ body, pending: request });
+    drafts.set(channelId, { body, pending: request });
     setSending(true);
     setError(null);
     try {
       onSent(await api.send(channelId, request));
-      // Another channel may have been open meanwhile, and a new draft started after returning.
-      if (drafts.get(channelId)?.pending === request) update(emptyDraft);
+      // The channel may have been left and reopened meanwhile, and its draft edited.
+      const draft = drafts.get(channelId);
+      if (draft.pending === request)
+        drafts.set(
+          channelId,
+          draft.body.trim() === request.body ? emptyDraft : { body: draft.body, pending: null },
+        );
     } catch (e) {
       setError(e);
     } finally {
@@ -76,7 +95,7 @@ export function MessageComposer({
           // A disabled field would lose focus, and the on-screen keyboard with it.
           readOnly={sending}
           aria-busy={sending}
-          onChange={(event) => update({ body: event.target.value, pending })}
+          onChange={(event) => drafts.set(channelId, { body: event.target.value, pending })}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();

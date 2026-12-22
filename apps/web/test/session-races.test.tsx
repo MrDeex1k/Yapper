@@ -1,5 +1,5 @@
 import { test, expect, jest, mock, spyOn } from "bun:test";
-import type { CurrentUser, MemberPage } from "@yapper/api";
+import type { CurrentUser, MemberPage, Message } from "@yapper/api";
 import { Window } from "happy-dom";
 import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -245,13 +245,15 @@ const { createVoiceController } = await import("../src/voice-controller");
 
 const { ModerationPanel } = await import("../src/moderation-panel");
 const { MessageHistory } = await import("../src/message-history");
-const { MessageComposer } = await import("../src/message-composer");
+const { MessageComposer, createDrafts } = await import("../src/message-composer");
 
-function mountConversation() {
+function mountConversation(refresh: (signal: AbortSignal) => Promise<void> = refreshCommunity) {
   const root = createRoot(document.createElement("div"));
   const view = { current: null as unknown as ReturnType<typeof useConversation> };
+  let renders = 0;
   function Harness({ channel }: { channel: string }) {
-    const value = useConversation(channel, refreshCommunity);
+    const value = useConversation(channel, refresh);
+    renders++;
     useLayoutEffect(() => {
       view.current = value;
     });
@@ -259,6 +261,7 @@ function mountConversation() {
   }
   return {
     view,
+    renders: () => renders,
     open: (channel: string) => act(async () => root.render(<Harness channel={channel} />)),
     close: () => act(async () => root.unmount()),
   };
@@ -739,11 +742,90 @@ test("a silent event connection is replaced, sooner when the network returns", a
   }
 });
 
-test("each channel keeps its draft, and a failed message is retried with the same request", async () => {
+test("a failed community refresh is retried and clears only its own error", async () => {
+  jest.useFakeTimers();
+  changes = [];
+  const fault = new APIError("service_unavailable", 503);
+  const refresh = mock(async (_signal: AbortSignal) => {});
+  const { view, open, close } = mountConversation(refresh);
+  const advance = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+  try {
+    await open("a");
+    await act(async () => TestSocket.last.emit("ready"));
+    refresh.mockRejectedValueOnce(fault);
+    await act(async () => TestSocket.last.emit("catalog.changed"));
+    expect(view.current.error).toBe(fault);
+    // Reading messages does not hide a problem that is still there.
+    await act(async () => TestSocket.last.emit("messages.changed", { channelId: "a" }));
+    expect(view.current.error).toBe(fault);
+    await advance(2_000);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(view.current.error).toBeNull();
+
+    // A later event replaces the waiting retry.
+    refresh.mockRejectedValueOnce(fault);
+    await act(async () => TestSocket.last.emit("catalog.changed"));
+    await act(async () => TestSocket.last.emit("members.changed"));
+    expect(view.current.error).toBeNull();
+    await advance(60_000);
+    expect(refresh).toHaveBeenCalledTimes(5);
+
+    // A refusal does not change by asking again.
+    refresh.mockRejectedValueOnce(new APIError("access_denied", 403));
+    await act(async () => TestSocket.last.emit("catalog.changed"));
+    await advance(60_000);
+    expect(refresh).toHaveBeenCalledTimes(6);
+
+    refresh.mockRejectedValueOnce(fault);
+    await act(async () => TestSocket.last.emit("catalog.changed"));
+    await close();
+    await advance(60_000);
+    expect(refresh).toHaveBeenCalledTimes(7);
+  } finally {
+    await close();
+    jest.useRealTimers();
+  }
+});
+
+test("a change read without changes does not render the messages again", async () => {
+  changes = [];
+  const { view, renders, open, close } = mountConversation();
+  try {
+    await open("a");
+    await act(async () => TestSocket.last.emit("ready"));
+    const { messages } = view.current;
+    const before = renders();
+    calls.length = 0;
+    await act(async () => TestSocket.last.emit("messages.changed", { channelId: "a" }));
+    expect(calls).toEqual(["a"]);
+    expect(renders()).toBe(before);
+    expect(view.current.messages).toBe(messages);
+  } finally {
+    await close();
+  }
+});
+
+test("a channel dropped from the cache stops its request", async () => {
+  changes = [];
+  const { view, open, close } = mountConversation();
+  readTimeline.mockClear();
+  readTimeline.mockImplementationOnce(() => new Promise(() => {}));
+  try {
+    for (let index = 0; index <= 20; index++) await open(`kept-${index}`);
+    const signals = readTimeline.mock.calls.map((call) => (call as unknown[])[2] as AbortSignal);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, ...Array(20).fill(false)]);
+    await open("kept-0");
+    expect(view.current.messages).toHaveLength(1);
+  } finally {
+    await close();
+  }
+});
+
+function mountComposer() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const drafts = new Map();
+  const drafts = createDrafts();
   const field = () => container.querySelector("textarea") as HTMLTextAreaElement;
   const show = (channel: string) =>
     act(async () =>
@@ -767,6 +849,15 @@ test("each channel keeps its draft, and a failed message is retried with the sam
       (props as { onChange: (event: unknown) => void }).onChange({ target: { value } });
     });
   const submit = () => act(async () => container.querySelector("button")?.click());
+  const close = async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  };
+  return { field, show, type, submit, close };
+}
+
+test("each channel keeps its draft, and a failed message is retried with the same request", async () => {
+  const { field, show, type, submit, close } = mountComposer();
   sendMessage.mockClear();
   try {
     await show("a");
@@ -783,15 +874,45 @@ test("each channel keeps its draft, and a failed message is retried with the sam
     await show("a");
     await submit();
     expect(field().value).toBe("");
-    expect(drafts.size).toBe(0);
     expect(document.activeElement).toBe(field());
     const [failed, retried] = sendMessage.mock.calls;
     expect(retried).toEqual(failed);
   } finally {
-    await act(async () => root.unmount());
-    container.remove();
+    await close();
   }
 });
+
+for (const { edit, kept } of [
+  { edit: null, kept: "" },
+  { edit: "sent  ", kept: "" },
+  { edit: "sent and more", kept: "sent and more" },
+]) {
+  test(`a message sent before leaving its channel leaves ${JSON.stringify(kept)} after returning${edit === null ? "" : ` and typing ${JSON.stringify(edit)}`}`, async () => {
+    const { field, show, type, submit, close } = mountComposer();
+    const delivered = Promise.withResolvers<Message>();
+    sendMessage.mockClear();
+    sendMessage.mockImplementationOnce(() => delivered.promise);
+    try {
+      await show("a");
+      await type("sent");
+      await submit();
+      await show("b");
+      await show("a");
+      expect(field().value).toBe("sent");
+      if (edit !== null) await type(edit);
+      await act(async () => delivered.resolve({} as Message));
+      expect(field().value).toBe(kept);
+      if (!kept) return;
+      await submit();
+      expect(field().value).toBe("");
+      const [first, second] = sendMessage.mock.calls.map(([, input]) => input);
+      expect(second?.body).toBe(kept);
+      expect(second?.requestId).not.toBe(first?.requestId);
+    } finally {
+      await close();
+    }
+  });
+}
 
 test("the microphone returns only after a short interruption and never against a mute", async () => {
   let now = 0;

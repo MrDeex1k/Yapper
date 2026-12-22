@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Message } from "@yapper/api";
-import { subscribeEvents, type ConnectionState } from "./events";
+import { APIError } from "./api";
+import { retryDelay, subscribeEvents, type ConnectionState } from "./events";
 import { createTimeline, type HistoryState, type Timeline } from "./timeline";
 
 const emptyHistory: HistoryState = { messages: [], hasOlder: false, loadingOlder: false };
@@ -14,6 +15,7 @@ export function useConversation(
   const [history, setHistory] = useState<HistoryState | null>(null);
   const [status, setStatus] = useState<ConnectionState>("connecting");
   const [error, setError] = useState<unknown>(null);
+  const [communityError, setCommunityError] = useState<unknown>(null);
   const [timelineError, setTimelineError] = useState<unknown>(null);
   const [memberRevision, setMemberRevision] = useState(0);
   const paused = status === "kicked";
@@ -30,6 +32,7 @@ export function useConversation(
       setHistory,
       setStatus,
       setError,
+      setCommunityError,
       setTimelineError,
       membersChanged: () => setMemberRevision((revision) => revision + 1),
     });
@@ -49,7 +52,7 @@ export function useConversation(
     historyReady,
     loadingHistory: !historyReady && timelineError === null && !paused,
     status,
-    error: error ?? timelineError,
+    error: error ?? communityError ?? timelineError,
     memberRevision,
     reconnect: () => setStatus("connecting"),
     refresh: (changedChannelId: string) => session.current?.refresh(changedChannelId),
@@ -62,6 +65,7 @@ type ConversationObserver = {
   setHistory: (page: HistoryState) => void;
   setStatus: (status: ConnectionState) => void;
   setError: (error: unknown) => void;
+  setCommunityError: (error: unknown) => void;
   setTimelineError: (error: unknown) => void;
   membersChanged: () => void;
 };
@@ -76,6 +80,30 @@ function openSession(
   const timelines = new Map<string, Timeline>();
   let current: { channelId: string; timeline: Timeline } | undefined;
   let connected = false;
+  let communityUpdate = 0;
+  let communityFailures = 0;
+  let communityRetry: ReturnType<typeof setTimeout> | undefined;
+
+  // The event that asked for this does not repeat, so a failed read is tried again.
+  async function updateCommunity() {
+    const update = ++communityUpdate;
+    const superseded = () => signal.aborted || update !== communityUpdate;
+    clearTimeout(communityRetry);
+    try {
+      await refreshCommunity(signal);
+      if (superseded()) return;
+      communityFailures = 0;
+      observer.setCommunityError(null);
+    } catch (e) {
+      if (superseded()) return;
+      observer.setCommunityError(e);
+      if (e instanceof APIError && (e.status === 401 || e.status === 403)) return;
+      communityRetry = setTimeout(
+        () => void updateCommunity(),
+        retryDelay(communityFailures++, 2000),
+      );
+    }
+  }
 
   const events = subscribeEvents({
     onStatus(status) {
@@ -85,11 +113,8 @@ function openSession(
     onError: observer.setError,
     onEvent(type, channelId) {
       if (type === "ready" || type === "members.changed") observer.membersChanged();
-      if (type === "ready" || type === "members.changed" || type === "catalog.changed") {
-        void refreshCommunity(signal).catch((e) => {
-          if (!signal.aborted) observer.setError(e);
-        });
-      }
+      if (type === "ready" || type === "members.changed" || type === "catalog.changed")
+        void updateCommunity();
       if (
         type === "ready" ||
         ((type === "message.created" || type === "messages.changed") &&
@@ -107,14 +132,17 @@ function openSession(
       if (!channelId) return;
       const timeline =
         timelines.get(channelId) ??
-        createTimeline(channelId, signal, {
+        createTimeline(channelId, {
           onHistory: observer.setHistory,
           onError: observer.setTimelineError,
         });
       timelines.delete(channelId);
       timelines.set(channelId, timeline);
-      const [oldest] = timelines.keys();
-      if (timelines.size > keptTimelines && oldest !== undefined) timelines.delete(oldest);
+      const [oldest] = timelines;
+      if (timelines.size > keptTimelines && oldest) {
+        timelines.delete(oldest[0]);
+        oldest[1].dispose();
+      }
       current = { channelId, timeline };
       timeline.show();
     },
@@ -129,6 +157,8 @@ function openSession(
     loadOlder: () => current?.timeline.loadOlder(),
     close() {
       controller.abort();
+      clearTimeout(communityRetry);
+      for (const timeline of timelines.values()) timeline.dispose();
       events.close();
     },
   };
