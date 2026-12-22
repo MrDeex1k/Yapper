@@ -86,6 +86,8 @@ Announce downtime first. The operator script takes deployment values from the se
 
 Backup pauses the running application, AUTH, ingress and media services while both databases are dumped. Normally it resumes those services before computing archive checksums. With `--leave-stopped`, it keeps them stopped after writing a complete archive. On failure or interruption with SIGINT or SIGTERM, it attempts to resume the services it paused. Check `docker compose ps` after an interrupted maintenance operation. The protected archive includes both custom-format dumps, the environment, Compose files, image inventory, and a SHA-256 manifest. The AUTH dump and its original secret preserve signing and login material. The TURN profile includes its certificate and key. Caddy can reacquire managed HTTPS certificates on the restored host.
 
+`--online` keeps every service running, so nobody loses a call or a connection. Each dump is consistent on its own, but the two databases are dumped one after another: the application first, AUTH second. An account created in between is therefore only unused after a restore. A password changed or an account removed in between has its later state. Anything sent after a dump started is not in the archive. Use the default, coordinated mode before an update or a move to another host. `--online` and `--leave-stopped` exclude each other.
+
 Only accept an archive from protected operator storage. Checksums detect corruption. Keep backup copies off the host, restrict their access, and expire them under the installation's retention policy, including copies containing expired chat history. Keep the archive out of version control.
 
 Restore validates the checksums and Compose configuration before provisioning a separate, empty project. On the destination, check out the source used for backup, retain the recorded images, and restore any TURN certificate files to the directory referenced in the archived environment. If import is interrupted, investigate and use a fresh destination project. The command leaves application services stopped until both databases are present. To resume on the clean destination, start the matching images using the archived environment and verify owner login, the prior guest identity, message history, roles, and voice admission.
@@ -102,10 +104,10 @@ Pass the same overlay flags to backup, unseal, and restore. Unseal validates dec
 
 ### Scheduled backups
 
-`scheduled-backup` writes a new `<project>-<UTC timestamp>` archive to an existing directory and then removes its own oldest archives beyond `--keep` (default 14). It leaves other directories and incomplete archives alone. A failed run deletes its partial copy and keeps every older archive. All `backup` rules apply, including `--recipient`, the overlay flags, and a short interruption of the services while both databases are dumped.
+`scheduled-backup` writes a new `<project>-<UTC timestamp>` archive to an existing directory and then removes its own oldest archives beyond `--keep` (default 14). It leaves other directories and incomplete archives alone. A failed run deletes its partial copy and keeps every older archive. All `backup` rules apply, including `--recipient` and the overlay flags. With `--online`, as in the provided unit, the services keep running. Without it, they stop while both databases are dumped.
 
 ```sh
-node scripts/operations.ts scheduled-backup --project yapper --env-file .env --keep 14 /var/backups/yapper
+node scripts/operations.ts scheduled-backup --online --project yapper --env-file .env --keep 14 /var/backups/yapper
 ```
 
 The units in [`deploy/systemd`](../deploy/systemd) run this command every night at 04:00 host time and the [installation check](#installation-check) every five minutes. Adjust the user, paths, and overlay flags, and use one account for both units, because the operator lock belongs to an account. Copy the units to `/etc/systemd/system`, then run `systemctl enable --now yapper-backup.timer yapper-check.timer`. The backup directory must belong to that account with mode `0700`, and the account needs access to Docker. The archives stay on the same host, so copy them elsewhere as described above.
@@ -155,7 +157,7 @@ Signing keys rotate lazily on token issuance after a 30-day lifetime. AUTH publi
 
 ## Diagnostics and request limits
 
-Run `node scripts/operations.ts diagnostics --project yapper --env-file .env` on the host. A temporary probe uses the installed AUTH image on the private network and queries Go, AUTH and LiveKit independently. The structured output contains Compose service state and image references, application database readiness, AUTH readiness, LiveKit reachability, active event streams and unrevoked voice grants. Save the output privately and review it before sharing. The export omits raw logs and credentials.
+Run `node scripts/operations.ts diagnostics --project yapper --env-file .env` on the host. A temporary probe uses the installed AUTH image on the private network and queries Go, AUTH and LiveKit independently. The structured output contains Compose service state and image references, application database readiness, AUTH readiness, LiveKit reachability, active event streams, unrevoked voice grants, database size and pool use, and the number, failures and total duration of requests since the application started. `requestMs / requests` gives the average duration. Save the output privately and review it before sharing. The export omits raw logs and credentials.
 
 ### Installation check
 

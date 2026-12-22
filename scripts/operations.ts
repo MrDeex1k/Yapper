@@ -37,6 +37,7 @@ const { values, positionals } = parseArgs({
     recipient: { type: "string" },
     identity: { type: "string" },
     "leave-stopped": { type: "boolean" },
+    online: { type: "boolean" },
     to: { type: "string" },
     keep: { type: "string", default: "14" },
     "max-backup-age": { type: "string", default: "26" },
@@ -452,9 +453,9 @@ function transferDatabase(
   }
 }
 
-type AfterBackup = "resume" | "leave-stopped";
+type BackupMode = "resume" | "leave-stopped" | "online";
 
-async function backup(destination: string, recipient?: string, after: AfterBackup = "resume") {
+async function backup(destination: string, recipient?: string, mode: BackupMode = "resume") {
   if (recipient) {
     const probe = spawnSync("age", ["--encrypt", "--recipient", recipient], {
       input: "",
@@ -480,7 +481,8 @@ async function backup(destination: string, recipient?: string, after: AfterBacku
   }
   checkMigrations();
   const running = services();
-  const paused = maintenance.filter((service) => running.includes(service));
+  const paused =
+    mode === "online" ? [] : maintenance.filter((service) => running.includes(service));
   if (!running.includes("postgres")) throw new Error("PostgreSQL is not running");
   const environment = readFileSync(envFile);
   const config = sourceConfiguration();
@@ -535,12 +537,14 @@ async function backup(destination: string, recipient?: string, after: AfterBacku
           });
         }
       }
-      for (const db of databases) {
+      // The application refers to accounts, so its dump comes first. An account created between
+      // the two dumps is then only unused, never missing.
+      for (const db of databases.toReversed()) {
         transferDatabase(directory, db, "dump");
         transferDatabase(directory, db, "list");
         await setImmediate(undefined, { signal });
       }
-      if (needsResume && after === "resume") {
+      if (needsResume && mode === "resume") {
         docker(...compose("start", ...paused));
         needsResume = false;
       }
@@ -572,7 +576,11 @@ async function backup(destination: string, recipient?: string, after: AfterBacku
       }
     }
   });
-  console.info("Verified coordinated backup written to " + destination);
+  console.info(
+    (mode === "online"
+      ? "Verified online backup written to "
+      : "Verified coordinated backup written to ") + destination,
+  );
 }
 
 async function restore(directory: string) {
@@ -814,7 +822,7 @@ async function scheduledBackup(directory: string, keep: number, recipient?: stri
   const destination = join(directory, project + "-" + stamp);
   if (existsSync(destination)) throw new Error("A backup with this timestamp already exists");
   try {
-    await backup(destination, recipient);
+    await backup(destination, recipient, values.online ? "online" : "resume");
   } catch (error) {
     // A partial copy would keep dumps and credentials that nothing removes later.
     rmSync(destination, { recursive: true, force: true });
@@ -1058,6 +1066,9 @@ function collectDiagnostics() {
         const [application, auth, media] = await Promise.all([
           read(protocol + "//server:8080/internal/diagnostics", {
             ready: "boolean", database: "boolean", auth: "boolean", media: "boolean", eventStreams: "number", activeGrants: "number",
+            poolAcquires: "number", poolWaitedAcquires: "number", poolCanceledAcquires: "number", poolAcquireWaitMs: "number",
+            databaseBytes: "number", uptimeSeconds: "number", requests: "number", rejectedRequests: "number",
+            limitedRequests: "number", failedRequests: "number", requestMs: "number",
           }),
           read(protocol + "//auth:3001/readyz", { ready: "boolean" }),
           fetch(process.env.LIVEKIT_DIAGNOSTICS_URL ?? "http://livekit:7880/", { signal: AbortSignal.timeout(2500) }).then(
@@ -1116,8 +1127,14 @@ try {
   switch (command) {
     case "backup":
       if (!directory) throw new Error("Provide a new backup directory");
+      if (values.online && values["leave-stopped"])
+        throw new Error("Use either --online or --leave-stopped");
       await withOperatorLock(() =>
-        backup(directory, values.recipient, values["leave-stopped"] ? "leave-stopped" : "resume"),
+        backup(
+          directory,
+          values.recipient,
+          values.online ? "online" : values["leave-stopped"] ? "leave-stopped" : "resume",
+        ),
       );
       break;
     case "update": {
