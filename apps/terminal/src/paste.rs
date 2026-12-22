@@ -1,9 +1,9 @@
 //! Recognizes typed and pasted text on Windows consoles, which report it as ordinary keys.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 /// Longer than the gap between the keys of a paste, and shorter than between typed keys.
 pub(crate) const GAP: Duration = Duration::from_millis(10);
@@ -23,6 +23,8 @@ pub(crate) struct Pastes {
     burst: Vec<KeyEvent>,
     ready: VecDeque<Event>,
     ended: Option<Instant>,
+    /// Lowercase characters of the keys that are down.
+    held: HashSet<char>,
 }
 
 impl Pastes {
@@ -41,13 +43,48 @@ impl Pastes {
     }
 
     pub fn push(&mut self, event: Event, now: Instant) {
-        match without_alt_gr(event) {
+        let event = match event {
+            Event::Key(key) => match self.press(key) {
+                Some(key) => Event::Key(without_alt_gr(key)),
+                None => return,
+            },
+            event => event,
+        };
+        match event {
             Event::Key(key) if pasted_char(key).is_some() => self.burst.push(key),
             event => {
                 self.end(now);
                 self.pass(event);
             }
         }
+    }
+
+    /// Returns the key that this event types, or `None` for an ordinary key release.
+    ///
+    /// A character that the keyboard layout cannot type, such as "→", arrives as a release
+    /// without a press.
+    fn press(&mut self, mut key: KeyEvent) -> Option<KeyEvent> {
+        let ch = match key.code {
+            KeyCode::Char(ch) => ch.to_lowercase().next().unwrap_or(ch),
+            _ => return (key.kind != KeyEventKind::Release).then_some(key),
+        };
+        if key.kind != KeyEventKind::Release {
+            // Characters outside the basic plane arrive without a release.
+            if ch.len_utf16() == 1 {
+                self.held.insert(ch);
+            }
+            return Some(key);
+        }
+        if self.held.remove(&ch) {
+            return None;
+        }
+        if !self.held.is_empty() || ch.is_ascii() || !key.modifiers.is_empty() {
+            // Letting go of Shift or AltGr first changes the character of the released key.
+            self.held.clear();
+            return None;
+        }
+        key.kind = KeyEventKind::Press;
+        Some(key)
     }
 
     /// Ends the burst, because no other key followed it in time.
@@ -70,25 +107,21 @@ impl Pastes {
 }
 
 /// Removes the modifiers that Windows reports for AltGr, which types letters such as "ą".
-fn without_alt_gr(event: Event) -> Event {
+fn without_alt_gr(mut key: KeyEvent) -> KeyEvent {
     const ALT_GR: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
-    match event {
-        // A shortcut with Ctrl and Alt reports the plain letter or digit of its key.
-        Event::Key(mut key)
-            if key.modifiers.contains(ALT_GR)
-                && matches!(key.code, KeyCode::Char(ch) if !ch.is_ascii_alphanumeric()) =>
-        {
-            key.modifiers.remove(ALT_GR);
-            Event::Key(key)
-        }
-        event => event,
+    // A shortcut with Ctrl and Alt reports the plain letter or digit of its key.
+    if key.modifiers.contains(ALT_GR)
+        && matches!(key.code, KeyCode::Char(ch) if !ch.is_ascii_alphanumeric())
+    {
+        key.modifiers.remove(ALT_GR);
     }
+    key
 }
 
 /// Returns the character that this key stands for in pasted text.
 fn pasted_char(key: KeyEvent) -> Option<char> {
-    // The second half of a CRLF line break arrives as this key.
-    if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL {
+    // A line feed, such as the second half of a CRLF line break, arrives as this key.
+    if key.code == KeyCode::Enter && key.modifiers == KeyModifiers::CONTROL {
         return Some('\n');
     }
     if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
@@ -136,16 +169,17 @@ mod tests {
     #[test]
     fn a_crlf_line_break_stays_one_line_break() {
         let mut pastes = Pastes::default();
-        let line_feed = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        let line_feed = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
         for event in [
             key(KeyCode::Char('a')),
             key(KeyCode::Enter),
             Event::Key(line_feed),
+            key(KeyCode::Char('b')),
         ] {
             pastes.push(event, Instant::now());
         }
         pastes.end(Instant::now());
-        assert_eq!(events(&mut pastes), [Event::Paste("a\r\n".into())]);
+        assert_eq!(events(&mut pastes), [Event::Paste("a\r\nb".into())]);
     }
 
     #[test]
@@ -165,6 +199,42 @@ mod tests {
                 Event::Key(KeyEvent::new(KeyCode::Char('a'), modifiers))
             ]
         );
+    }
+
+    fn release(ch: char) -> Event {
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char(ch),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        ))
+    }
+
+    #[test]
+    fn a_character_that_arrives_only_as_a_release_is_kept() {
+        let mut pastes = Pastes::default();
+        for event in [
+            key(KeyCode::Char('ß')),
+            release('ß'),
+            release('→'),
+            key(KeyCode::Char('🙂')),
+            release('→'),
+        ] {
+            pastes.push(event, Instant::now());
+        }
+        pastes.end(Instant::now());
+        assert_eq!(events(&mut pastes), [Event::Paste("ß→🙂→".into())]);
+    }
+
+    #[test]
+    fn releasing_a_modifier_first_types_nothing() {
+        // On a French keyboard, one key types "2" with Shift and "é" without it.
+        let mut pastes = Pastes::default();
+        for (pressed, released) in [('2', 'é'), ('Ö', 'ö'), ('ą', 'a')] {
+            pastes.push(key(KeyCode::Char(pressed)), Instant::now());
+            pastes.push(release(released), Instant::now());
+            pastes.end(Instant::now());
+            assert_eq!(events(&mut pastes), [key(KeyCode::Char(pressed))]);
+        }
     }
 
     #[test]

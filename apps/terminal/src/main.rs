@@ -165,8 +165,8 @@ pub(crate) async fn read_event(input: &mut Input, mode: InputMode) -> io::Result
             }
         };
         match event {
-            Some(Event::Key(key)) if key.kind == KeyEventKind::Release => {}
             Some(event) if cfg!(windows) => input.pastes.push(event, Instant::now()),
+            Some(Event::Key(key)) if key.kind == KeyEventKind::Release => {}
             // Other terminals mark pastes themselves.
             Some(event) => input.pastes.pass(event),
             None => return Ok(None),
