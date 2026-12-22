@@ -1,6 +1,6 @@
 # Yapper for phones and tablets
 
-Android uses Jetpack Compose. iOS uses SwiftUI and links the shared Kotlin Multiplatform framework from `shared`. The shared module handles the server contract, per-origin sessions, chat and voice admission. Each platform supplies secure storage and its LiveKit audio adapter. Emulator and simulator runs cover chat, tablet layouts, and muted joins. Physical two-way audio, background calling, and signed distribution still need acceptance evidence.
+Android uses Jetpack Compose. iOS uses SwiftUI, lives in [apps/apple](../apple/README.md), and links the shared Kotlin Multiplatform framework from `shared`. The shared module handles the server contract, per-origin sessions, chat and voice admission. Each platform supplies secure storage and its LiveKit audio adapter. Emulator and simulator runs cover chat, tablet layouts, and muted joins. Physical two-way audio, background calling, and signed distribution still need acceptance evidence.
 
 ## Build on a Mac
 
@@ -10,7 +10,7 @@ From this directory:
 
 ```sh
 ./gradlew :android:assembleDebug :android:lintDebug :shared:iosSimulatorArm64Test
-xcodebuild -project ios/Yapper.xcodeproj -scheme Yapper -configuration Debug -sdk iphonesimulator ARCHS=arm64 build
+xcodebuild -project ../apple/Yapper.xcodeproj -scheme Yapper -configuration Debug -sdk iphonesimulator ARCHS=arm64 build
 ```
 
 The APKs are in `android/build/outputs/apk/debug`: one per processor (`android-arm64-v8a-debug.apk` for current phones) and `android-universal-debug.apk`. Release builds are shrunk with R8. Select an iPhone or iPad simulator or a signed device target in Xcode to run the Apple client. The Android minimum SDK is 26 and the iOS deployment target is 17.0. The Apple build targets arm64 devices and simulators.

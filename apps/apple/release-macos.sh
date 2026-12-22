@@ -23,7 +23,7 @@ fi
 
 rm -rf "$work/Yapper.xcarchive"
 mkdir -p "$output" "$work"
-xcodebuild -quiet -project apps/mobile/ios/Yapper.xcodeproj -scheme YapperMac -configuration Release \
+xcodebuild -quiet -project apps/apple/Yapper.xcodeproj -scheme YapperMac -configuration Release \
   -destination 'generic/platform=macOS' -derivedDataPath "$work/build" -archivePath "$work/Yapper.xcarchive" \
   ARCHS=arm64 CODE_SIGN_STYLE=Manual "${signing[@]}" archive
 

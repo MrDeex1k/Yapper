@@ -129,7 +129,7 @@ Guest admission, chat, muted voice joins, and tablet layouts were exercised on A
 
 ## Stage 7 — Native macOS client
 
-**Status: native client implemented, with physical audio, accessibility, and distribution acceptance pending.** The first target is macOS 26 or later on Apple Silicon. The desktop application uses SwiftUI, Foundation networking, Keychain and the LiveKit Swift SDK. Mobile keeps its Kotlin Multiplatform client. The Mac target shares Swift presentation and audio code with iOS. See the [Mac build and Web transition](../apps/macos/README.md) and [verification record](evidence/stage-7-macos.md).
+**Status: native client implemented, with physical audio, accessibility, and distribution acceptance pending.** The first target is macOS 26 or later on Apple Silicon. The desktop application uses SwiftUI, Foundation networking, Keychain and the LiveKit Swift SDK. Mobile keeps its Kotlin Multiplatform client. The Mac target shares Swift presentation and audio code with iOS. See the [Mac build and Web transition](../apps/apple/README.md) and [verification record](evidence/stage-7-macos.md).
 
 **Completion gate:** verify core scenarios, media behavior, package installation, and the documented transition from Web.
 

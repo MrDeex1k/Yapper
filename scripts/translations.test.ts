@@ -25,7 +25,7 @@ const kotlin = read("apps/mobile/shared/src/commonMain/kotlin/yapper/Copy.kt");
 const gpui = read("apps/desktop-gpui/src/copy.rs");
 const strings = (language: string) =>
   new Map(
-    pairs(read(`apps/macos/Yapper/${language}.lproj/Desktop.strings`), `${QUOTED} = ${QUOTED};`),
+    pairs(read(`apps/apple/macos/${language}.lproj/Desktop.strings`), `${QUOTED} = ${QUOTED};`),
   );
 const mobile = (name: string) =>
   new Map(pairs(between(kotlin, `val ${name} = mapOf(`, "\n)"), `${QUOTED} to ${QUOTED}`));

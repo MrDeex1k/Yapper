@@ -14,8 +14,8 @@ INFOPLIST_KEY_NSMicrophoneUsageDescription = Yapper uses your microphone when yo
 INFOPLIST_KEY_NSLocalNetworkUsageDescription = Yapper can connect to a community server on your local network.
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
 ENABLE_USER_SCRIPT_SANDBOXING = NO
-FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*] = $(inherited) "$(SRCROOT)/../shared/build/bin/iosSimulatorArm64/$(KMP_VARIANT)Framework"
-FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) "$(SRCROOT)/../shared/build/bin/iosArm64/$(KMP_VARIANT)Framework"
+FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*] = $(inherited) "$(SRCROOT)/../mobile/shared/build/bin/iosSimulatorArm64/$(KMP_VARIANT)Framework"
+FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) "$(SRCROOT)/../mobile/shared/build/bin/iosArm64/$(KMP_VARIANT)Framework"
 OTHER_LDFLAGS = $(inherited) -framework YapperShared
 INFOPLIST_FILE = Info.plist
 LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks

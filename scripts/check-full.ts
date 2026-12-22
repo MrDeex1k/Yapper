@@ -13,7 +13,7 @@ const notCovered = [
   "Chromium E2E: pnpm test:e2e",
   "TURN: pnpm test:turn",
   "Rust desktop and terminal: apps/desktop-gpui/README.md and apps/terminal/README.md",
-  "Kotlin, Android, iOS, and macOS: apps/mobile/README.md and apps/macos/README.md",
+  "Kotlin, Android, iOS, and macOS: apps/mobile/README.md and apps/apple/README.md",
 ];
 
 const root = fileURLToPath(new URL("..", import.meta.url));

@@ -1,11 +1,17 @@
-# Yapper for macOS
+# Yapper for Mac, iPhone and iPad
 
-The first desktop target is macOS 26 or later on Apple Silicon. Open `apps/mobile/ios/Yapper.xcodeproj` and select **YapperMac** and **My Mac**. This target builds with Xcode and the pinned LiveKit Swift package. It can be built without Gradle or the Android SDK. The **Yapper** target in the same project builds the iPhone and iPad application and links the Kotlin framework.
+`Yapper.xcodeproj` builds both Apple applications from this directory:
+
+- `shared/`: views, app model, and assets that both applications use.
+- `ios/`: sources only for iPhone and iPad. The **Yapper** target links the Kotlin framework from [apps/mobile](../mobile/README.md), which also has its build steps.
+- `macos/`: sources only for the Mac, including its own server client. The **YapperMac** target needs only Xcode and the pinned LiveKit Swift package, without Gradle or the Android SDK.
+
+The rest of this page covers the Mac application. It needs macOS 26 or later on Apple Silicon. In Xcode, select **YapperMac** and **My Mac**.
 
 From the repository root, build a local development copy with:
 
 ```sh
-xcodebuild -project apps/mobile/ios/Yapper.xcodeproj -scheme YapperMac \
+xcodebuild -project apps/apple/Yapper.xcodeproj -scheme YapperMac \
   -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath .tmp/mac-build CODE_SIGN_IDENTITY=- build
 open .tmp/mac-build/Build/Products/Debug/Yapper.app
@@ -26,7 +32,7 @@ Message text size is selectable in **Settings** and persists across launches. Lo
 ## Distribution build
 
 ```sh
-YAPPER_APPLE_TEAM=<team id> YAPPER_NOTARY_PROFILE=<profile> apps/macos/release.sh
+YAPPER_APPLE_TEAM=<team id> YAPPER_NOTARY_PROFILE=<profile> apps/apple/release-macos.sh
 ```
 
 The script needs a **Developer ID Application** certificate in Keychain and notary credentials saved once with `xcrun notarytool store-credentials <profile>`. It archives the Release build, signs it with the hardened runtime, notarizes and staples it, and writes a ZIP with its SHA-256 to `dist/macos`. Without the profile the application is signed only. Without the team it gets a local signature, which is useful only on the same Mac.
@@ -49,8 +55,8 @@ Use an existing disposable, open-admission loopback server with a writable defau
 
 ```sh
 mkdir -p .tmp
-swiftc -parse-as-library apps/macos/Yapper/{CommunityClient,CommunityTransport,CommunityTypes,Unread}.swift \
-  apps/macos/Tests/CommunitySmoke.swift -o .tmp/mac-community-smoke
+swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread}.swift \
+  apps/apple/tests/CommunitySmoke.swift -o .tmp/mac-community-smoke
 .tmp/mac-community-smoke http://127.0.0.1:8090
 ```
 
