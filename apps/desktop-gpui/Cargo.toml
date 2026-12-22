@@ -37,3 +37,9 @@ uuid = { version = "=1.29.3", features = ["v4"] }
 yapper-event-policy = { path = "../../crates/event-policy" }
 yapper-message-text = { path = "../../crates/message-text" }
 yapper-voice-policy = { path = "../../crates/voice-policy" }
+
+# The app ships as one file, so a smaller download is worth a slower release build.
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
