@@ -3,9 +3,14 @@ import LiveKit
 
 @main
 struct MacApp: App {
+    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
     @StateObject private var model = CommunityModel()
     @StateObject private var audioRoutes = DesktopAudioRoutes()
     @AppStorage("messageTextSize") private var messageSize = 0
+    @AppStorage("foregroundPushToTalk") private var pushToTalk = false
+    @Environment(\.openWindow) private var openWindow
+    /// The person dragged the icon out of the menu bar. The next call shows it again.
+    @State private var menuBarHidden = false
     private var textScale: CGFloat {
         guard DesktopTextSettings.sizes.contains(messageSize) else { return 1 }
         return CGFloat(messageSize) / NSFont.preferredFont(forTextStyle: .body).pointSize
@@ -25,20 +30,77 @@ struct MacApp: App {
             .preferredColorScheme(.dark)
             .tint(accent)
             .frame(minWidth: 620, minHeight: 440)
-            .onDisappear { model.leaveVoice() }
+            .onAppear {
+                model.showWindow = { openWindow(id: "community") }
+                model.windowOpen = true
+            }
+            .onDisappear { model.windowOpen = false }
             // The remembered devices apply from the start of a call, not only after the settings open.
             .onChange(of: model.state.voice?.channel.id) { _, channel in
+                menuBarHidden = false
                 if channel != nil { audioRoutes.observeDevices() }
             }
         }
         .defaultSize(width: 1100, height: 740)
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandMenu(Text(model.text("channels"))) {
+                Button(model.text("previousChannel")) { model.selectChannel(offset: -1) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                Button(model.text("nextChannel")) { model.selectChannel(offset: 1) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+            }
+            CommandMenu(Text(model.text("conversation"))) {
+                VoiceCommands(model: model, pushToTalk: pushToTalk)
+            }
+        }
+
+        // The call goes on after the window closes, so its controls stay within reach.
+        MenuBarExtra(isInserted: Binding(get: { model.state.voice != nil && !menuBarHidden },
+                                         set: { if !$0 { menuBarHidden = true } })) {
+            if let voice = model.state.voice {
+                Text(voice.channel.name)
+                Text(model.text(voice.status))
+                Divider()
+            }
+            VoiceCommands(model: model, pushToTalk: pushToTalk)
+            Divider()
+            Button(model.text("showYapper"), action: model.showApp)
+        } label: {
+            Image(systemName: model.state.voice?.microphone == true ? "mic.fill" : "mic.slash.fill")
+                .accessibilityLabel("Yapper, " + model.text(model.state.voice?.status ?? "micMuted"))
+        }
 
         Settings {
             DesktopTextSettings(model: model, size: $messageSize)
                 .yapperFont(.body)
                 .environment(\.yapperTextScale, textScale)
         }
+    }
+}
+
+private extension VoiceState {
+    var status: String { !connected ? "connecting" : microphone ? "micActive" : "micMuted" }
+}
+
+/// Call controls for the main menu and the menu bar icon.
+private struct VoiceCommands: View {
+    @ObservedObject var model: CommunityModel
+    let pushToTalk: Bool
+
+    var body: some View {
+        let voice = model.state.voice
+        if !pushToTalk {
+            Button(model.text(voice?.microphone == true ? "micOn" : "micOff"), action: model.toggleMic)
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(voice?.connected != true || voice?.deafened == true || voice?.canPublish != true)
+        }
+        Button(model.text(voice?.deafened == true ? "undeafen" : "deafen"), action: model.toggleDeafen)
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(voice == nil)
+        Button(model.text("leaveVoice"), action: model.leaveVoice)
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(voice == nil)
     }
 }
 
@@ -60,6 +122,8 @@ private struct DesktopTextSettings: View {
 
     @ObservedObject var model: CommunityModel
     @Binding var size: Int
+    @AppStorage(Attention.setting) private var notifications = false
+    @State private var denied = false
 
     var body: some View {
         Form {
@@ -69,6 +133,17 @@ private struct DesktopTextSettings: View {
                     Text(verbatim: "\(size) pt").tag(size)
                 }
             }
+            Toggle(model.text("messageNotifications"), isOn: $notifications)
+                .onChange(of: notifications) { _, wanted in
+                    guard wanted else { return }
+                    denied = false
+                    Task {
+                        guard await !Attention.allow() else { return }
+                        notifications = false
+                        denied = true
+                    }
+                }
+            if denied { Text(model.text("notificationsDenied")).yapperFont(.caption).foregroundStyle(danger) }
         }
         .formStyle(.grouped)
         .frame(width: 440)
@@ -106,7 +181,7 @@ struct DesktopWorkspace: View {
                     }.padding(9)
                 }
                 if let voice = state.voice { voiceDock(voice) }
-                Divider()
+                Rectangle().fill(divider).frame(height: 1)
                 HStack {
                     Text(String(member.participant.nickname.prefix(1)).uppercased()).fontWeight(.semibold)
                         .frame(width: 32, height: 32).background(selectedSurface, in: Circle())
@@ -116,7 +191,7 @@ struct DesktopWorkspace: View {
                     }
                     Spacer()
                     Menu {
-                        SettingsLink { Text(t("messageTextSize")) }
+                        SettingsLink { Text(t("appSettings")) }
                         if member.participant.role != "participant" {
                             Button(t("preferences")) { staff = true }
                         }
@@ -126,10 +201,12 @@ struct DesktopWorkspace: View {
                             Button(t("signOut")) { model.leaveVoice(); model.client.signOut() }
                             Button(t("signOutEverywhere")) { signOutEverywhere = true }
                         }
-                    } label: { Image(systemName: "gearshape") }
+                    } label: { Label(t("preferences"), systemImage: "gearshape").labelStyle(.iconOnly) }
                     .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
                     .disabled(state.busy).accessibilityLabel(t("preferences")).help(t("preferences"))
-                }.padding(12)
+                }
+                // As tall as the one-line composer, so that both dividers form one line.
+                .padding(.horizontal, 12).frame(height: 60)
             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(navigation)
                 .navigationSplitViewColumnWidth(min: 208, ideal: 252, max: 330)
         } detail: {
@@ -244,7 +321,7 @@ struct DesktopWorkspace: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text(voice.channel.name).yapperFont(.headline)
-            Text(t(!voice.connected ? "connecting" : voice.microphone ? "micActive" : "micMuted")).yapperFont(.caption).foregroundStyle(muted)
+            Text(t(voice.status)).yapperFont(.caption).foregroundStyle(muted)
             GlassEffectContainer(spacing: 5) {
                 HStack(spacing: 5) {
                     if !pushToTalk {

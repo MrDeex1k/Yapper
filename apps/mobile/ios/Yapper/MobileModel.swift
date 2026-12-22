@@ -63,6 +63,12 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     }
 
     let client: CommunityClient
+    #if os(macOS)
+    private let attention = Attention()
+    /// Set by the window, because only a view can open one.
+    var showWindow: (() -> Void)?
+    var windowOpen = false { didSet { lookedAt() } }
+    #endif
     private let store: SessionStore
     private var room: Room?
     private var grant: VoiceGrant?
@@ -107,6 +113,9 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
             }
             #endif
             self.state = state
+            #if os(macOS)
+            attention.update(state.missed ? state.unread.union([state.channel?.id].compactMap { $0 }) : state.unread)
+            #endif
             if state.connectionProblem != nil && room != nil { closeVoice(failed: false) }
         }
         client.resume()
@@ -134,11 +143,46 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
             else { model.endGaps([.audioInterruption]) }
         }
         #else
-        observe(NSApplication.didBecomeActiveNotification) { model, _ in model.client.foregrounded() }
+        observe(NSApplication.didBecomeActiveNotification) { model, _ in model.lookedAt() }
         observe(NSApplication.didResignActiveNotification) { model, _ in model.client.backgrounded() }
-        observe(NSWorkspace.didWakeNotification, in: NSWorkspace.shared.notificationCenter) { model, _ in model.client.foregrounded() }
+        observe(NSWorkspace.didWakeNotification, in: NSWorkspace.shared.notificationCenter) { model, _ in model.lookedAt() }
+        client.onUnseenMessage = { [weak self] channel in
+            guard let self else { return }
+            attention.notify(channel: channel, text: text("newMessage"))
+        }
+        attention.open = { [weak self] id in
+            guard let self else { return }
+            showApp()
+            if let channel = state.membership?.channels.first(where: { $0.id == id }) { client.select(channel: channel) }
+        }
         #endif
     }
+
+    #if os(macOS)
+    private func lookedAt() { client.foregrounded(visible: windowOpen && NSApp.isActive) }
+
+    func showApp() {
+        showWindow?()
+        // NSApp.activate() is only a request, and macOS can leave the window behind the app in use.
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// Text channels in the order of the sidebar.
+    private var textChannels: [Channel] {
+        guard let member = state.membership else { return [] }
+        return ([""] + member.categories.map(\.id)).flatMap { category in
+            member.channels.filter { $0.kind == "text" && $0.categoryId == category }
+        }
+    }
+
+    func selectChannel(offset: Int) {
+        let channels = textChannels
+        guard !channels.isEmpty else { return }
+        let current = channels.firstIndex { $0.id == state.channel?.id }
+        let next = current.map { ($0 + offset + channels.count) % channels.count } ?? 0
+        client.select(channel: channels[next])
+    }
+    #endif
 
     private func observe(_ name: Notification.Name, in center: NotificationCenter = .default,
                          _ handle: @escaping @MainActor (CommunityModel, UInt?) -> Void) {

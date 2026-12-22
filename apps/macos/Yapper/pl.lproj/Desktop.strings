@@ -188,3 +188,11 @@
 "request_too_large" = "Wysłane dane są za duże.";
 "unsupported_media" = "Serwer nie przyjął tego formatu danych.";
 "unauthorized" = "Odmowa dostępu. Zaloguj się ponownie.";
+"appSettings" = "Ustawienia aplikacji";
+"conversation" = "Rozmowa";
+"nextChannel" = "Następny kanał";
+"previousChannel" = "Poprzedni kanał";
+"showYapper" = "Pokaż Yappera";
+"newMessage" = "Nowa wiadomość";
+"messageNotifications" = "Powiadamiaj o nowych wiadomościach";
+"notificationsDenied" = "macOS blokuje powiadomienia z Yappera. Zezwól na nie w Ustawieniach systemowych > Powiadomienia.";

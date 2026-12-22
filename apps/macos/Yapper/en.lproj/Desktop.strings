@@ -188,3 +188,11 @@
 "request_too_large" = "The sent data is too large.";
 "unsupported_media" = "The server did not accept this data format.";
 "unauthorized" = "Access denied. Sign in again.";
+"appSettings" = "App settings";
+"conversation" = "Conversation";
+"nextChannel" = "Next channel";
+"previousChannel" = "Previous channel";
+"showYapper" = "Show Yapper";
+"newMessage" = "New message";
+"messageNotifications" = "Notify about new messages";
+"notificationsDenied" = "macOS blocks notifications from Yapper. Allow them in System Settings > Notifications.";

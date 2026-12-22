@@ -45,6 +45,8 @@ final class CommunityClient {
     private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
     private var report: Task<Void, Never>?
     private var visible = true
+    /// Called for a message of another person that is not on screen.
+    var onUnseenMessage: ((Channel) -> Void)?
     private var unreachableServer: String?
     private var grant: VoiceGrant?
     private var voiceID = UUID()
@@ -348,6 +350,12 @@ final class CommunityClient {
                 reportRead()
             case "catalog.changed", "members.changed": refreshMember()
             case "message.created", "messages.changed":
+                let fromOther = event.type == "message.created" && event.payload?.authorId != state.membership?.participant.id
+                if fromOther, let channelId = event.payload?.channelId, !visible || channelId != state.channel?.id,
+                   let channel = state.membership?.channels.first(where: { $0.id == channelId }) {
+                    if channelId == state.channel?.id { state.missed = true }
+                    onUnseenMessage?(channel)
+                }
                 guard let channelId = event.payload?.channelId, channelId != state.channel?.id else {
                     if event.type == "message.created", let history, history.channelId == event.payload?.channelId,
                        let previous = try? JSONDecoder().decode(Announcement.self, from: data).payload.previousRevision,
@@ -357,11 +365,12 @@ final class CommunityClient {
                     } else { syncChat() }
                     break
                 }
-                if event.type == "message.created" && event.payload?.authorId != state.membership?.participant.id {
+                if fromOther {
                     unread.announce(channelId, sequence: event.payload?.sequence ?? 0)
                 }
             case "channel.read":
                 if let channelId = event.payload?.channelId, let sequence = event.payload?.sequence {
+                    if channelId == state.channel?.id { state.missed = false }
                     unread.readElsewhere(channelId, sequence: sequence)
                 }
             default: break
@@ -398,9 +407,12 @@ final class CommunityClient {
     }
 
     /// The app became active or the Mac woke up, so check the connection now.
-    func foregrounded() {
-        visible = true
-        reportRead()
+    func foregrounded(visible: Bool) {
+        self.visible = visible
+        if visible {
+            state.missed = false
+            reportRead()
+        }
         guard !retryUnreachable(), let owner = session, state.connectionProblem == nil else { return }
         if state.connected {
             guard let silence, .now - lastDataAt > silence / 2 else { return }
@@ -409,7 +421,7 @@ final class CommunityClient {
         startEvents(owner)
     }
 
-    /// The person looks at another app, so new messages in the open channel are not read yet.
+    /// The person looks at another app or closed the window, so new messages in the open channel are not read yet.
     func backgrounded() { visible = false }
 
     private func retryUnreachable() -> Bool {
@@ -471,6 +483,7 @@ final class CommunityClient {
         }
         var next = state
         next.channel = channel
+        next.missed = false
         next.messages = history?.messages
         next.hasOlder = (history?.before ?? 0) != 0
         next.loadingOlder = false

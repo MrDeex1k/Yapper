@@ -48,6 +48,8 @@ struct CommunityState {
     var hasOlder = false
     /// Channels with messages that the person has not read on any device.
     var unread: Set<String> = []
+    /// The open channel got messages while the person looked at something else.
+    var missed = false
     var savedServers: [SavedServer] = []
     var voice: VoiceState?
     var connected = false

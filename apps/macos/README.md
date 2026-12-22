@@ -13,6 +13,10 @@ open .tmp/mac-build/Build/Products/Debug/Yapper.app
 
 The sandbox permits outbound connections and the local socket bindings used by WebRTC ICE. macOS requests microphone permission when enabling capture. Enable **Push to talk** in **Audio settings**. Space activates foreground push-to-talk while the workspace has keyboard focus. Typing in chat and switching away release the shortcut.
 
+Closing the window leaves the app and its call running; Quit ends both. During a call, a menu bar icon holds the call controls and opens the window again. **Channels** switches text channels (Option-Command-Up/Down) and **Conversation** controls the call: microphone (Shift-Command-M), deafen (Shift-Command-D), and leave (Shift-Command-E).
+
+The Dock icon counts the channels with new messages. Notifications are off by default. **Settings** turns them on, and they name the channel without the message text. macOS hides the Dock count of an app that has used the notification center without permission for badges, so the app touches the center only while notifications are on.
+
 Yapper opens the last server again at launch. It keeps the unsent text of each channel until you quit, and it reconnects when the network returns or the Mac wakes. After a connection gap of up to 10 seconds, a microphone that was on returns by itself. After a longer gap, or in push-to-talk, it stays muted.
 
 Message text size is selectable in **Settings** and persists across launches. Local Debug and ad-hoc Release builds have been exercised on Apple Silicon. Clean-machine installation, notarization, and physical two-way audio remain open. See the [Stage 7 verification record](../../docs/evidence/stage-7-macos.md).
@@ -43,7 +47,7 @@ Use an existing disposable, open-admission loopback server with a writable defau
 
 ```sh
 mkdir -p .tmp
-swiftc -parse-as-library apps/macos/Yapper/{CommunityClient,CommunityTransport,CommunityTypes}.swift \
+swiftc -parse-as-library apps/macos/Yapper/{CommunityClient,CommunityTransport,CommunityTypes,Unread}.swift \
   apps/macos/Tests/CommunitySmoke.swift -o .tmp/mac-community-smoke
 .tmp/mac-community-smoke http://127.0.0.1:8090
 ```
