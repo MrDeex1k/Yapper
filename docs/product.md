@@ -46,7 +46,7 @@ Bans target persistent identities. Optional IP blocking and admission/message ra
 
 - Categories and text channels, shared persistent history, and paginated history retrieval.
 - Admitted participants can read history from before they joined.
-- Clients mark a text channel that received messages from other people since it was last open. The marks last for the running session and cover messages announced while the client was connected.
+- Clients mark a text channel that received messages from other people since it was last open. The server keeps the position, so the marks survive a restart of the client and cover messages sent while it was closed. Reading a channel on one device clears its mark on the others. Nobody else sees who read what.
 - Web addresses that start with `http://` or `https://` are links. They open in the default browser.
 - Participants can edit and delete their own messages; moderators and the owner can delete messages.
 - Retention is installation-wide: no automatic expiry by default, with an optional maximum age in days.

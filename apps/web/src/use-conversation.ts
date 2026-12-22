@@ -1,16 +1,18 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { Message } from "@yapper/api";
-import { APIError } from "./api";
+import type { CurrentUser, Message } from "@yapper/api";
+import { api, APIError } from "./api";
 import { retryDelay, subscribeEvents, type ConnectionState } from "./events";
 import { createTimeline, type HistoryState, type Timeline } from "./timeline";
+import { createUnread } from "./unread";
 
 const emptyHistory: HistoryState = { messages: [], hasOlder: false, loadingOlder: false };
 const keptTimelines = 20;
+type RefreshCommunity = (signal: AbortSignal) => Promise<CurrentUser | undefined>;
 
 export function useConversation(
   channelId: string,
   participantId: string,
-  refreshCommunity: (signal: AbortSignal) => Promise<void>,
+  refreshCommunity: RefreshCommunity,
 ) {
   const session = useRef<ReturnType<typeof openSession> | null>(null);
   const [history, setHistory] = useState<HistoryState | null>(null);
@@ -26,7 +28,6 @@ export function useConversation(
     setPreviousChannelId(channelId);
     setHistory(null);
     setTimelineError(null);
-    setUnread((marks) => new Set([...marks].filter((id) => id !== channelId)));
   }
   // Layout effects show a channel from the cache before the browser paints an empty one.
   useLayoutEffect(() => {
@@ -37,7 +38,7 @@ export function useConversation(
       setError,
       setCommunityError,
       setTimelineError,
-      setUnread: (id) => setUnread((marks) => (marks.has(id) ? marks : new Set(marks).add(id))),
+      setUnread,
       membersChanged: () => setMemberRevision((revision) => revision + 1),
     });
     session.current = next;
@@ -63,7 +64,7 @@ export function useConversation(
     status,
     error: error ?? communityError ?? timelineError,
     memberRevision,
-    /** Channels with messages from other people since they were last open in this session. */
+    /** Channels with messages from other people that this person has not read on any device. */
     unread,
     reconnect: () => setStatus("connecting"),
     refresh,
@@ -78,13 +79,13 @@ type ConversationObserver = {
   setError: (error: unknown) => void;
   setCommunityError: (error: unknown) => void;
   setTimelineError: (error: unknown) => void;
-  setUnread: (channelId: string) => void;
+  setUnread: (channelIds: ReadonlySet<string>) => void;
   membersChanged: () => void;
 };
 
 function openSession(
   participantId: string,
-  refreshCommunity: (signal: AbortSignal) => Promise<void>,
+  refreshCommunity: RefreshCommunity,
   observer: ConversationObserver,
 ) {
   const controller = new AbortController();
@@ -96,6 +97,12 @@ function openSession(
   let communityUpdate = 0;
   let communityFailures = 0;
   let communityRetry: ReturnType<typeof setTimeout> | undefined;
+  const unread = createUnread(participantId, {
+    onChange: observer.setUnread,
+    report: api.markRead,
+    visible: () => document.visibilityState === "visible",
+  });
+  document.addEventListener("visibilitychange", unread.flush, { signal });
 
   // The event that asked for this does not repeat, so a failed read is tried again.
   async function updateCommunity() {
@@ -103,8 +110,10 @@ function openSession(
     const superseded = () => signal.aborted || update !== communityUpdate;
     clearTimeout(communityRetry);
     try {
-      await refreshCommunity(signal);
+      unread.refreshing();
+      const community = await refreshCommunity(signal);
       if (superseded()) return;
+      if (community) unread.refreshed(community.unread);
       communityFailures = 0;
       observer.setCommunityError(null);
     } catch (e) {
@@ -130,6 +139,7 @@ function openSession(
           observer.membersChanged();
           void updateCommunity();
           current?.timeline.sync();
+          unread.flush();
           break;
         case "members.changed":
           observer.membersChanged();
@@ -145,8 +155,11 @@ function openSession(
           const { previousRevision, ...message } = event.payload;
           if (message.channelId === current?.channelId)
             current.timeline.receive(message, previousRevision);
-          else if (message.authorId !== participantId) observer.setUnread(message.channelId);
+          else unread.announce(message);
+          break;
         }
+        case "channel.read":
+          unread.readElsewhere(event.payload.channelId, event.payload.sequence);
       }
     },
   });
@@ -155,12 +168,16 @@ function openSession(
       if (current?.channelId === channelId) return;
       current?.timeline.hide();
       current = undefined;
+      unread.show(channelId);
       events.retryAccess();
       if (!channelId) return;
       const timeline =
         timelines.get(channelId) ??
         createTimeline(channelId, {
-          onHistory: observer.setHistory,
+          onHistory(page) {
+            observer.setHistory(page);
+            unread.seen(channelId, page.messages);
+          },
           onError: observer.setTimelineError,
         });
       timelines.delete(channelId);
@@ -185,6 +202,7 @@ function openSession(
     close() {
       controller.abort();
       clearTimeout(communityRetry);
+      unread.close();
       for (const timeline of timelines.values()) timeline.dispose();
       events.close();
     },

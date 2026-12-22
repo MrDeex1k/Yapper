@@ -145,7 +145,7 @@ export function CategoryRowMenu({
   group: CurrentUser["categories"][number];
   categories: CurrentUser["categories"];
   locale: Locale;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onError: (error: unknown) => void;
 }) {
   const t = messages[locale];
@@ -258,7 +258,7 @@ export function ChannelRowMenu({
   channel: CurrentUser["channels"][number];
   catalog: CurrentUser;
   locale: Locale;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onError: (error: unknown) => void;
 }) {
   const t = messages[locale];

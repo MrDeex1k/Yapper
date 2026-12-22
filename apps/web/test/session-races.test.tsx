@@ -238,7 +238,7 @@ async function fakeVoiceRequest(
   voiceRequests.push(`leave:${input.identity}`);
   return { left: true };
 }
-const refreshCommunity = async () => {};
+const refreshCommunity = async (): Promise<CurrentUser | undefined> => undefined;
 const { useConversation } = await import("../src/use-conversation");
 const { useVoice } = await import("../src/use-voice");
 const { createVoiceController } = await import("../src/voice-controller");
@@ -248,7 +248,9 @@ const { ModerationPanel } = await import("../src/moderation-panel");
 const { MessageHistory } = await import("../src/message-history");
 const { MessageComposer, createDrafts } = await import("../src/message-composer");
 
-function mountConversation(refresh: (signal: AbortSignal) => Promise<void> = refreshCommunity) {
+function mountConversation(
+  refresh: (signal: AbortSignal) => Promise<CurrentUser | undefined> = refreshCommunity,
+) {
   const root = createRoot(document.createElement("div"));
   const view = { current: null as unknown as ReturnType<typeof useConversation> };
   let renders = 0;
@@ -512,6 +514,7 @@ test("chat shows the empty state only after the new channel's history resolves e
     channels: [],
     categories: [],
     account: false,
+    unread: [],
   };
   function Harness({ channel }: { channel: string }) {
     const conversation = useConversation(channel, "guest", refreshCommunity);
@@ -1215,7 +1218,7 @@ test("an announced message appears without a request unless an earlier change is
 test("another channel is marked unread until it opens, except for this person's own messages", async () => {
   const { view, open, close } = mountConversation();
   const announce = (channelId: string, authorId: string) =>
-    act(async () => TestSocket.last.emit("message.created", { channelId, authorId }));
+    act(async () => TestSocket.last.emit("message.created", { channelId, authorId, sequence: 4 }));
   try {
     await open("a");
     await act(async () => TestSocket.last.emit("ready"));
@@ -1228,6 +1231,8 @@ test("another channel is marked unread until it opens, except for this person's 
     expect([...view.current.unread]).toEqual(["b", "c"]);
     await open("b");
     expect([...view.current.unread]).toEqual(["c"]);
+    await act(async () => TestSocket.last.emit("channel.read", { channelId: "c", sequence: 4 }));
+    expect([...view.current.unread]).toEqual([]);
   } finally {
     await close();
   }

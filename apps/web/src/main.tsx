@@ -411,6 +411,7 @@ function Conversation({
       if (!signal?.aborted && revision > appliedRevision.current) {
         appliedRevision.current = revision;
         setUser(next);
+        return next;
       }
     } catch (error) {
       if (revision > appliedRevision.current) throw error;
@@ -644,7 +645,7 @@ function ConversationSidebar({
   panel: StaffPanel | null;
   kicked: boolean;
   onPanel: (panel: StaffPanel) => void;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onError: (error: unknown) => void;
   onModerationNotice: (notice: ModerationNotice | null) => void;
 }) {

@@ -19,7 +19,7 @@ export function CatalogPanel({
   catalog: Catalog;
   canDelete: boolean;
   locale: Locale;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onClose: () => void;
 }) {
   const t = messages[locale];

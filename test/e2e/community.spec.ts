@@ -329,12 +329,21 @@ test("archives a text channel and permanently deletes it for connected clients",
     const address = `https://example.com/${randomUUID()}`;
     await composer.fill(`See ${address}.`);
     await composer.press("Enter");
-    await guest.getByRole("button", { name: `${name} ${en.unreadMessages}` }).click();
+    const unreadChannel = guest.getByRole("button", { name: `${name} ${en.unreadMessages}` });
+    await expect(unreadChannel).toBeVisible();
+    await guest.reload();
+    const reported = guest.waitForResponse((response) => response.url().endsWith("/read"));
+    await unreadChannel.click();
     await expect(guest.getByRole("link", { name: address, exact: true })).toHaveAttribute(
       "href",
       address,
     );
     await expect(guest.getByRole("button", { name, exact: true })).toBeVisible();
+    expect((await reported).ok()).toBe(true);
+    await guest.getByRole("button", { name: "general", exact: true }).click();
+    await guest.reload();
+    await expect(guest.getByRole("button", { name, exact: true })).toBeVisible();
+    await guest.getByRole("button", { name, exact: true }).click();
     const denied = await guest.request.post(deletePath, { headers: { Origin: origin }, data: {} });
     expect(denied.status()).toBe(403);
 

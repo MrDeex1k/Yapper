@@ -261,6 +261,8 @@ export const api = {
     request(`/api/v1/channels/${channel}/messages/${id}/edit`, input),
   deleteMessage: (channel: string, id: string) =>
     request(`/api/v1/channels/${channel}/messages/${id}/delete`, {}),
+  markRead: (channel: string, sequence: number) =>
+    request(`/api/v1/channels/${channel}/read`, { sequence }),
   messageRetention: (signal: AbortSignal) =>
     request<MessageRetention>("/api/v1/message-retention", undefined, signal),
   setMessageRetention: (input: MessageRetention) =>

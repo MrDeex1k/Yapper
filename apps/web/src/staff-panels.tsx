@@ -14,7 +14,7 @@ type StaffPanelProps = {
   locale: Locale;
   openAdmission: boolean;
   onAdmissionChange: (open: boolean) => void;
-  onCatalogChange: () => Promise<void>;
+  onCatalogChange: () => Promise<unknown>;
   onClose: () => void;
   moderationTarget: { id: string; request: number };
   memberRevision: number;
