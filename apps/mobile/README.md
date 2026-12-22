@@ -9,13 +9,25 @@ Use a JDK supported by Gradle 9.9.4 and Android Gradle Plugin 9.5.3, Android SDK
 From this directory:
 
 ```sh
-./gradlew :android:assembleDebug :shared:iosSimulatorArm64Test
+./gradlew :android:assembleDebug :android:lintDebug :shared:iosSimulatorArm64Test
 xcodebuild -project ios/Yapper.xcodeproj -scheme Yapper -configuration Debug -sdk iphonesimulator ARCHS=arm64 build
 ```
 
 The APKs are in `android/build/outputs/apk/debug`: one per processor (`android-arm64-v8a-debug.apk` for current phones) and `android-universal-debug.apk`. Release builds are shrunk with R8. Select an iPhone or iPad simulator or a signed device target in Xcode to run the Apple client. The Android minimum SDK is 26 and the iOS deployment target is 17.0. The Apple build targets arm64 devices and simulators.
 
 The workspace fills the available window. At 760 dp on Android or 760 points on iOS and iPadOS, the sidebar scales with the window and chat fills the remaining width. Narrower windows use the same channel drawer as phones.
+
+### Signed Android release
+
+Create a keystore once, outside the repository, and back it up: Android accepts an update only from the same key.
+
+```sh
+YAPPER_ANDROID_KEYSTORE=/path/to/yapper.jks YAPPER_ANDROID_KEYSTORE_PASSWORD=... \
+YAPPER_ANDROID_KEY_ALIAS=yapper YAPPER_ANDROID_KEY_PASSWORD=... \
+  ./gradlew :android:assembleRelease
+```
+
+Set the passwords from a password manager rather than in shell history. Without `YAPPER_ANDROID_KEYSTORE` the APKs are named `-release-unsigned.apk` and cannot be installed. Raise `versionCode` in `android/build.gradle.kts` for each distributed version.
 
 ## Connect to a server
 

@@ -17,6 +17,14 @@ Yapper opens the last server again at launch. It keeps the unsent text of each c
 
 Message text size is selectable in **Settings** and persists across launches. Local Debug and ad-hoc Release builds have been exercised on Apple Silicon. Clean-machine installation, notarization, and physical two-way audio remain open. See the [Stage 7 verification record](../../docs/evidence/stage-7-macos.md).
 
+## Distribution build
+
+```sh
+YAPPER_APPLE_TEAM=<team id> YAPPER_NOTARY_PROFILE=<profile> apps/macos/release.sh
+```
+
+The script needs a **Developer ID Application** certificate in Keychain and notary credentials saved once with `xcrun notarytool store-credentials <profile>`. It archives the Release build, signs it with the hardened runtime, notarizes and staples it, and writes a ZIP with its SHA-256 to `dist/macos`. Without the profile the application is signed only. Without the team it gets a local signature, which is useful only on the same Mac.
+
 ## Moving from Web
 
 Select the same trusted HTTPS community used in Web. Staff sign in with their existing account. A browser guest joins with a new native guest identity and may need another invitation. The Mac stores its own per-server credentials in Keychain. Existing channel history lives on the server and appears after admission. The browser guest keeps ownership of its messages. Initial server setup remains available in Web. Debug builds additionally accept HTTP on loopback.

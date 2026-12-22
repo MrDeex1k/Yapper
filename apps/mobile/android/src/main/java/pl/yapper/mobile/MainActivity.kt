@@ -129,19 +129,18 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun Glyph(resource: Int, color: Color = Muted, label: String? = null, size: Int = 20, modifier: Modifier = Modifier) {
+internal fun Glyph(resource: Int, modifier: Modifier = Modifier, color: Color = Muted, label: String? = null, size: Int = 20) {
     Icon(painterResource(resource), label, tint = color, modifier = modifier.size(size.dp))
 }
 
 @Composable
 internal fun Field(label: String, value: String, change: (String) -> Unit,
-    password: Boolean = false, keyboard: KeyboardType = KeyboardType.Text,
-    modifier: Modifier = Modifier.fillMaxWidth()) {
+    modifier: Modifier = Modifier, password: Boolean = false, keyboard: KeyboardType = KeyboardType.Text) {
     OutlinedTextField(
         value = value, onValueChange = change, label = { Text(label) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboard),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        shape = RoundedCornerShape(8.dp), modifier = modifier,
+        shape = RoundedCornerShape(8.dp), modifier = modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(
             unfocusedContainerColor = Navigation, focusedContainerColor = Navigation,
             unfocusedBorderColor = ControlLine, focusedBorderColor = Accent,
@@ -210,12 +209,12 @@ private fun Entry(model: MobileModel) {
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Glyph(R.drawable.yapper_server, Accent)
+                                Glyph(R.drawable.yapper_server, color = Accent)
                                 Column(Modifier.weight(1f)) {
                                     Text(server.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(server.origin, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Glyph(R.drawable.yapper_arrow_right, Accent)
+                                Glyph(R.drawable.yapper_arrow_right, color = Accent)
                             }
                         }
                     }
@@ -227,7 +226,7 @@ private fun Entry(model: MobileModel) {
             } else {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Panel).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Glyph(R.drawable.yapper_server, Accent)
+                    Glyph(R.drawable.yapper_server, color = Accent)
                     Column(Modifier.weight(1f)) {
                         Text(copy("currentServer"), color = Muted, fontSize = 12.sp)
                         Text(installation.name, fontWeight = FontWeight.SemiBold)
@@ -324,11 +323,11 @@ private fun Workspace(model: MobileModel) {
                                 microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         }) { Glyph(if (voice.microphone) R.drawable.yapper_mic else R.drawable.yapper_mic_off,
-                            if (voice.microphone) Accent else Foreground, copy(if (voice.microphone) "micOn" else "micOff")) }
+                            color = if (voice.microphone) Accent else Foreground, label = copy(if (voice.microphone) "micOn" else "micOff")) }
                         IconButton(onClick = model::toggleDeafen) { Glyph(R.drawable.yapper_headphones,
-                            if (voice.deafened) Accent else Muted, copy(if (voice.deafened) "undeafen" else "deafen")) }
+                            color = if (voice.deafened) Accent else Muted, label = copy(if (voice.deafened) "undeafen" else "deafen")) }
                         IconButton(onClick = { audioPanel = true }) { Glyph(R.drawable.yapper_sliders_horizontal, label = copy("audioSettings")) }
-                        IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, Danger, copy("leaveVoice")) }
+                        IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, color = Danger, label = copy("leaveVoice")) }
                     }
                 }
             }
@@ -521,7 +520,7 @@ private fun ChannelRow(channel: Channel, selected: Boolean, unread: Boolean, ena
         .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(if (channel.kind == "text") R.drawable.yapper_hash else R.drawable.yapper_volume_2,
-            if (selected) Accent else Muted, size = 16)
+            color = if (selected) Accent else Muted, size = 16)
         Text(channel.name, Modifier.weight(1f), color = if (selected || unread) Foreground else Muted,
             fontWeight = if (unread) FontWeight.SemiBold else null, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (unread) Box(Modifier.size(8.dp).clip(CircleShape).background(Accent))
@@ -661,7 +660,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                     },
                     shape = RoundedCornerShape(9.dp), isError = messageLength(draft) > 2000,
                     supportingText = if (messageLength(draft) > 2000) ({ Text(copy("invalid_message")) }) else null)
-                IconButton(enabled = maySend, onClick = ::send) { Glyph(R.drawable.yapper_arrow_right, Accent, copy("send")) }
+                IconButton(enabled = maySend, onClick = ::send) { Glyph(R.drawable.yapper_arrow_right, color = Accent, label = copy("send")) }
             }
         }
     }

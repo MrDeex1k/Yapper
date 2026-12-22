@@ -7,6 +7,7 @@ IPHONEOS_DEPLOYMENT_TARGET = 17.0
 SDKROOT = iphoneos
 TARGETED_DEVICE_FAMILY = 1,2
 CODE_SIGN_STYLE = Automatic
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_KEY_CFBundleDisplayName = Yapper
 INFOPLIST_KEY_NSMicrophoneUsageDescription = Yapper uses your microphone when you unmute in a voice channel.
