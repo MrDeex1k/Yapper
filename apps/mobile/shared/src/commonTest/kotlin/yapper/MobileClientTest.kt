@@ -607,6 +607,67 @@ class MobileClientTest {
     }
 
     @Test
+    fun unreadChannelsAreSharedWithTheOtherDevices() = runTest {
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        val reports = mutableListOf<String>()
+        val backend = object : MobileTransport {
+            var sequence = 5L
+            var failReport = true
+            override suspend fun request(origin: String, path: String, payload: JsonElement?, cookie: String?,
+                                         bearer: String?, methodOverride: HttpMethod?): Reply = when {
+                path == "/api/v1/state" -> Reply("""{"name":"Yapper","configured":true,"openAdmission":true}""")
+                path == "/api/v1/me" -> Reply(MEMBERSHIP.replace("}]}",
+                    "},{\"id\":\"alternate\",\"name\":\"alternate\",\"kind\":\"text\"}],\"unread\":[\"general\",\"alternate\"]}"))
+                path == "/api/v1/events/ticket" -> Reply("""{"ticket":"dummy"}""")
+                path.endsWith("/read") -> {
+                    reports += "$path $payload"
+                    if (failReport) error("Report lost")
+                    Reply("""{"saved":true}""")
+                }
+                "/timeline?" in path -> Reply("""{"messages":[${message(5)}],"before":0,"revision":5}""")
+                sequence > path.substringAfter("after=").toLong() ->
+                    Reply("""{"changes":[{"id":"m$sequence","revision":$sequence,"message":${message(sequence)}}]}""")
+                else -> Reply("""{"changes":[]}""")
+            }
+            private fun message(number: Long) =
+                """{"id":"m$number","authorId":"user-2","nickname":"Other","body":"Hello","sequence":$number,"revision":$number}"""
+            override suspend fun events(origin: String, ticket: String, event: suspend (Event) -> Unit) {
+                event(Event(1, "ready"))
+                for (next in events) event(next)
+            }
+            override fun close() = Unit
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        fun report(sequence: Int) = "/api/v1/channels/general/read {\"sequence\":$sequence}"
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals(setOf("alternate"), client.state.unread)
+            assertEquals(listOf(report(5)), reports)
+            backend.failReport = false
+            advanceTimeBy(1_001)
+            assertEquals(listOf(report(5), report(5)), reports, "a lost report is repeated")
+
+            // Nobody sees messages that arrive behind another app.
+            client.backgrounded()
+            backend.sequence = 6
+            events.trySend(Event(1, "message.created", buildJsonObject { put("channelId", "general") }))
+            advanceTimeBy(5_000)
+            assertEquals(2, reports.size)
+            client.foregrounded()
+            runCurrent()
+            assertEquals(listOf(report(5), report(5), report(6)), reports)
+
+            events.trySend(Event(1, "channel.read", buildJsonObject {
+                put("channelId", "alternate")
+                put("sequence", 5)
+            }))
+            runCurrent()
+            assertEquals(emptySet(), client.state.unread)
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun savedSessionIsReadTogetherWithTheServerDescription() = runTest {
         val backend = Fixture()
         val description = CompletableDeferred<Unit>()

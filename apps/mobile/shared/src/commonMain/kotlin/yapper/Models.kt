@@ -27,6 +27,8 @@ data class Membership(
     val channels: List<Channel>,
     val categories: List<Group> = emptyList(),
     val account: Boolean = false,
+    /** Channels with unread messages, as the server knew them during this read. Older servers omit it. */
+    val unread: List<String>? = null,
 ) {
     val channelGroups: List<ChannelGroup> by lazy {
         val byCategory = channels.groupBy(Channel::categoryId)
@@ -104,7 +106,7 @@ data class MobileState(
     val channel: Channel? = null,
     val messages: List<Message>? = null,
     val hasOlder: Boolean = false,
-    /** Channels with messages that arrived while the person was elsewhere. */
+    /** Channels with messages that the person has not read on any device. */
     val unread: Set<String> = emptySet(),
     val savedServers: List<SavedServer> = emptyList(),
     val voice: VoiceState? = null,

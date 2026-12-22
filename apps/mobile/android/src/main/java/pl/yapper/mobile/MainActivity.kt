@@ -106,6 +106,11 @@ class MainActivity : ComponentActivity() {
         model.client.foregrounded()
     }
 
+    override fun onStop() {
+        model.client.backgrounded()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)

@@ -120,7 +120,10 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         }
         network.start(queue: .main)
         #if os(iOS)
-        observe(UIApplication.didEnterBackgroundNotification) { model, _ in model.beginGap(.background) }
+        observe(UIApplication.didEnterBackgroundNotification) { model, _ in
+            model.client.backgrounded()
+            model.beginGap(.background)
+        }
         observe(UIApplication.didBecomeActiveNotification) { model, _ in
             model.client.foregrounded()
             // The system does not always announce the end of an interruption.
@@ -132,6 +135,7 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         }
         #else
         observe(NSApplication.didBecomeActiveNotification) { model, _ in model.client.foregrounded() }
+        observe(NSApplication.didResignActiveNotification) { model, _ in model.client.backgrounded() }
         observe(NSWorkspace.didWakeNotification, in: NSWorkspace.shared.notificationCenter) { model, _ in model.client.foregrounded() }
         #endif
     }

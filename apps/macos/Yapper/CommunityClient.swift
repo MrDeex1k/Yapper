@@ -7,6 +7,8 @@ final class CommunityClient {
     private static let openingLimit = Duration.seconds(15)
     /// Connections that end sooner keep the growing delay, so a flapping server is not hammered.
     private static let stablePeriod = Duration.seconds(10)
+    /// Reading several new messages in a row sends one report.
+    private static let reportDelay = Duration.seconds(1)
     private static let keptHistories = 20
     private static let serverRestart = "server_restart"
     private static let lastServer = "lastServer"
@@ -40,6 +42,9 @@ final class CommunityClient {
     private var histories: [History] = []
     private var history: History?
     private var drafts: [String: String] = [:]
+    private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
+    private var report: Task<Void, Never>?
+    private var visible = true
     private var unreachableServer: String?
     private var grant: VoiceGrant?
     private var voiceID = UUID()
@@ -229,6 +234,7 @@ final class CommunityClient {
 
     private func apply(_ member: Membership) {
         state.membership = member
+        if let channels = member.unread { unread.refreshed(channels) }
         let channel = member.channels.first { $0.id == state.channel?.id }
             ?? member.channels.first { $0.kind == "text" && !$0.archived }
             ?? member.channels.first { $0.kind == "text" }
@@ -239,6 +245,7 @@ final class CommunityClient {
         guard let owner = session else { return }
         let readID = UUID()
         latestMembershipRead = readID
+        unread.refreshing()
         let member = try await readMembership(owner)
         if session?.id == owner.id && readID == latestMembershipRead { apply(member) }
     }
@@ -276,7 +283,7 @@ final class CommunityClient {
     private func listen(_ owner: Session) async throws {
         struct Ticket: Decodable { let ticket: String }
         struct Event: Decodable {
-            struct Payload: Decodable { let channelId, authorId: String?; let heartbeat: Int? }
+            struct Payload: Decodable { let channelId, authorId: String?; let sequence: Int64?; let heartbeat: Int? }
             let version: Int
             let type: String
             let payload: Payload?
@@ -338,6 +345,7 @@ final class CommunityClient {
             case "ready":
                 refreshMember()
                 syncChat()
+                reportRead()
             case "catalog.changed", "members.changed": refreshMember()
             case "message.created", "messages.changed":
                 guard let channelId = event.payload?.channelId, channelId != state.channel?.id else {
@@ -350,7 +358,11 @@ final class CommunityClient {
                     break
                 }
                 if event.type == "message.created" && event.payload?.authorId != state.membership?.participant.id {
-                    state.unread.insert(channelId)
+                    unread.announce(channelId, sequence: event.payload?.sequence ?? 0)
+                }
+            case "channel.read":
+                if let channelId = event.payload?.channelId, let sequence = event.payload?.sequence {
+                    unread.readElsewhere(channelId, sequence: sequence)
                 }
             default: break
             }
@@ -387,6 +399,8 @@ final class CommunityClient {
 
     /// The app became active or the Mac woke up, so check the connection now.
     func foregrounded() {
+        visible = true
+        reportRead()
         guard !retryUnreachable(), let owner = session, state.connectionProblem == nil else { return }
         if state.connected {
             guard let silence, .now - lastDataAt > silence / 2 else { return }
@@ -394,6 +408,9 @@ final class CommunityClient {
         } else if !waiting { return }
         startEvents(owner)
     }
+
+    /// The person looks at another app, so new messages in the open channel are not read yet.
+    func backgrounded() { visible = false }
 
     private func retryUnreachable() -> Bool {
         guard unreachableServer != nil, !state.busy else { return false }
@@ -445,6 +462,7 @@ final class CommunityClient {
     /// Opens a channel from memory at once and reads only what changed since the last visit.
     private func show(_ channel: Channel?) {
         history?.cancel()
+        unread.show(channel?.id)
         history = channel.map { channel in histories.first { $0.channelId == channel.id } ?? History(channelId: channel.id) }
         if let history {
             histories.removeAll { $0 === history }
@@ -456,7 +474,6 @@ final class CommunityClient {
         next.messages = history?.messages
         next.hasOlder = (history?.before ?? 0) != 0
         next.loadingOlder = false
-        if let channel { next.unread.remove(channel.id) }
         state = next
         syncChat()
     }
@@ -467,6 +484,27 @@ final class CommunityClient {
         next.messages = source.messages
         next.hasOlder = source.before != 0
         state = next
+        let own = state.membership?.participant.id
+        guard let newest = source.messages?.last(where: { $0.authorId != own }) else { return }
+        unread.seen(source.channelId, sequence: newest.sequence)
+        guard unread.hasReports, report == nil else { return }
+        report = Task {
+            try? await Task.sleep(for: Self.reportDelay)
+            guard !Task.isCancelled else { return }
+            report = nil
+            reportRead()
+        }
+    }
+
+    /// Tells the server how far the person read, so their other devices drop the marks.
+    private func reportRead() {
+        guard visible, let owner = session, state.connectionProblem == nil else { return }
+        for (channelId, sequence) in unread.takeReports() {
+            Task {
+                do { try await request("/api/v1/channels/\(channelId)/read", body: ["sequence": sequence], using: owner) }
+                catch { if session?.id == owner.id { unread.failed(channelId, sequence: sequence) } }
+            }
+        }
     }
 
     private func syncChat() {
@@ -724,6 +762,9 @@ final class CommunityClient {
         history?.cancel()
         history = nil
         histories = []
+        report?.cancel()
+        report = nil
+        unread = Unread()
         state = CommunityState(savedServers: state.savedServers, busy: state.busy)
     }
 }

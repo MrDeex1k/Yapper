@@ -17,6 +17,8 @@ struct Membership: Decodable {
     let channels: [Channel]
     let categories: [Category]
     let account: Bool
+    /// Channels with unread messages, as the server knew them during this read. Older servers omit it.
+    let unread: [String]?
 }
 struct Message: Decodable {
     let id, authorId, nickname, body, createdAt: String
@@ -44,7 +46,7 @@ struct CommunityState {
     var channel: Channel?
     var messages: [Message]?
     var hasOlder = false
-    /// Text channels with new messages from other people since they were last open. Kept only while signed in.
+    /// Channels with messages that the person has not read on any device.
     var unread: Set<String> = []
     var savedServers: [SavedServer] = []
     var voice: VoiceState?

@@ -32,6 +32,8 @@ import kotlin.time.TimeSource
 private const val OPENING_MS = 15_000L
 /** Connections that end sooner keep the growing delay, so a flapping server is not hammered. */
 private const val STABLE_MS = 10_000L
+/** Reading several new messages in a row sends one report. */
+private const val REPORT_MS = 1_000L
 private const val KEPT_HISTORIES = 20
 private const val LAST_SERVER = "lastServer"
 
@@ -73,6 +75,9 @@ class MobileClient internal constructor(
     private val histories = LinkedHashMap<String, History>()
     private var history: History? = null
     private val drafts = mutableMapOf<String, String>()
+    private var unread = Unread()
+    private var report: Job? = null
+    private var visible = true
     private var unreachableServer: String? = null
     private val pendingSends = PendingSends(store)
 
@@ -266,10 +271,16 @@ class MobileClient internal constructor(
         wire.decodeFromString(request("/api/v1/me", authenticated = authenticated))
 
     private fun activate(member: Membership) {
-        set(state.copy(membership = member))
+        acceptMembership(member)
         show(member.defaultTextChannel())
         attempt = 0
         startEvents()
+    }
+
+    /** Keeps the unread list apart, because it changes more often than the rest of the membership. */
+    private fun acceptMembership(member: Membership) {
+        member.unread?.let(unread::refreshed)
+        set(state.copy(membership = member.copy(unread = null), unread = unread.channels))
     }
 
     private fun Membership.defaultTextChannel() = channels.firstOrNull { it.kind == "text" && !it.archived }
@@ -346,6 +357,7 @@ class MobileClient internal constructor(
             "ready" -> {
                 refreshMember()
                 syncChat()
+                reportRead()
             }
             "catalog.changed", "members.changed" -> refreshMember()
             "message.created", "messages.changed" -> {
@@ -356,8 +368,14 @@ class MobileClient internal constructor(
                 }
                 val authorId = event.payload["authorId"]?.jsonPrimitive?.contentOrNull
                 if (event.type == "message.created" && authorId != state.membership?.participant?.id) {
-                    set(state.copy(unread = state.unread + channelId))
+                    unread.announce(channelId, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: 0)
+                    set(state.copy(unread = unread.channels))
                 }
+            }
+            "channel.read" -> {
+                val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull ?: return
+                unread.readElsewhere(channelId, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: return)
+                set(state.copy(unread = unread.channels))
             }
         }
     }
@@ -399,12 +417,19 @@ class MobileClient internal constructor(
 
     /** The app returned to the screen. Timers may have stopped, so check the connection now. */
     fun foregrounded() {
+        visible = true
+        reportRead()
         if (retryUnreachable() || session == null || state.membership == null || state.connectionProblem != null) return
         if (state.connected) {
             if (silenceMs == 0L || now() - lastDataAt <= silenceMs / 2) return
             set(state.copy(connected = false))
         } else if (!waiting) return
         startEvents()
+    }
+
+    /** The app left the screen, so new messages in the open channel are not read yet. */
+    fun backgrounded() {
+        visible = false
     }
 
     private fun retryUnreachable(): Boolean {
@@ -446,11 +471,12 @@ class MobileClient internal constructor(
         val authenticated = session ?: return
         authenticated.membershipLock.withLock {
             if (session !== authenticated) return
+            unread.refreshing()
             val next = readMembership(authenticated)
             if (session !== authenticated) return
             val selected = state.channel?.id
             val channel = next.channels.find { it.id == selected && it.kind == "text" } ?: next.defaultTextChannel()
-            set(state.copy(membership = next))
+            acceptMembership(next)
             if (channel?.id != selected) show(channel) else set(state.copy(channel = channel))
         }
     }
@@ -469,13 +495,40 @@ class MobileClient internal constructor(
             histories[next.channelId] = next
             if (histories.size > KEPT_HISTORIES) histories.remove(histories.keys.first())
         }
+        unread.show(channel?.id)
         set(state.copy(channel = channel, messages = next?.messages, hasOlder = next != null && next.before != 0L,
-            loadingOlder = false, unread = if (channel == null) state.unread else state.unread - channel.id))
+            loadingOlder = false, unread = unread.channels))
         syncChat()
     }
 
     private fun publish(source: History) {
-        if (source === history) set(state.copy(messages = source.messages, hasOlder = source.before != 0L))
+        if (source !== history) return
+        set(state.copy(messages = source.messages, hasOlder = source.before != 0L))
+        val self = state.membership?.participant?.id
+        val newest = source.messages?.lastOrNull { it.authorId != self } ?: return
+        unread.seen(source.channelId, newest.sequence)
+        if (!unread.hasReports || report?.isActive == true) return
+        report = scope.launch {
+            delay(REPORT_MS)
+            reportRead()
+        }
+    }
+
+    /** Tells the server how far the person read, so their other devices drop the marks. */
+    private fun reportRead() {
+        val authenticated = session ?: return
+        if (!visible || state.connectionProblem != null) return
+        val source = unread
+        for ((channelId, sequence) in source.takeReports()) scope.launch {
+            try {
+                request("/api/v1/channels/$channelId/read", buildJsonObject { put("sequence", sequence) },
+                    authenticated = authenticated)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                source.failed(channelId, sequence)
+            }
+        }
     }
 
     private fun syncChat() {
@@ -800,6 +853,8 @@ class MobileClient internal constructor(
         history?.cancel()
         history = null
         histories.clear()
+        report?.cancel()
+        unread = Unread()
         set(state.copy(membership = null, channel = null, messages = null, hasOlder = false, unread = emptySet(),
             voice = null, connected = false,
             connectionProblem = null, sending = false, loadingOlder = false, joiningVoice = false))
