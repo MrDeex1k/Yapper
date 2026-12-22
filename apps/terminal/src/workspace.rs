@@ -171,6 +171,7 @@ impl Workspace {
             catalog: Load::Idle,
             latest: Load::Idle,
             older: Load::Idle,
+            older_repeated: false,
             catalog_failed: false,
             latest_failed: false,
         };
@@ -268,6 +269,8 @@ struct Worker {
     catalog: Load,
     latest: Load,
     older: Load,
+    /// Stops a server whose data went back to an older backup from causing endless requests.
+    older_repeated: bool,
     /// Failed updates are repeated soon, even while live events work.
     catalog_failed: bool,
     latest_failed: bool,
@@ -395,6 +398,7 @@ impl Worker {
         match command {
             Action::Older(channel) if self.snapshot.history.channel == Some(channel) => {
                 if self.older.is_idle() {
+                    self.older_repeated = false;
                     self.load_older();
                 }
             }
@@ -655,7 +659,9 @@ impl Worker {
                 match result {
                     // The page misses changes that are already applied, such as removals.
                     Ok(timeline) if timeline.revision < self.snapshot.history.revision => {
-                        self.load_older();
+                        if !std::mem::replace(&mut self.older_repeated, true) {
+                            self.load_older();
+                        }
                     }
                     Ok(timeline) => {
                         let newer = timeline.revision > self.snapshot.history.revision;

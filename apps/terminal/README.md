@@ -45,7 +45,7 @@ For a local installation, run `cargo install --locked --path .` from this direct
 
 You can keep typing while a message is being sent. Messages leave in the order you wrote them, and each text channel keeps its own draft until you exit. If a message fails, it stays at the end of the history as **Not sent**, and later messages wait behind it. A retry uses the original request ID, so the server does not store the message twice.
 
-Pasted text keeps its line breaks, shown as ⏎ in the input. On Windows, the client recognizes pasted line breaks by how quickly the keys arrive.
+Pasted text keeps its line breaks, shown as ⏎ in the input. On Windows, the client recognizes pasted text by how quickly the keys arrive, so a paste of one or two characters counts as typing.
 
 ### Customize shortcuts
 

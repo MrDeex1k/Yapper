@@ -17,7 +17,6 @@ use crate::{
     copy::{Label, Language},
     events::Link,
     field::{Field, safe_message, safe_text},
-    is_pasting,
     launcher::{Joined, draw_value},
     read_event,
     settings::Settings,
@@ -103,11 +102,6 @@ async fn interact(
                             Some(false) => {}
                             None => return Ok(false),
                         }
-                    }
-                    Some(Shortcut::Open)
-                        if model.focus == Focus::Compose && is_pasting(input).await =>
-                    {
-                        model.paste("\n", &snapshot, work);
                     }
                     action => model.key(key, action, &snapshot, work),
                 },

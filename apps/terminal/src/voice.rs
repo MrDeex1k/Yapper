@@ -101,9 +101,18 @@ impl Call {
             stop: stop.clone(),
             microphone,
         };
+        if previous.as_ref().is_some_and(Self::active) {
+            // Leaving during the switch must cancel the new call, not the one that ends anyway.
+            status.send_modify(|status| {
+                status.controls = Some(controls.clone());
+                status.state = State::Leaving;
+            });
+        }
         let task = tokio::spawn(async move {
             if let Some(previous) = previous {
                 previous.close().await;
+                // A microphone key pressed during the switch was meant for the previous call.
+                controls.microphone.send_replace(MicrophoneIntent::Mute);
             }
             if *stopped.borrow() {
                 return;

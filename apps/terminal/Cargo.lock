@@ -4279,6 +4279,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "yapper-event-policy"
+version = "0.1.0"
+
+[[package]]
 name = "yapper-terminal"
 version = "0.1.0"
 dependencies = [
@@ -4302,10 +4306,6 @@ dependencies = [
  "yapper-event-policy",
  "yapper-voice-policy",
 ]
-
-[[package]]
-name = "yapper-event-policy"
-version = "0.1.0"
 
 [[package]]
 name = "yapper-voice-policy"

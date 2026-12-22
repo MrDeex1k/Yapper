@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal, stdout};
 use std::process::ExitCode;
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{future::Future, pin::Pin, time::Instant};
 
 use crossterm::{
     event::{
@@ -19,6 +19,7 @@ mod copy;
 mod events;
 mod field;
 mod launcher;
+mod paste;
 mod settings;
 mod shortcut_view;
 mod shortcuts;
@@ -28,10 +29,8 @@ mod workspace;
 
 use copy::{Label, Language};
 use launcher::Opening;
+use paste::Pastes;
 use settings::Settings;
-
-/// Longer than the gap between the keys of a paste, and shorter than between typed keys.
-const PASTE_GAP: Duration = Duration::from_millis(10);
 
 struct TerminalGuard;
 
@@ -94,7 +93,7 @@ async fn run(args: Arguments, mut settings: Settings) -> io::Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
     let mut input = Input {
         events: EventStream::new(),
-        peeked: None,
+        pastes: Pastes::default(),
         stop: Box::pin(shutdown_signal()),
     };
     let mut opening = args
@@ -133,8 +132,7 @@ async fn run(args: Arguments, mut settings: Settings) -> io::Result<()> {
 
 pub(crate) struct Input {
     events: EventStream,
-    /// An event that was read ahead and not handled yet.
-    peeked: Option<Event>,
+    pastes: Pastes,
     stop: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
@@ -146,15 +144,7 @@ pub(crate) enum InputMode {
 
 pub(crate) async fn read_event(input: &mut Input, mode: InputMode) -> io::Result<Option<Event>> {
     loop {
-        let event = match input.peeked.take() {
-            Some(event) => Some(event),
-            None => tokio::select! {
-                () = input.stop.as_mut() => return Ok(None),
-                event = input.events.next() => event.transpose()?,
-            },
-        };
-        match event {
-            Some(Event::Key(key)) if key.kind == KeyEventKind::Release => continue,
+        match input.pastes.next() {
             Some(Event::Key(key))
                 if mode == InputMode::Normal
                     && key.code == KeyCode::Char('c')
@@ -162,30 +152,26 @@ pub(crate) async fn read_event(input: &mut Input, mode: InputMode) -> io::Result
             {
                 return Ok(None);
             }
-            event => return Ok(event),
+            Some(event) => return Ok(Some(event)),
+            None => {}
         }
-    }
-}
-
-/// Returns whether another key follows so quickly that both belong to a paste.
-///
-/// Windows consoles do not mark pasted text, so its line breaks arrive as the Enter key.
-pub(crate) async fn is_pasting(input: &mut Input) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
-    let next = async {
-        loop {
-            match input.events.next().await {
-                Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Release => {}
-                event => return event.and_then(Result::ok),
+        // The caller may drop this future at any await, so all progress stays in `input`.
+        let event = tokio::select! {
+            () = input.stop.as_mut() => return Ok(None),
+            event = input.events.next() => event.transpose()?,
+            () = tokio::time::sleep(paste::GAP), if input.pastes.is_collecting() => {
+                input.pastes.end(Instant::now());
+                continue;
             }
+        };
+        match event {
+            Some(Event::Key(key)) if key.kind == KeyEventKind::Release => {}
+            Some(event) if cfg!(windows) => input.pastes.push(event, Instant::now()),
+            // Other terminals mark pastes themselves.
+            Some(event) => input.pastes.pass(event),
+            None => return Ok(None),
         }
-    };
-    if let Ok(event) = tokio::time::timeout(PASTE_GAP, next).await {
-        input.peeked = event;
     }
-    matches!(input.peeked, Some(Event::Key(_)))
 }
 
 async fn shutdown_signal() {
