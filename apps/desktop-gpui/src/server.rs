@@ -19,6 +19,10 @@ pub enum Failure {
     Setup,
     Denied,
     Credentials,
+    TooManyAttempts,
+    WrongPassword,
+    NewPassword,
+    PasswordMismatch,
     Kicked,
     Banned,
     AddressBlocked,
@@ -46,6 +50,8 @@ fn rejection(status: StatusCode, code: &str) -> Failure {
             return Failure::Invitation;
         }
         "invalid_nickname" => return Failure::Nickname,
+        "wrong_password" => return Failure::WrongPassword,
+        "invalid_password" => return Failure::NewPassword,
         "invalid_message" => return Failure::MessageText,
         "message_gone" => return Failure::MessageGone,
         "channel_archived" => return Failure::Archived,

@@ -87,6 +87,7 @@ impl Server {
             .await
             .map_err(|error| match error {
                 Failure::Denied | Failure::Refused => Failure::Credentials,
+                Failure::RateLimited => Failure::TooManyAttempts,
                 error => error,
             })?;
         let secret = response
@@ -161,19 +162,40 @@ impl Session {
     }
 
     pub async fn sign_out(&self) -> Result<(), Failure> {
+        self.end("/api/auth/sign-out").await
+    }
+
+    /// Ends every session of this account, including this one.
+    pub async fn sign_out_everywhere(&self) -> Result<(), Failure> {
+        self.end("/api/auth/revoke-sessions").await
+    }
+
+    async fn end(&self, path: &str) -> Result<(), Failure> {
         let Some(account) = &self.account else {
             return Ok(());
         };
         self.server
-            .send(
-                Method::POST,
-                "/api/auth/sign-out",
-                Some(&self.cookie),
-                Some(json!({})),
-            )
+            .send(Method::POST, path, Some(&self.cookie), Some(json!({})))
             .await?;
         *account.0.lock().await = None;
         self.server.forget_account().await
+    }
+
+    /// Changes the account password. The server keeps this session and ends the others.
+    pub async fn change_password(&self, current: &str, replacement: &str) -> Result<(), Failure> {
+        self.server
+            .send(
+                Method::POST,
+                "/api/auth/account/password",
+                Some(&self.cookie),
+                Some(json!({ "currentPassword": current, "newPassword": replacement })),
+            )
+            .await
+            .map(drop)
+            .map_err(|error| match error {
+                Failure::RateLimited => Failure::TooManyAttempts,
+                error => error,
+            })
     }
 }
 
@@ -229,5 +251,42 @@ mod tests {
             assert_eq!(result.err(), expected);
             assert_eq!(requests.join().unwrap(), paths);
         }
+    }
+    #[tokio::test]
+    async fn a_password_change_reports_the_reason_of_a_rejection() {
+        crate::ensure_tls_provider_for_tests();
+        for (reply, expected) in [
+            ("200 OK\n{\"saved\":true}", None),
+            (
+                "400 Bad Request\n{\"code\":\"wrong_password\"}",
+                Some(Failure::WrongPassword),
+            ),
+            (
+                "400 Bad Request\n{\"code\":\"invalid_password\"}",
+                Some(Failure::NewPassword),
+            ),
+            (
+                "429 Too Many Requests\n{\"code\":\"try_later\"}",
+                Some(Failure::TooManyAttempts),
+            ),
+        ] {
+            let (origin, requests) = serve(vec![reply]);
+            let result = session(&origin)
+                .await
+                .change_password("current password", "replacement password")
+                .await;
+            assert_eq!(result.err(), expected, "reply {reply:?}");
+            assert_eq!(requests.join().unwrap(), ["/api/auth/account/password"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_sign_out_everywhere_keeps_the_session() {
+        crate::ensure_tls_provider_for_tests();
+        let (origin, requests) = serve(vec!["503 Service Unavailable\n{}"]);
+        let session = session(&origin).await;
+        assert_eq!(session.sign_out_everywhere().await, Err(Failure::Network));
+        assert!(session.account.unwrap().0.lock().await.is_some());
+        assert_eq!(requests.join().unwrap(), ["/api/auth/revoke-sessions"]);
     }
 }

@@ -1,5 +1,6 @@
 use super::{Call, CallState, Yapper};
 use gpui::{Context, Focusable, KeyDownEvent, KeyUpEvent, Modifiers, Window};
+use gpui_component::WindowExt;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MicrophoneMode {
@@ -71,6 +72,7 @@ impl Yapper {
         if event.is_held
             || key.modifiers != Modifiers::default()
             || !window.is_window_active()
+            || window.has_active_dialog(cx)
             || [&self.message_input, &self.staff_search]
                 .iter()
                 .any(|input| input.read(cx).focus_handle(cx).is_focused(window))

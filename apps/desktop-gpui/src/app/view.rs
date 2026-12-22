@@ -13,7 +13,7 @@ use crate::{
     voice::Command,
 };
 use gpui::prelude::*;
-use gpui::{Anchor, Context, Div, Entity, Focusable, FontWeight, Window, div, px, rgb};
+use gpui::{Anchor, App, Context, Div, Entity, Focusable, FontWeight, Window, div, px, rgb};
 use gpui_component::{
     Disableable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -770,13 +770,7 @@ impl Yapper {
             )
             .when(compact, |profile| profile.child(self.display_controls(cx)))
             .when(admission.session.is_account(), |profile| {
-                profile.child(
-                    Button::new("sign-out")
-                        .ghost()
-                        .label(self.language.copy().sign_out)
-                        .disabled(self.session_request_pending || self.call.is_some())
-                        .on_click(cx.listener(|app, _, window, cx| app.sign_out(window, cx))),
-                )
+                profile.child(self.account_menu(&admission.session, cx))
             })
     }
 
@@ -1340,12 +1334,12 @@ fn primary_entry(id: &'static str, label: &'static str, pending: bool) -> Button
         .disabled(pending)
 }
 
-fn field(
+pub(super) fn field(
     label: &'static str,
     state: &Entity<InputState>,
     pending: bool,
     window: &Window,
-    cx: &Context<Yapper>,
+    cx: &App,
 ) -> impl IntoElement {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()

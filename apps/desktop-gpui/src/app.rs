@@ -28,6 +28,7 @@ use tokio::{
 };
 use yapper_voice_policy::MicrophoneReturn;
 
+mod account;
 mod appearance;
 mod chat;
 mod chat_view;
@@ -328,7 +329,7 @@ impl Yapper {
         cx.notify();
     }
 
-    fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sign_out(&mut self, scope: account::SignOut, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_request_pending || self.call.is_some() {
             return;
         }
@@ -340,7 +341,12 @@ impl Yapper {
             return;
         };
         self.session_request_pending = true;
-        let result = self.runtime.spawn(async move { session.sign_out().await });
+        let result = self.runtime.spawn(async move {
+            match scope {
+                account::SignOut::ThisDevice => session.sign_out().await,
+                account::SignOut::Everywhere => session.sign_out_everywhere().await,
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await.unwrap_or(Err(Failure::Network));
             let _ = this.update_in(cx, |app, window, cx| {
