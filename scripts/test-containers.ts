@@ -709,6 +709,21 @@ const history = (
   })
 ).data.messages;
 expect(history.length, 1, "shared history");
+const unreadChannels = async (cookie: string) =>
+  (await call<Schemas["Me"]>("/api/v1/me", { cookie })).data.unread;
+assert.deepEqual(await unreadChannels(firstGuest.cookie), [], "own message stays read");
+assert.deepEqual(await unreadChannels(secondGuest.cookie), [channel], "unread for others");
+expect(
+  (
+    await call(`/api/v1/channels/${channel}/read`, {
+      body: { sequence: history[0]!.sequence },
+      cookie: secondGuest.cookie,
+    })
+  ).response.status,
+  200,
+  "mark channel read",
+);
+assert.deepEqual(await unreadChannels(secondGuest.cookie), [], "read position");
 expect(
   (await call<Schemas["Me"]>("/api/v1/me", { cookie: firstGuest.cookie })).data.participant.id,
   firstGuest.id,
