@@ -12,25 +12,40 @@ const VAULT_SERVICE: &str = "Yapper Terminal";
 const TOKEN_REFRESH: Duration = Duration::from_secs(240);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
+/// How long an exit may wait for the end of an account session.
+const SIGN_OUT_LIMIT: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     Address,
     Network,
     Setup,
     Denied,
-    Blocked,
+    Credentials,
+    Banned,
+    AddressBlocked,
     Invitation,
     Nickname,
+    MessageText,
     Archived,
     Gone,
+    Conflict,
     RateLimit,
     Invalid,
     Data,
     Vault,
     Voice,
+    VoiceUnavailable,
     Microphone,
     VoiceTargetGone,
     Kicked,
+}
+
+impl Error {
+    /// Returns whether repeating the same request later can succeed.
+    pub fn is_temporary(self) -> bool {
+        matches!(self, Self::Network | Self::RateLimit | Self::Data)
+    }
 }
 
 /// A failed request, with whether a fresh account token could change the outcome.
@@ -305,7 +320,11 @@ impl Server {
                 None,
                 Some(json!({"username":username,"password":password})),
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                Error::Denied | Error::Invalid => Error::Credentials,
+                error => error,
+            })?;
         let key = if self.origin.scheme() == "https" {
             "__Secure-better-auth.session_token"
         } else {
@@ -380,16 +399,20 @@ impl Server {
         let may_reject_token = status == StatusCode::UNAUTHORIZED
             || (status == StatusCode::FORBIDDEN && code == Some("access_denied"));
         let error = match code {
-            Some("participant_banned" | "ip_blocked") => Error::Blocked,
+            Some("participant_banned") => Error::Banned,
+            Some("ip_blocked") => Error::AddressBlocked,
+            Some("invalid_message") => Error::MessageText,
+            Some("not_configured") => Error::Setup,
             Some("invalid_nickname") => Error::Nickname,
             Some("invitation_denied" | "invalid_invitation") => Error::Invitation,
             Some("channel_archived") => Error::Archived,
-            Some("media_unavailable") => Error::Voice,
+            Some("media_unavailable") => Error::VoiceUnavailable,
             _ => match status {
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::Denied,
                 StatusCode::GONE => Error::Gone,
                 StatusCode::TOO_MANY_REQUESTS => Error::RateLimit,
-                StatusCode::BAD_REQUEST | StatusCode::CONFLICT => Error::Invalid,
+                StatusCode::CONFLICT => Error::Conflict,
+                StatusCode::BAD_REQUEST => Error::Invalid,
                 status if status.is_server_error() => Error::Network,
                 _ => Error::Data,
             },
@@ -442,15 +465,13 @@ impl Session {
 
     pub async fn sign_out(&self) {
         if self.is_account() {
-            let _ = self
-                .server
-                .send(
-                    Method::POST,
-                    "/api/auth/sign-out",
-                    Some(&self.cookie),
-                    Some(json!({})),
-                )
-                .await;
+            let request = self.server.send(
+                Method::POST,
+                "/api/auth/sign-out",
+                Some(&self.cookie),
+                Some(json!({})),
+            );
+            let _ = tokio::time::timeout(SIGN_OUT_LIMIT, request).await;
         }
     }
 
@@ -737,7 +758,7 @@ mod tests {
                 Err(Error::Network),
                 vec![LEAVE, REFRESH],
             ),
-            (vec![BANNED], Err(Error::Blocked), vec![LEAVE]),
+            (vec![BANNED], Err(Error::Banned), vec![LEAVE]),
         ] {
             let (origin, requests) = serve(replies);
             let account = Account::default();

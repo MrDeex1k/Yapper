@@ -36,6 +36,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
 unicode-width = "0.2"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
+yapper-event-policy = { path = "../../crates/event-policy" }
 yapper-voice-policy = { path = "../../crates/voice-policy" }
 
 [lints.rust]

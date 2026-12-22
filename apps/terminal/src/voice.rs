@@ -87,20 +87,33 @@ pub(crate) struct Call {
 }
 
 impl Call {
-    pub fn start(session: Session, channel: Uuid, status: watch::Sender<Status>) -> Self {
+    /// Starts a call after the `previous` one has ended.
+    pub fn start(
+        session: Session,
+        channel: Uuid,
+        status: watch::Sender<Status>,
+        previous: Option<Self>,
+    ) -> Self {
         let (stop, stopped) = watch::channel(false);
         let (microphone, desired) = watch::channel(MicrophoneIntent::Mute);
-        status.send_replace(Status {
-            controls: Some(Controls {
-                channel,
-                stop: stop.clone(),
-                microphone,
-            }),
-            state: State::Joining,
-            generation: 0,
-            peers: Vec::new(),
-        });
+        let controls = Controls {
+            channel,
+            stop: stop.clone(),
+            microphone,
+        };
         let task = tokio::spawn(async move {
+            if let Some(previous) = previous {
+                previous.close().await;
+            }
+            if *stopped.borrow() {
+                return;
+            }
+            status.send_replace(Status {
+                controls: Some(controls),
+                state: State::Joining,
+                generation: 0,
+                peers: Vec::new(),
+            });
             let result = run(&session, channel, stopped, desired, &status).await;
             status.send_replace(Status {
                 state: result.map_or_else(State::Failed, |()| State::Idle),
@@ -118,8 +131,13 @@ impl Call {
         !self.task.is_finished()
     }
 
-    pub async fn close(self) {
+    /// Asks the call to end without waiting for it.
+    pub fn leave(&self) {
         self.stop.send_replace(true);
+    }
+
+    pub async fn close(self) {
+        self.leave();
         let _ = self.task.await;
     }
 }
@@ -157,11 +175,11 @@ async fn run(
 async fn release_grant(session: &Session, identity: &str) -> Result<(), Error> {
     let mut result = session.leave(identity).await;
     // Retrying an identity-specific release cannot revoke a replacement grant.
-    if result == Err(Error::Network) && !identity.is_empty() {
+    if matches!(result, Err(Error::Network | Error::VoiceUnavailable)) && !identity.is_empty() {
         result = session.leave(identity).await;
     }
     match result {
-        Err(Error::Denied | Error::Blocked) => Ok(()),
+        Err(Error::Denied | Error::Banned | Error::AddressBlocked) => Ok(()),
         result => result,
     }
 }

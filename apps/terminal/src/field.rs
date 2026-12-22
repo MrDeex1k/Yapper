@@ -53,16 +53,26 @@ impl Field {
         self.cursor += clean.len();
     }
 
+    /// Pastes text and keeps its line breaks.
+    pub fn paste_lines(&mut self, text: &str, limit: usize) {
+        let available = limit.saturating_sub(self.text.chars().count());
+        let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+        let clean: String = safe_message(&lines).chars().take(available).collect();
+        self.text.insert_str(self.cursor, &clean);
+        self.cursor += clean.len();
+    }
+
+    /// Returns the text on one line, with visible line breaks, and the cursor column.
     pub fn display(&self, masked: bool) -> (String, u16) {
         let width = if masked {
             self.text[..self.cursor].chars().count()
         } else {
-            self.text[..self.cursor].width()
+            one_line(&self.text[..self.cursor]).width()
         };
         let text = if masked {
             "•".repeat(self.text.chars().count())
         } else {
-            self.text.clone()
+            one_line(&self.text)
         };
         (text, u16::try_from(width).unwrap_or(u16::MAX))
     }
@@ -80,6 +90,10 @@ impl Field {
             .next()
             .map_or(self.cursor, |ch| self.cursor + ch.len_utf8())
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.replace('\n', "⏎")
 }
 
 pub(crate) fn safe_text(text: &str) -> String {
@@ -120,5 +134,13 @@ mod tests {
         field.paste("🙂\n\u{1b}c", 3);
         assert_eq!(field.text, "a🙂b");
         assert_eq!(field.display(true), ("•••".into(), 2));
+    }
+
+    #[test]
+    fn pasted_lines_stay_separate_and_visible() {
+        let mut field = Field::default();
+        field.paste_lines("a\r\n\tb\rc\u{1b}d", 6);
+        assert_eq!(field.text, "a\n b\nc");
+        assert_eq!(field.display(false), ("a⏎ b⏎c".into(), 6));
     }
 }

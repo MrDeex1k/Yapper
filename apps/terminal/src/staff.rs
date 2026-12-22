@@ -1,4 +1,4 @@
-use std::io;
+use std::{future::Future, io, pin::pin, time::Duration};
 
 use crossterm::event::{Event, KeyCode};
 use ratatui::{
@@ -9,6 +9,7 @@ use ratatui::{
 };
 use reqwest::Method;
 use serde_json::{Value, json};
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::{
@@ -20,6 +21,9 @@ use crate::{
     read_event,
     voice::Status,
 };
+
+/// Quick answers do not need a progress text, which would only flash.
+const PROGRESS_DELAY: Duration = Duration::from_millis(200);
 
 struct Choice {
     label: String,
@@ -109,7 +113,11 @@ pub(crate) async fn manage(
                 choices = category_actions(member, id, lang);
             }
             Action::Voice { channel, identity } => {
-                match voice_actions(session, member, channel, &identity, lang).await {
+                let request = voice_actions(session, member, channel, &identity, lang);
+                let Some(result) = wait(terminal, input, lang, request).await? else {
+                    return Ok(None);
+                };
+                match result {
                     Ok(rows) => choices = rows,
                     Err(problem) => {
                         error = Some(problem);
@@ -134,13 +142,19 @@ pub(crate) async fn manage(
                 search,
                 filter,
                 after,
-            } => match roles(session, &search, filter, &after, lang).await {
-                Ok(rows) => choices = rows,
-                Err(problem) => {
-                    error = Some(problem);
-                    choices = root(member, &voice.borrow(), selected, lang);
+            } => {
+                let request = roles(session, &search, filter, &after, lang);
+                let Some(result) = wait(terminal, input, lang, request).await? else {
+                    return Ok(None);
+                };
+                match result {
+                    Ok(rows) => choices = rows,
+                    Err(problem) => {
+                        error = Some(problem);
+                        choices = root(member, &voice.borrow(), selected, lang);
+                    }
                 }
-            },
+            }
             Action::Change {
                 path,
                 method,
@@ -162,7 +176,11 @@ pub(crate) async fn manage(
                     }
                 }
                 let body_identity = body["mediaIdentity"].as_str().map(str::to_owned);
-                match session.staff_mutation(method, &path, body).await {
+                let request = session.staff_mutation(method, &path, body);
+                let Some(result) = wait(terminal, input, lang, request).await? else {
+                    return Ok(None);
+                };
+                match result {
                     Ok(()) => return Ok(Some(true)),
                     Err(problem) => {
                         error = Some(problem);
@@ -174,6 +192,35 @@ pub(crate) async fn manage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Waits for a request and shows that it is running, unless the user quits first.
+async fn wait<T>(
+    terminal: &mut DefaultTerminal,
+    input: &mut Input,
+    lang: Language,
+    request: impl Future<Output = T>,
+) -> io::Result<Option<T>> {
+    let mut request = pin!(request);
+    let mut delay = pin!(sleep(PROGRESS_DELAY));
+    let mut shown = false;
+    loop {
+        tokio::select! {
+            result = &mut request => return Ok(Some(result)),
+            event = read_event(input, InputMode::Normal) => {
+                if event?.is_none() {
+                    return Ok(None);
+                }
+            }
+            () = &mut delay, if !shown => {
+                shown = true;
+                terminal.draw(|frame| {
+                    let text = lang.text("Waiting for the server…", "Oczekiwanie na serwer…");
+                    frame.render_widget(Paragraph::new(text), frame.area());
+                })?;
             }
         }
     }

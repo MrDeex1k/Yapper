@@ -4,23 +4,27 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
     Input, InputMode,
-    api::{Channel, Error, Kind, Storage},
+    api::{Channel, Kind, Storage},
     copy::{Label, Language},
     events::Link,
     field::{Field, safe_message, safe_text},
+    is_pasting,
     launcher::{Joined, draw_value},
-    read_event, shortcut_view,
+    read_event,
+    settings::Settings,
+    shortcut_view,
     shortcuts::{Binding, Shortcut, Shortcuts},
     voice,
-    workspace::{Action, Snapshot, Workspace},
+    workspace::{Action, Delivery, Snapshot, Workspace},
 };
 
 const COMPOSE_LIMIT: usize = 2000;
@@ -30,7 +34,7 @@ const ACCENT: Color = Color::Cyan;
 pub(crate) async fn run(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
-    language: &mut Language,
+    settings: &mut Settings,
     shortcuts: &mut Shortcuts,
     joined: Joined,
 ) -> io::Result<bool> {
@@ -43,7 +47,7 @@ pub(crate) async fn run(
         ..App::default()
     };
     let result = interact(
-        terminal, input, language, shortcuts, &mut model, &mut work, &session,
+        terminal, input, settings, shortcuts, &mut model, &mut work, &session,
     )
     .await;
     work.close().await;
@@ -54,7 +58,7 @@ pub(crate) async fn run(
 async fn interact(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
-    language: &mut Language,
+    settings: &mut Settings,
     shortcuts: &mut Shortcuts,
     model: &mut App,
     work: &mut Workspace,
@@ -75,33 +79,40 @@ async fn interact(
         } else {
             selected
         };
-        model.update(&snapshot);
+        model.update(&snapshot, &work.actions);
+        let language = settings.language;
         terminal
-            .draw(|frame| model.draw(frame, &snapshot, &voice, *language, shortcuts, selected))?;
+            .draw(|frame| model.draw(frame, &snapshot, &voice, language, shortcuts, selected))?;
         tokio::select! {
             event = read_event(input, InputMode::Normal) => match event? {
                 None => return Ok(false),
                 Some(Event::Key(key)) if key.code == shortcut_view::SETTINGS_KEY => {
-                    if !shortcut_view::edit(terminal, input, shortcuts, *language).await? {
+                    if !shortcut_view::edit(terminal, input, shortcuts, language).await? {
                         return Ok(false);
                     }
                 }
                 Some(Event::Key(key)) => match shortcuts.action(key) {
-                    Some(Shortcut::Language) => language.switch(),
+                    Some(Shortcut::Language) => settings.switch_language(),
                     Some(Shortcut::Server) => return Ok(true),
                     Some(Shortcut::Quit) => return Ok(false),
                     Some(Shortcut::Microphone) => voice.microphone(),
                     Some(Shortcut::Leave) => voice.leave(),
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
-                        match crate::staff::manage(terminal, input, *language, session, &snapshot.membership, &work.voice, model.cursor).await? {
-                            Some(true) => { let _ = work.actions.try_send(Action::Refresh); }
+                        match crate::staff::manage(terminal, input, language, session, &snapshot.membership, &work.voice, model.cursor).await? {
+                            Some(true) => { let _ = work.actions.send(Action::Refresh); }
                             Some(false) => {}
                             None => return Ok(false),
                         }
                     }
+                    Some(Shortcut::Open)
+                        if model.focus == Focus::Compose && is_pasting(input).await =>
+                    {
+                        model.paste("\n", &snapshot, work);
+                    }
                     action => model.key(key, action, &snapshot, work),
                 },
                 Some(Event::Paste(text)) => model.paste(&text, &snapshot, work),
+                Some(Event::FocusGained) => work.wake.notify_one(),
                 _ => {},
             },
             updated = work.snapshot.changed(), if snapshot_open => snapshot_open = updated.is_ok(),
@@ -116,21 +127,9 @@ struct App {
     storage: Storage,
     cursor: Option<Uuid>,
     focus: Focus,
-    drafts: HashMap<Uuid, Draft>,
-    sending: Option<(Uuid, Uuid)>,
+    drafts: HashMap<Uuid, Field>,
     list: ListState,
     scroll_back: usize,
-}
-
-#[derive(Default)]
-struct Draft {
-    field: Field,
-    request: Option<Uuid>,
-}
-
-enum ComposeInput {
-    Send,
-    Edit(KeyEvent),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -141,34 +140,34 @@ enum Focus {
 }
 
 impl App {
-    fn update(&mut self, snapshot: &Snapshot) {
+    fn update(&mut self, snapshot: &Snapshot, actions: &mpsc::UnboundedSender<Action>) {
         if !self
             .cursor
             .is_some_and(|id| channel_entries(snapshot).any(|entry| entry.id == id))
         {
             self.cursor = channel_entries(snapshot).next().map(|entry| entry.id);
         }
-        if let (Some((channel, attempt)), Some((sent, result))) = (self.sending, snapshot.sent)
-            && attempt == sent
-        {
-            self.sending = None;
-            let draft = self.drafts.entry(channel).or_default();
-            match result {
-                Ok(()) | Err(Error::Gone) => {
-                    self.drafts.remove(&channel);
+        for message in snapshot.outbox.iter() {
+            // The server rejected this text, so the user can correct it in the composer.
+            if let Delivery::Failed(error) = message.delivery
+                && !error.is_temporary()
+            {
+                let field = self.drafts.entry(message.channel).or_default();
+                if field.text.is_empty() {
+                    *field = Field::with_text(message.body.clone());
+                    let _ = actions.send(Action::Discard(message.request));
                 }
-                Err(Error::Network | Error::RateLimit | Error::Data) => {}
-                Err(_) => draft.request = None,
             }
         }
     }
 
     fn paste(&mut self, text: &str, snapshot: &Snapshot, work: &Workspace) {
-        if self.focus == Focus::Compose && !matches!(snapshot.link, Link::Removed(_)) {
-            let draft = self.draft(composer_channel(snapshot, *work.selected.borrow()));
-            if let Some(draft) = draft.filter(|draft| draft.request.is_none()) {
-                draft.field.paste(text, COMPOSE_LIMIT);
-            }
+        if self.focus == Focus::Compose
+            && !matches!(snapshot.link, Link::Removed(_))
+            && let Some(channel) = composer_channel(snapshot, *work.selected.borrow())
+        {
+            let field = self.drafts.entry(channel).or_default();
+            field.paste_lines(text, COMPOSE_LIMIT);
         }
     }
 
@@ -192,16 +191,17 @@ impl App {
             }
             Some(Shortcut::Older) => {
                 if let Some(channel) = *work.selected.borrow() {
-                    let _ = work.actions.try_send(Action::Older(channel));
+                    let _ = work.actions.send(Action::Older(channel));
                 }
             }
             Some(Shortcut::Refresh) => {
-                let _ = work.actions.try_send(Action::Refresh);
+                let _ = work.actions.send(Action::Refresh);
+                work.wake.notify_one();
             }
             Some(Shortcut::ScrollUp) => self.scroll_back = self.scroll_back.saturating_add(8),
             Some(Shortcut::ScrollDown) => self.scroll_back = self.scroll_back.saturating_sub(8),
             Some(Shortcut::Open) if self.focus == Focus::Channels => self.open(snapshot, work),
-            Some(Shortcut::Open) => self.compose(ComposeInput::Send, snapshot, work),
+            Some(Shortcut::Open) => self.send(snapshot, work),
             None => self.edit_key(key, snapshot, work),
             _ => {}
         }
@@ -224,9 +224,7 @@ impl App {
                     self.cursor = choices.get(next).copied().or(self.cursor);
                 }
             }
-            _ if self.focus == Focus::Compose => {
-                self.compose(ComposeInput::Edit(key), snapshot, work)
-            }
+            _ if self.focus == Focus::Compose => self.write(key, snapshot, work),
             _ => {}
         }
     }
@@ -245,50 +243,47 @@ impl App {
                 self.focus = Focus::Compose;
             }
             Kind::Voice if !channel.archived => {
-                let _ = work.actions.try_send(Action::Join(channel.id));
+                let _ = work.actions.send(Action::Join(channel.id));
             }
             _ => {}
         }
     }
 
-    fn draft(&mut self, channel: Option<Uuid>) -> Option<&mut Draft> {
-        channel.map(|channel| self.drafts.entry(channel).or_default())
-    }
-
-    fn compose(&mut self, input: ComposeInput, snapshot: &Snapshot, work: &Workspace) {
+    /// Queues the written message, and first repeats one that could not be delivered.
+    fn send(&mut self, snapshot: &Snapshot, work: &Workspace) {
         let Some(channel) = composer_channel(snapshot, *work.selected.borrow()) else {
             return;
         };
-        if self.sending.is_some() {
-            return;
+        if let Some((_, error)) = snapshot.failed(channel)
+            && error.is_temporary()
+        {
+            let _ = work.actions.send(Action::Retry(channel));
         }
-        let draft = self.drafts.entry(channel).or_default();
-        if matches!(input, ComposeInput::Send) {
-            let body = draft.field.text.trim();
-            if !body.is_empty() {
-                let request = draft.request.unwrap_or_else(Uuid::new_v4);
-                let attempt = Uuid::new_v4();
-                if work
-                    .actions
-                    .try_send(Action::Send {
-                        channel,
-                        attempt,
-                        request,
-                        body: body.to_owned(),
-                    })
-                    .is_ok()
-                {
-                    draft.request = Some(request);
-                    self.sending = Some((channel, attempt));
-                    self.scroll_back = 0;
-                }
-            }
-        } else if let ComposeInput::Edit(key) = input {
-            if key.code == KeyCode::Char('u') && key.modifiers == KeyModifiers::CONTROL {
-                *draft = Draft::default();
-            } else if draft.request.is_none() {
-                draft.field.edit(key, COMPOSE_LIMIT);
-            }
+        let field = self.drafts.entry(channel).or_default();
+        let body = field.text.trim();
+        if !body.is_empty() {
+            let _ = work.actions.send(Action::Send {
+                channel,
+                body: body.to_owned(),
+            });
+            *field = Field::default();
+            self.scroll_back = 0;
+        }
+    }
+
+    fn write(&mut self, key: KeyEvent, snapshot: &Snapshot, work: &Workspace) {
+        let Some(channel) = composer_channel(snapshot, *work.selected.borrow()) else {
+            return;
+        };
+        let field = self.drafts.entry(channel).or_default();
+        let clear = key.code == KeyCode::Char('u') && key.modifiers == KeyModifiers::CONTROL;
+        if clear
+            && field.text.is_empty()
+            && let Some((message, _)) = snapshot.failed(channel)
+        {
+            let _ = work.actions.send(Action::Discard(message.request));
+        } else {
+            field.edit(key, COMPOSE_LIMIT);
         }
     }
 
@@ -465,17 +460,32 @@ impl App {
         );
         let mut lines = Vec::new();
         for entry in &history_data.messages {
-            let nickname = safe_text(&entry.nickname);
-            let message = safe_message(&entry.body);
-            let mut parts = message.split('\n');
-            if let Some(first) = parts.next() {
-                lines.push(Line::from(vec![
-                    Span::styled(nickname, Style::default().bold()),
-                    Span::raw("  "),
-                    Span::raw(first.to_owned()),
-                ]));
-            }
-            lines.extend(parts.map(|line| Line::raw(line.to_owned())));
+            let heading = vec![Span::styled(
+                safe_text(&entry.nickname),
+                Style::default().bold(),
+            )];
+            lines.extend(message_lines(heading, &entry.body));
+        }
+        let nickname = &snapshot.membership.participant.nickname;
+        // A failed message holds back the later ones, so none of them is on its way.
+        let held = snapshot.failed(channel.id).is_some();
+        let unsent = snapshot
+            .outbox
+            .iter()
+            .filter(|entry| entry.channel == channel.id);
+        for entry in unsent {
+            let state = match entry.delivery {
+                Delivery::Waiting | Delivery::Sending if !held => {
+                    Span::raw(lang.label(Label::Sending)).dim()
+                }
+                _ => Span::raw(lang.label(Label::NotSent)).yellow(),
+            };
+            let heading = vec![
+                Span::styled(safe_text(nickname), Style::default().bold()),
+                Span::raw("  "),
+                state,
+            ];
+            lines.extend(message_lines(heading, &entry.body).map(Stylize::dim));
         }
         if lines.is_empty() {
             let empty = if history_data.loaded {
@@ -494,12 +504,9 @@ impl App {
         );
 
         let draft = self.drafts.get(&channel.id);
-        let sending = self.sending.is_some_and(|(id, _)| id == channel.id);
         let label = if channel.archived {
             Line::raw(lang.label(Label::ReadOnly))
-        } else if sending {
-            Line::raw(lang.label(Label::Sending))
-        } else if draft.is_some_and(|draft| draft.request.is_some()) {
+        } else if held {
             Line::raw(format!(
                 "{open}  {}    Ctrl+U  {}",
                 lang.label(Label::RetryAction),
@@ -510,17 +517,37 @@ impl App {
         };
         let [label_area, input_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(compose);
-        let focused = self.focus == Focus::Compose && !channel.archived && !sending;
+        let focused = self.focus == Focus::Compose && !channel.archived;
         frame.render_widget(
             Paragraph::new(label).style(focus_style(focused)),
             label_area,
         );
         if !channel.archived {
             let empty = Field::default();
-            let field = draft.map_or(&empty, |draft| &draft.field);
+            let field = draft.unwrap_or(&empty);
             draw_value(frame, input_area, field, focused, false);
         }
     }
+}
+
+/// Puts the first line of a message next to its heading and the others below.
+fn message_lines(
+    mut heading: Vec<Span<'static>>,
+    body: &str,
+) -> impl Iterator<Item = Line<'static>> {
+    let body = safe_message(body);
+    let (first, rest) = match body.split_once('\n') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (body.as_str(), None),
+    };
+    heading.extend([Span::raw("  "), Span::raw(first.to_owned())]);
+    let mut lines = vec![Line::from(heading)];
+    lines.extend(
+        rest.into_iter()
+            .flat_map(|rest| rest.split('\n'))
+            .map(|line| Line::raw(line.to_owned())),
+    );
+    lines.into_iter()
 }
 
 fn composer_channel(snapshot: &Snapshot, selected: Option<Uuid>) -> Option<Uuid> {
@@ -571,12 +598,61 @@ mod tests {
     use ratatui::{layout::Rect, text::Line};
     use uuid::Uuid;
 
-    use super::{composer_channel, history_window};
+    use tokio::sync::mpsc;
+
+    use super::{App, composer_channel, history_window};
     use crate::{
-        api::{Channel, Kind, Membership, Participant},
+        api::{Channel, Error, Kind, Membership, Participant},
         events::Link,
-        workspace::{History, Snapshot},
+        workspace::{Action, Delivery, History, Outgoing, Snapshot},
     };
+
+    #[test]
+    fn a_rejected_message_returns_to_an_empty_composer() {
+        let channel = Uuid::new_v4();
+        let request = Uuid::new_v4();
+        let rejected = Outgoing {
+            channel,
+            request,
+            body: "too long".into(),
+            delivery: Delivery::Failed(Error::MessageText),
+        };
+        let mut snapshot = Snapshot {
+            membership: Arc::new(Membership {
+                participant: Participant {
+                    id: Uuid::nil(),
+                    nickname: "guest".into(),
+                    role: "participant".into(),
+                    mic_muted: false,
+                    banned: false,
+                },
+                categories: Vec::new(),
+                channels: Vec::new(),
+            }),
+            history: Arc::new(History::default()),
+            outbox: Arc::new(vec![rejected]),
+            link: Link::Online,
+            notice: None,
+        };
+        let (actions, mut sent) = mpsc::unbounded_channel();
+        let mut app = App::default();
+        app.drafts.entry(channel).or_default().text = "next".into();
+        app.update(&snapshot, &actions);
+        assert_eq!(app.drafts[&channel].text, "next");
+        assert!(sent.try_recv().is_err());
+
+        app.drafts.clear();
+        app.update(&snapshot, &actions);
+        assert_eq!(app.drafts[&channel].text, "too long");
+        assert!(matches!(sent.try_recv(), Ok(Action::Discard(id)) if id == request));
+
+        // A temporary failure stays in the queue, where the user can repeat it.
+        Arc::make_mut(&mut snapshot.outbox)[0].delivery = Delivery::Failed(Error::Network);
+        app.drafts.clear();
+        app.update(&snapshot, &actions);
+        assert!(app.drafts.is_empty());
+        assert!(sent.try_recv().is_err());
+    }
 
     #[test]
     fn composer_uses_only_the_writable_channel_on_screen() {
@@ -622,7 +698,7 @@ mod tests {
             history: Arc::new(history),
             link: Link::Online,
             notice: None,
-            sent: None,
+            outbox: Arc::new(Vec::new()),
         };
         assert_eq!(composer_channel(&snapshot, Some(shown)), Some(shown));
         assert_eq!(composer_channel(&snapshot, Some(other)), None);

@@ -1,28 +1,55 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use tokio::{
-    sync::{mpsc, watch},
-    task::JoinHandle,
-    time::{Instant, MissedTickBehavior},
+    sync::{Notify, mpsc, watch},
+    task::{AbortHandle, Id, JoinError, JoinHandle, JoinSet},
+    time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
+use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL};
 
 use crate::{
     api::{Change, Error, Kind, Membership, Message, Session, Timeline},
-    events::{self, Link, Update},
+    events::{self, Hint, Link},
     voice::{self, Call},
 };
+
+/// The largest number of changes that the server returns at once.
+const CHANGE_PAGE: usize = 100;
+/// How many recently opened channels keep their messages in memory.
+const KEPT_HISTORIES: usize = 20;
+/// How long an exit waits for the last messages and for leaving voice.
+const CLOSE_LIMIT: Duration = Duration::from_secs(2);
 
 pub(crate) enum Action {
     Older(Uuid),
     Refresh,
     Send {
         channel: Uuid,
-        attempt: Uuid,
-        request: Uuid,
         body: String,
     },
+    /// Sends the first failed message of a channel again.
+    Retry(Uuid),
+    /// Drops the unsent message with this request ID.
+    Discard(Uuid),
     Join(Uuid),
+}
+
+/// A message that the server has not confirmed yet.
+#[derive(Debug, Clone)]
+pub(crate) struct Outgoing {
+    pub channel: Uuid,
+    /// Stays the same for every attempt, so a retry cannot create a second message.
+    pub request: Uuid,
+    pub body: String,
+    pub delivery: Delivery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    Waiting,
+    Sending,
+    Failed(Error),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -78,16 +105,30 @@ impl History {
 pub(crate) struct Snapshot {
     pub membership: Arc<Membership>,
     pub history: Arc<History>,
+    /// Unsent messages of all channels, in the order they were written.
+    pub outbox: Arc<Vec<Outgoing>>,
     pub link: Link,
     pub notice: Option<Error>,
-    pub sent: Option<(Uuid, Result<(), Error>)>,
+}
+
+impl Snapshot {
+    /// Returns the message that holds back the later ones of its channel, if its sending failed.
+    pub fn failed(&self, channel: Uuid) -> Option<(&Outgoing, Error)> {
+        let first = self.outbox.iter().find(|entry| entry.channel == channel)?;
+        match first.delivery {
+            Delivery::Failed(error) => Some((first, error)),
+            Delivery::Waiting | Delivery::Sending => None,
+        }
+    }
 }
 
 pub(crate) struct Workspace {
     pub selected: watch::Sender<Option<Uuid>>,
-    pub actions: mpsc::Sender<Action>,
+    pub actions: mpsc::UnboundedSender<Action>,
     pub snapshot: watch::Receiver<Snapshot>,
     pub voice: watch::Receiver<voice::Status>,
+    /// Checks the live connection at once, for example when the user returns to the terminal.
+    pub wake: Arc<Notify>,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -108,29 +149,38 @@ impl Workspace {
         let snapshot = Snapshot {
             membership: Arc::new(membership),
             history: Arc::new(History::default()),
+            outbox: Arc::new(Vec::new()),
             link: Link::Connecting,
             notice: None,
-            sent: None,
         };
         let (selected, selection) = watch::channel(first);
-        let (actions, commands) = mpsc::channel(8);
+        let (actions, commands) = mpsc::unbounded_channel();
         let (output, read) = watch::channel(snapshot.clone());
         let (voice, voice_state) = watch::channel(voice::Status::default());
         let (stop, stopped) = watch::channel(false);
+        let wake = Arc::new(Notify::new());
         let worker = Worker {
             session,
             snapshot,
             output,
             voice,
             call: None,
-            stopped,
+            kept: Vec::new(),
+            loads: JoinSet::new(),
+            sends: JoinSet::new(),
+            catalog: Load::Idle,
+            latest: Load::Idle,
+            older: Load::Idle,
+            catalog_failed: false,
+            latest_failed: false,
         };
-        let task = tokio::spawn(worker.run(selection, commands));
+        let task = tokio::spawn(worker.run(selection, commands, stopped, wake.clone()));
         Self {
             selected,
             actions,
             snapshot: read,
             voice: voice_state,
+            wake,
             stop,
             task,
         }
@@ -143,232 +193,536 @@ impl Workspace {
     }
 }
 
+/// One kind of background request, which runs at most once at a time.
+#[derive(Default)]
+enum Load {
+    #[default]
+    Idle,
+    Running(AbortHandle),
+    /// Something changed during the request, so it must run once more.
+    Outdated(AbortHandle),
+}
+
+impl Load {
+    /// Returns whether a new request may start. Otherwise the running one is repeated later.
+    fn claim(&mut self) -> bool {
+        match std::mem::take(self) {
+            Self::Idle => true,
+            Self::Running(task) | Self::Outdated(task) => {
+                *self = Self::Outdated(task);
+                false
+            }
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    /// Ends the request `id` and returns whether it must run once more.
+    ///
+    /// Returns `None` for a request that a later one has replaced.
+    fn finish(&mut self, id: Id) -> Option<bool> {
+        let (task, outdated) = match self {
+            Self::Idle => return None,
+            Self::Running(task) => (task, false),
+            Self::Outdated(task) => (task, true),
+        };
+        if task.id() != id {
+            return None;
+        }
+        *self = Self::Idle;
+        Some(outdated)
+    }
+
+    fn cancel(&mut self) {
+        if let Self::Running(task) | Self::Outdated(task) = std::mem::take(self) {
+            task.abort();
+        }
+    }
+}
+
+/// The result of a background request. Timelines and changes belong to the open channel.
+enum Loaded {
+    Catalog(Result<Membership, Error>),
+    Latest(Result<Timeline, Error>),
+    Changes(Result<Vec<Change>, Error>),
+    Older(Result<Timeline, Error>),
+}
+
+struct Sent {
+    request: Uuid,
+    result: Result<Message, Error>,
+}
+
 struct Worker {
     session: Session,
     snapshot: Snapshot,
     output: watch::Sender<Snapshot>,
     voice: watch::Sender<voice::Status>,
     call: Option<Call>,
-    stopped: watch::Receiver<bool>,
+    /// Loaded histories of channels that are not open, with the last opened one at the end.
+    kept: Vec<Arc<History>>,
+    loads: JoinSet<Loaded>,
+    sends: JoinSet<Sent>,
+    catalog: Load,
+    latest: Load,
+    older: Load,
+    /// Failed updates are repeated soon, even while live events work.
+    catalog_failed: bool,
+    latest_failed: bool,
 }
 
 impl Worker {
     async fn run(
         mut self,
         mut selected: watch::Receiver<Option<Uuid>>,
-        mut commands: mpsc::Receiver<Action>,
+        mut commands: mpsc::UnboundedReceiver<Action>,
+        mut stopped: watch::Receiver<bool>,
+        wake: Arc<Notify>,
     ) {
-        let (updates, mut inbound) = watch::channel(Update::default());
-        tokio::spawn(events::watch(self.session.clone(), updates));
-        let mut prior = Update::default();
-        let interval = Duration::from_secs(15);
-        let mut fallback = tokio::time::interval_at(Instant::now() + interval, interval);
-        fallback.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let (sender, mut hints) = mpsc::unbounded_channel();
+        tokio::spawn(events::watch(self.session.clone(), sender, wake));
+        let mut checked = Instant::now();
         let initial = *selected.borrow_and_update();
-        self.select(initial).await;
+        self.select(initial);
+        self.publish();
         loop {
-            if *self.stopped.borrow() {
+            if *stopped.borrow() {
                 break;
             }
+            let next_check = checked + self.check_interval();
             tokio::select! {
-                _ = self.stopped.changed() => break,
-                update = inbound.changed() => {
-                    let next = *inbound.borrow_and_update();
-                    self.snapshot.link = next.link;
-                    if let Link::Removed(error) = next.link {
-                        self.remove(error).await;
+                _ = stopped.changed() => break,
+                hint = hints.recv() => {
+                    let hint = hint.unwrap_or(Hint::Removed(Error::Network));
+                    if matches!(hint, Hint::Ready { .. } | Hint::Reconnecting) {
+                        checked = Instant::now();
+                    }
+                    self.hint(hint);
+                    if matches!(self.snapshot.link, Link::Removed(_)) {
+                        self.publish();
                         break;
                     }
-                    if update.is_err() {
-                        self.remove(Error::Network).await;
-                        break;
-                    }
-                    if next.catalog != prior.catalog {
-                        self.catalog().await;
-                    }
-                    if next.history != prior.history {
-                        self.refresh().await;
-                    }
-                    prior = next;
                 }
                 change = selected.changed() => {
                     if change.is_err() {
                         break;
                     }
                     let channel = *selected.borrow_and_update();
-                    self.select(channel).await;
+                    self.select(channel);
                 }
                 command = commands.recv() => match command {
-                    Some(command) => self.action(command).await,
+                    Some(command) => self.action(command),
                     None => break,
                 },
-                _ = fallback.tick() => {
-                    self.catalog().await;
-                    self.refresh().await;
+                Some(sent) = self.sends.join_next() => self.sent(sent),
+                Some(loaded) = self.loads.join_next_with_id() => self.loaded(loaded),
+                () = sleep_until(next_check) => {
+                    checked = Instant::now();
+                    if self.catalog.is_idle() {
+                        self.load_catalog();
+                    }
+                    if self.latest.is_idle() {
+                        self.load_latest();
+                    }
                 }
             }
             self.publish();
         }
-        self.stop_call().await;
+        // A message sent just before the exit may still be in the channel.
+        while let Ok(command) = commands.try_recv() {
+            if matches!(command, Action::Send { .. }) {
+                self.action(command);
+            }
+        }
+        self.finish().await;
+    }
+
+    /// Delivers the messages that are still waiting and leaves voice, within a limit.
+    async fn finish(mut self) {
+        self.loads.abort_all();
+        let call = self.call.take();
+        let leave = async {
+            if let Some(call) = call {
+                call.close().await;
+            }
+        };
+        let deliver = async {
+            while let Some(sent) = self.sends.join_next().await {
+                self.sent(sent);
+            }
+        };
+        let _ = timeout(CLOSE_LIMIT, async { tokio::join!(leave, deliver) }).await;
     }
 
     fn publish(&self) {
         self.output.send_replace(self.snapshot.clone());
     }
 
-    async fn remove(&mut self, error: Error) {
-        self.snapshot.link = Link::Removed(error);
-        self.snapshot.notice = Some(error);
-        self.snapshot.history = Arc::new(History::default());
-        self.publish();
-        self.stop_call().await;
+    /// Live events announce changes, so a working connection needs only a rare control.
+    fn check_interval(&self) -> Duration {
+        if self.snapshot.link == Link::Online && !self.catalog_failed && !self.latest_failed {
+            CONTROL_INTERVAL
+        } else {
+            FALLBACK_INTERVAL
+        }
     }
 
-    async fn action(&mut self, command: Action) {
+    fn hint(&mut self, hint: Hint) {
+        match hint {
+            Hint::Ready { .. } => {
+                self.snapshot.link = Link::Online;
+                self.load_catalog();
+                self.load_latest();
+            }
+            Hint::Catalog => self.load_catalog(),
+            Hint::Chat(channel) if self.snapshot.history.channel == Some(channel) => {
+                self.load_latest();
+            }
+            // Other channels catch up when the user opens them.
+            Hint::Chat(_) => {}
+            Hint::Reconnecting => self.snapshot.link = Link::Offline,
+            Hint::Removed(error) => {
+                self.snapshot.link = Link::Removed(error);
+                self.snapshot.notice = Some(error);
+                self.snapshot.history = Arc::new(History::default());
+            }
+        }
+    }
+
+    fn action(&mut self, command: Action) {
         match command {
             Action::Older(channel) if self.snapshot.history.channel == Some(channel) => {
-                self.older().await
+                if self.older.is_idle() {
+                    self.load_older();
+                }
             }
             Action::Older(_) => {}
             Action::Refresh => {
-                self.catalog().await;
-                self.refresh().await;
+                self.load_catalog();
+                self.load_latest();
             }
-            Action::Send {
-                channel,
-                attempt,
-                request,
-                body,
-            } => {
-                let result = self.send(channel, request, &body).await;
-                self.snapshot.sent = Some((attempt, result));
-                self.snapshot.notice = result.err();
+            Action::Send { channel, body } => {
+                Arc::make_mut(&mut self.snapshot.outbox).push(Outgoing {
+                    channel,
+                    request: Uuid::new_v4(),
+                    body,
+                    delivery: Delivery::Waiting,
+                });
+                self.deliver();
             }
-            Action::Join(channel) => self.join(channel).await,
+            Action::Retry(channel) => {
+                let outbox = Arc::make_mut(&mut self.snapshot.outbox);
+                if let Some(first) = outbox.iter_mut().find(|entry| entry.channel == channel)
+                    && let Delivery::Failed(error) = first.delivery
+                {
+                    first.delivery = Delivery::Waiting;
+                    self.settle(error);
+                }
+                self.deliver();
+            }
+            Action::Discard(request) => {
+                if let Some(Delivery::Failed(error)) = self.take_unsent(request) {
+                    self.settle(error);
+                }
+                self.deliver();
+            }
+            Action::Join(channel) => self.join(channel),
         }
     }
 
-    async fn catalog(&mut self) {
-        match self.session.membership().await {
-            Ok(membership) => self.snapshot.membership = Arc::new(membership),
-            Err(error) => self.snapshot.notice = Some(error),
-        }
-        if let Some(channel) = self.snapshot.history.channel
-            && !self
-                .snapshot
-                .membership
-                .channels
-                .iter()
-                .any(|entry| entry.id == channel && matches!(entry.kind, Kind::Text))
-        {
-            self.snapshot.history = Arc::new(History::default());
-        }
-        if let Some(call) = &self.call
-            && !self.snapshot.membership.channels.iter().any(|entry| {
-                entry.id == call.channel && !entry.archived && matches!(entry.kind, Kind::Voice)
-            })
-        {
-            self.stop_call().await;
-        }
-    }
-
-    async fn select(&mut self, channel: Option<Uuid>) {
-        if self.snapshot.history.channel != channel {
-            self.snapshot.history = Arc::new(History {
-                channel,
-                ..History::default()
-            });
+    /// Clears the notice about a problem that no longer applies.
+    fn settle(&mut self, error: Error) {
+        if self.snapshot.notice == Some(error) {
             self.snapshot.notice = None;
-            self.publish();
         }
-        self.refresh().await;
-        self.publish();
     }
 
-    async fn refresh(&mut self) {
-        let Some(channel) = self.snapshot.history.channel else {
+    /// Clears a temporary problem after the updates work again.
+    fn recover(&mut self) {
+        if !self.catalog_failed
+            && !self.latest_failed
+            && self.snapshot.notice.is_some_and(Error::is_temporary)
+        {
+            self.snapshot.notice = None;
+        }
+    }
+
+    /// Sends the first waiting message of each channel. The later ones follow in order.
+    fn deliver(&mut self) {
+        let mut busy = HashSet::new();
+        for entry in Arc::make_mut(&mut self.snapshot.outbox) {
+            if !busy.insert(entry.channel) || entry.delivery != Delivery::Waiting {
+                continue;
+            }
+            entry.delivery = Delivery::Sending;
+            let session = self.session.clone();
+            let (channel, request, body) = (entry.channel, entry.request, entry.body.clone());
+            self.sends.spawn(async move {
+                let result = session.send_message(channel, &body, request).await;
+                Sent { request, result }
+            });
+        }
+    }
+
+    fn take_unsent(&mut self, request: Uuid) -> Option<Delivery> {
+        let outbox = Arc::make_mut(&mut self.snapshot.outbox);
+        let index = outbox.iter().position(|entry| entry.request == request)?;
+        Some(outbox.remove(index).delivery)
+    }
+
+    fn sent(&mut self, sent: Result<Sent, JoinError>) {
+        let Ok(Sent { request, result }) = sent else {
             return;
         };
-        let result = if self.snapshot.history.loaded {
-            self.reconcile(channel).await
-        } else {
-            self.session
-                .timeline(channel, 0)
-                .await
-                .map(|timeline| Arc::make_mut(&mut self.snapshot.history).load(timeline))
-        };
-        if let Err(error) = result {
-            self.snapshot.notice = Some(error);
-        } else if self.snapshot.notice == Some(Error::Network) {
-            self.snapshot.notice = None;
+        match result {
+            Ok(message) => {
+                let channel = self
+                    .snapshot
+                    .outbox
+                    .iter()
+                    .find(|entry| entry.request == request)
+                    .map(|entry| entry.channel);
+                self.take_unsent(request);
+                let history = &self.snapshot.history;
+                // A lower revision is already loaded, or was removed in the meantime.
+                if history.loaded
+                    && history.channel == channel
+                    && message.revision > history.revision
+                {
+                    Arc::make_mut(&mut self.snapshot.history).upsert(message);
+                }
+                if self.snapshot.link != Link::Online {
+                    self.load_latest();
+                }
+            }
+            // An earlier attempt was delivered, and the message is gone since then.
+            Err(Error::Gone) => {
+                self.take_unsent(request);
+            }
+            Err(error) => {
+                let outbox = Arc::make_mut(&mut self.snapshot.outbox);
+                if let Some(entry) = outbox.iter_mut().find(|entry| entry.request == request) {
+                    entry.delivery = Delivery::Failed(error);
+                    self.snapshot.notice = Some(error);
+                }
+            }
+        }
+        self.deliver();
+    }
+
+    fn select(&mut self, channel: Option<Uuid>) {
+        if self.snapshot.history.channel == channel {
+            return;
+        }
+        self.latest.cancel();
+        self.older.cancel();
+        let kept = self
+            .kept
+            .iter()
+            .position(|history| history.channel == channel)
+            .map(|index| self.kept.remove(index));
+        let next = kept.unwrap_or_else(|| {
+            Arc::new(History {
+                channel,
+                ..History::default()
+            })
+        });
+        let previous = std::mem::replace(&mut self.snapshot.history, next);
+        if previous.loaded {
+            if self.kept.len() == KEPT_HISTORIES {
+                self.kept.remove(0);
+            }
+            self.kept.push(previous);
+        }
+        self.snapshot.notice = None;
+        self.latest_failed = false;
+        self.load_latest();
+    }
+
+    fn load_catalog(&mut self) {
+        if self.catalog.claim() {
+            let session = self.session.clone();
+            self.catalog = Load::Running(
+                self.loads
+                    .spawn(async move { Loaded::Catalog(session.membership().await) }),
+            );
         }
     }
 
-    async fn reconcile(&mut self, channel: Uuid) -> Result<(), Error> {
-        // Bound each turn so a busy server cannot indefinitely hold up input or shutdown.
-        for _ in 0..10 {
-            if *self.stopped.borrow() {
-                break;
+    /// Loads the newest page of the open channel, or its changes since the last update.
+    fn load_latest(&mut self) {
+        let history = &self.snapshot.history;
+        let (Some(channel), loaded, revision) = (history.channel, history.loaded, history.revision)
+        else {
+            return;
+        };
+        if self.latest.claim() {
+            let session = self.session.clone();
+            self.latest = Load::Running(self.loads.spawn(async move {
+                if loaded {
+                    Loaded::Changes(session.changes(channel, revision).await)
+                } else {
+                    Loaded::Latest(session.timeline(channel, 0).await)
+                }
+            }));
+        }
+    }
+
+    fn load_older(&mut self) {
+        let history = &self.snapshot.history;
+        let (Some(channel), before) = (history.channel, history.before) else {
+            return;
+        };
+        if before > 0 && self.older.claim() {
+            let session = self.session.clone();
+            self.older = Load::Running(
+                self.loads
+                    .spawn(async move { Loaded::Older(session.timeline(channel, before).await) }),
+            );
+        }
+    }
+
+    fn loaded(&mut self, loaded: Result<(Id, Loaded), JoinError>) {
+        // Only cancelled requests end without a result.
+        let Ok((id, loaded)) = loaded else {
+            return;
+        };
+        match loaded {
+            Loaded::Catalog(result) => {
+                let Some(outdated) = self.catalog.finish(id) else {
+                    return;
+                };
+                match result {
+                    Ok(membership) => {
+                        self.catalog_failed = false;
+                        self.recover();
+                        self.apply_catalog(membership);
+                    }
+                    Err(error) => {
+                        self.catalog_failed = true;
+                        self.snapshot.notice = Some(error);
+                    }
+                }
+                if outdated {
+                    self.load_catalog();
+                }
             }
-            let revision = self.snapshot.history.revision;
-            let changes = self.session.changes(channel, revision).await?;
-            let more = changes.len() == 100;
+            Loaded::Latest(result) => {
+                let Some(outdated) = self.latest.finish(id) else {
+                    return;
+                };
+                match result {
+                    Ok(timeline) => {
+                        Arc::make_mut(&mut self.snapshot.history).load(timeline);
+                        self.latest_failed = false;
+                        self.recover();
+                    }
+                    Err(error) => {
+                        self.latest_failed = true;
+                        self.snapshot.notice = Some(error);
+                    }
+                }
+                if outdated {
+                    self.load_latest();
+                }
+            }
+            Loaded::Changes(result) => {
+                let Some(outdated) = self.latest.finish(id) else {
+                    return;
+                };
+                let more = match result {
+                    Ok(changes) => {
+                        self.latest_failed = false;
+                        self.recover();
+                        self.apply_changes(changes)
+                    }
+                    Err(error) => {
+                        self.latest_failed = true;
+                        self.snapshot.notice = Some(error);
+                        false
+                    }
+                };
+                if more || outdated {
+                    self.load_latest();
+                }
+            }
+            Loaded::Older(result) => {
+                if self.older.finish(id).is_none() {
+                    return;
+                }
+                match result {
+                    // The page misses changes that are already applied, such as removals.
+                    Ok(timeline) if timeline.revision < self.snapshot.history.revision => {
+                        self.load_older();
+                    }
+                    Ok(timeline) => {
+                        let newer = timeline.revision > self.snapshot.history.revision;
+                        Arc::make_mut(&mut self.snapshot.history).load(timeline);
+                        if newer {
+                            self.load_latest();
+                        }
+                    }
+                    Err(error) => self.snapshot.notice = Some(error),
+                }
+            }
+        }
+    }
+
+    /// Applies one page of changes and returns whether the server has more of them.
+    fn apply_changes(&mut self, changes: Vec<Change>) -> bool {
+        let known = self.snapshot.history.revision;
+        let full = changes.len() == CHANGE_PAGE;
+        if changes.iter().any(|change| change.revision > known) {
             let history = Arc::make_mut(&mut self.snapshot.history);
             for change in changes {
                 if change.revision > history.revision {
                     history.apply(change);
                 }
             }
-            if !more || revision == history.revision {
-                break;
-            }
         }
-        Ok(())
+        full && self.snapshot.history.revision > known
     }
 
-    async fn older(&mut self) {
-        let Some(channel) = self.snapshot.history.channel else {
-            return;
-        };
-        let before = self.snapshot.history.before;
-        if before > 0 {
-            match self.session.timeline(channel, before).await {
-                Ok(timeline) => {
-                    Arc::make_mut(&mut self.snapshot.history).load(timeline);
-                    self.refresh().await;
-                }
-                Err(error) => self.snapshot.notice = Some(error),
-            }
-        }
-    }
-
-    async fn send(&mut self, channel: Uuid, request: Uuid, body: &str) -> Result<(), Error> {
-        if matches!(self.snapshot.link, Link::Removed(_)) {
-            return Err(Error::Denied);
-        }
-        let entry = self
-            .snapshot
-            .membership
+    fn apply_catalog(&mut self, membership: Membership) {
+        let texts: HashSet<Uuid> = membership
             .channels
             .iter()
-            .find(|entry| entry.id == channel && matches!(entry.kind, Kind::Text))
-            .ok_or(Error::Denied)?;
-        if entry.archived {
-            return Err(Error::Archived);
+            .filter(|entry| matches!(entry.kind, Kind::Text))
+            .map(|entry| entry.id)
+            .collect();
+        let exists = |channel: Option<Uuid>| channel.is_some_and(|id| texts.contains(&id));
+        self.kept.retain(|history| exists(history.channel));
+        if self
+            .snapshot
+            .outbox
+            .iter()
+            .any(|entry| !exists(Some(entry.channel)))
+        {
+            Arc::make_mut(&mut self.snapshot.outbox).retain(|entry| exists(Some(entry.channel)));
         }
-        let message = self.session.send_message(channel, body, request).await?;
-        if self.snapshot.history.channel == Some(channel) && self.snapshot.history.loaded {
-            Arc::make_mut(&mut self.snapshot.history).upsert(message);
+        if self.snapshot.history.channel.is_some() && !exists(self.snapshot.history.channel) {
+            self.latest.cancel();
+            self.older.cancel();
+            self.snapshot.history = Arc::new(History::default());
         }
-        Ok(())
+        self.snapshot.membership = Arc::new(membership);
+        if let Some(call) = &self.call
+            && !self.has_voice_channel(call.channel)
+        {
+            call.leave();
+        }
     }
 
-    async fn join(&mut self, channel: Uuid) {
-        if matches!(self.snapshot.link, Link::Removed(_))
-            || !self.snapshot.membership.channels.iter().any(|entry| {
-                entry.id == channel && !entry.archived && matches!(entry.kind, Kind::Voice)
-            })
-        {
+    fn has_voice_channel(&self, channel: Uuid) -> bool {
+        self.snapshot.membership.channels.iter().any(|entry| {
+            entry.id == channel && !entry.archived && matches!(entry.kind, Kind::Voice)
+        })
+    }
+
+    fn join(&mut self, channel: Uuid) {
+        if !self.has_voice_channel(channel) {
             self.snapshot.notice = Some(Error::Denied);
             return;
         }
@@ -379,21 +733,12 @@ impl Worker {
         {
             return;
         }
-        self.stop_call().await;
-        if *self.stopped.borrow() {
-            return;
-        }
         self.call = Some(Call::start(
             self.session.clone(),
             channel,
             self.voice.clone(),
+            self.call.take(),
         ));
-    }
-
-    async fn stop_call(&mut self) {
-        if let Some(call) = self.call.take() {
-            call.close().await;
-        }
     }
 }
 

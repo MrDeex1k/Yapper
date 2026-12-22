@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::{
     api::{Error, Storage},
     events::Link,
@@ -5,9 +7,11 @@ use crate::{
     voice::State,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Language {
+    #[serde(rename = "en")]
     English,
+    #[serde(rename = "pl")]
     Polish,
 }
 
@@ -40,26 +44,42 @@ impl Language {
                 "Set up this server in the browser first.",
                 "Najpierw skonfiguruj serwer w przeglądarce.",
             ),
-            Error::Blocked => self.text(
-                "The server has blocked access.",
-                "Serwer zablokował dostęp.",
+            Error::Credentials => self.text(
+                "Sign-in failed. Check your credentials.",
+                "Logowanie nie powiodło się. Sprawdź dane.",
+            ),
+            Error::Banned => self.text(
+                "This identity is banned from the server.",
+                "Ta tożsamość jest zbanowana na serwerze.",
+            ),
+            Error::AddressBlocked => self.text(
+                "Guest access from this address is blocked.",
+                "Dostęp gości z tego adresu jest zablokowany.",
             ),
             Error::Denied => self.text("The server denied access.", "Serwer odmówił dostępu."),
             Error::Invitation => self.text(
-                "Check your invitation code and try again.",
-                "Sprawdź kod zaproszenia i spróbuj ponownie.",
+                "This invitation code is invalid, expired, or already used.",
+                "Ten kod zaproszenia jest nieprawidłowy, wygasł lub został już użyty.",
             ),
             Error::Nickname => self.text(
-                "Enter a nickname of up to 32 characters.",
-                "Podaj pseudonim o długości do 32 znaków.",
+                "Enter a nickname with 1–32 characters.",
+                "Podaj pseudonim o długości od 1 do 32 znaków.",
+            ),
+            Error::MessageText => self.text(
+                "Enter a message of up to 2,000 characters.",
+                "Wpisz wiadomość do 2000 znaków.",
             ),
             Error::Archived => self.text(
-                "This channel is read-only.",
-                "Ten kanał jest tylko do odczytu.",
+                "This channel is archived. You can only read it.",
+                "Ten kanał jest zarchiwizowany. Możesz go tylko czytać.",
             ),
             Error::Gone => self.text(
                 "This message has expired or been removed.",
                 "Ta wiadomość wygasła lub została usunięta.",
+            ),
+            Error::Conflict => self.text(
+                "This changed in the meantime. Refresh and try again.",
+                "Dane zmieniły się w międzyczasie. Odśwież i spróbuj ponownie.",
             ),
             Error::RateLimit => self.text(
                 "Too many requests. Wait a moment and try again.",
@@ -84,6 +104,10 @@ impl Language {
             Error::Voice => self.text(
                 "Voice connection ended. Join again to reconnect.",
                 "Połączenie głosowe zakończone. Dołącz ponownie, aby je wznowić.",
+            ),
+            Error::VoiceUnavailable => self.text(
+                "The voice service is unavailable. Chat still works.",
+                "Usługa głosowa jest niedostępna. Czat nadal działa.",
             ),
             Error::Microphone => self.text(
                 "Microphone unavailable. Check your device and permissions.",
@@ -161,6 +185,7 @@ pub(crate) enum Label {
     LoadingHistory,
     ReadOnly,
     Sending,
+    NotSent,
     Message,
 }
 
@@ -210,6 +235,7 @@ impl Language {
             Label::LoadingHistory => self.text("Loading history…", "Wczytywanie historii…"),
             Label::ReadOnly => self.text("Read-only channel", "Kanał tylko do odczytu"),
             Label::Sending => self.text("Sending…", "Wysyłanie…"),
+            Label::NotSent => self.text("Not sent", "Nie wysłano"),
             Label::Message => self.text("Message", "Wiadomość"),
         }
     }

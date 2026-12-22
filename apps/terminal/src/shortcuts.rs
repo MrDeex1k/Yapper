@@ -133,7 +133,7 @@ pub(crate) struct Shortcuts {
 
 impl Shortcuts {
     pub fn load() -> Self {
-        Self::at(config_dir().map(|dir| dir.join("yapper-terminal").join("shortcuts.json")))
+        Self::at(config_path("shortcuts.json"))
     }
 
     fn at(path: Option<PathBuf>) -> Self {
@@ -229,17 +229,21 @@ fn load_file(path: &Path) -> io::Result<BTreeMap<Shortcut, Binding>> {
     Ok(overrides)
 }
 
-fn save_file(path: &Path, overrides: &BTreeMap<Shortcut, Binding>) -> io::Result<()> {
+pub(crate) fn save_file(path: &Path, contents: &impl Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing settings directory"))?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(&mut file, overrides)?;
+    serde_json::to_writer_pretty(&mut file, contents)?;
     file.write_all(b"\n")?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
+}
+
+pub(crate) fn config_path(file: &str) -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("yapper-terminal").join(file))
 }
 
 fn config_dir() -> Option<PathBuf> {
