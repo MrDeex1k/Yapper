@@ -8,7 +8,6 @@ import {
   type FormEvent,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   RouterProvider,
   createMemoryHistory,
@@ -22,7 +21,6 @@ import {
   Hash,
   LogOut,
   MicOff,
-  Send,
   Server,
   Settings,
   Volume2,
@@ -35,17 +33,10 @@ import { useConversation } from "./use-conversation";
 import { useVoice } from "./use-voice";
 import { VoicePanel } from "./voice-panel";
 import { errorText } from "./errors";
-import { CatalogPanel, groupedChannels } from "./catalog-panel";
-import { ModerationPanel, isStaff } from "./moderation-panel";
 import { MessageHistory } from "./message-history";
-import { AdmissionPanel } from "./admission-panel";
-import {
-  CategoryRowMenu,
-  ChannelRowMenu,
-  RolesPanel,
-  MemberMenu,
-  type ModerationNotice,
-} from "./server-actions";
+import { MessageComposer, type Draft } from "./message-composer";
+import { groupedChannels, isStaff, type ModerationNotice, type StaffPanel } from "./staff";
+import { CategoryRowMenu, ChannelRowMenu, MemberMenu, StaffPanels } from "./staff-tools";
 import { AccountFields, StaffSignIn } from "./staff-sign-in";
 import brandIcon from "./assets/yapper-icon.jpg";
 import "./style.css";
@@ -370,8 +361,6 @@ function EntryFields({ state, locale }: { state: CommunityState; locale: Locale 
   );
 }
 
-type ConversationPanel = "admission" | "catalog" | "moderation" | "roles";
-
 function Conversation({
   user: initialUser,
   state,
@@ -391,8 +380,7 @@ function Conversation({
 }) {
   const t = messages[locale];
   const [user, setUser] = useState(initialUser);
-  const [queryClient] = useState(() => new QueryClient());
-  useEffect(() => () => queryClient.clear(), [queryClient]);
+  const [drafts] = useState(() => new Map<string, Draft>());
   const textChannels = user.channels.filter((c) => c.kind === "text");
   const { channel: requestedChannelId } = workspaceRoute.useSearch();
   const navigate = workspaceRoute.useNavigate();
@@ -424,7 +412,7 @@ function Conversation({
   const conversation = useConversation(channelId, refreshCommunity);
   const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
   const [error, setError] = useState<unknown>(null);
-  const [panel, setPanel] = useState<ConversationPanel | null>(null);
+  const [panel, setPanel] = useState<StaffPanel | null>(null);
   const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
   const [channelsOpen, setChannelsOpen] = useState(false);
@@ -447,7 +435,7 @@ function Conversation({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [channelsOpen, closeChannels]);
-  function togglePanel(next: ConversationPanel) {
+  function togglePanel(next: StaffPanel) {
     closeChannels();
     setModerationTarget((target) => ({ ...target, id: "" }));
     setPanel((visible) => (visible === next ? null : next));
@@ -528,8 +516,8 @@ function Conversation({
         onError={setError}
       />
       <main className="conversation">
-        <QueryClientProvider client={queryClient}>
-          <ConversationPanels
+        {isStaff(user.participant) && (
+          <StaffPanels
             panel={panel}
             user={user}
             openAdmission={state.openAdmission}
@@ -540,7 +528,7 @@ function Conversation({
             moderationTarget={moderationTarget}
             memberRevision={conversation.memberRevision}
           />
-        </QueryClientProvider>
+        )}
         <MessageHistory
           key={channelId}
           items={conversation.messages}
@@ -572,7 +560,8 @@ function Conversation({
               channelId={channelId}
               name={selectedTextChannel.name}
               locale={locale}
-              onSent={conversation.refresh}
+              drafts={drafts}
+              onSent={conversation.sent}
               disabled={conversation.status === "kicked"}
             />
           )}
@@ -609,145 +598,6 @@ function ConnectionStatus({
   );
 }
 
-function ConversationPanels({
-  panel,
-  user,
-  locale,
-  openAdmission,
-  onAdmissionChange,
-  onCatalogChange,
-  onClose,
-  moderationTarget,
-  memberRevision,
-}: {
-  panel: ConversationPanel | null;
-  user: CurrentUser;
-  locale: Locale;
-  openAdmission: boolean;
-  onAdmissionChange: (open: boolean) => void;
-  onCatalogChange: () => Promise<void>;
-  onClose: () => void;
-  moderationTarget: { id: string; request: number };
-  memberRevision: number;
-}) {
-  if (panel === "moderation" && isStaff(user.participant)) {
-    return (
-      <ModerationPanel
-        actor={user.participant}
-        target={moderationTarget}
-        revision={memberRevision}
-        locale={locale}
-        onClose={onClose}
-      />
-    );
-  }
-  const owner = user.participant.role === "owner";
-  if (panel === "roles" && owner) {
-    return (
-      <RolesPanel
-        actorId={user.participant.id}
-        revision={memberRevision}
-        locale={locale}
-        onClose={onClose}
-      />
-    );
-  }
-  if (panel === "admission" && owner)
-    return (
-      <AdmissionPanel
-        openAdmission={openAdmission}
-        locale={locale}
-        onAdmissionChange={onAdmissionChange}
-        onClose={onClose}
-      />
-    );
-  if (panel === "catalog" && isStaff(user.participant))
-    return (
-      <CatalogPanel
-        catalog={user}
-        canDelete={owner}
-        locale={locale}
-        onChanged={onCatalogChange}
-        onClose={onClose}
-      />
-    );
-  return null;
-}
-
-function MessageComposer({
-  channelId,
-  name,
-  locale,
-  onSent,
-  disabled,
-}: {
-  channelId: string;
-  name: string;
-  locale: Locale;
-  onSent: (channelId: string) => void;
-  disabled: boolean;
-}) {
-  const t = messages[locale];
-  const [draft, setDraft] = useState("");
-  const [pending, setPending] = useState<{ requestId: string; body: string } | null>(null);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  async function send(event: FormEvent) {
-    event.preventDefault();
-    if (disabled || sending || !draft.trim()) return;
-    const input =
-      pending && pending.body === draft.trim()
-        ? pending
-        : { requestId: crypto.randomUUID(), body: draft.trim() };
-    setPending(input);
-    setSending(true);
-    setError(null);
-    try {
-      await api.send(channelId, input);
-      onSent(channelId);
-      setDraft("");
-      setPending(null);
-    } catch (e) {
-      setError(e);
-    } finally {
-      setSending(false);
-    }
-  }
-  return (
-    <>
-      {error !== null && (
-        <p className="error-message" role="alert">
-          {errorText(error, locale)}
-        </p>
-      )}
-      <form className="composer" onSubmit={(event) => void send(event)}>
-        <textarea
-          aria-label={t.messagePlaceholder}
-          placeholder={`${t.messagePlaceholder} #${name}`}
-          value={draft}
-          maxLength={2000}
-          rows={2}
-          disabled={disabled || sending}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void send(event);
-            }
-          }}
-        />
-        <Button
-          type="submit"
-          size="icon"
-          disabled={disabled || sending || !draft.trim()}
-          aria-label={sending ? t.sending : pending ? t.retrySend : t.send}
-        >
-          <Send size={19} />
-        </Button>
-      </form>
-    </>
-  );
-}
 function openRowActions(event: React.MouseEvent<HTMLElement>) {
   const trigger = event.currentTarget.querySelector<HTMLButtonElement>(".row-actions-trigger");
   if (!trigger) return;
@@ -780,9 +630,9 @@ function ConversationSidebar({
   voice: ReturnType<typeof useVoice>;
   onChannel: (channelId: string) => void;
   onClose: () => void;
-  panel: ConversationPanel | null;
+  panel: StaffPanel | null;
   kicked: boolean;
-  onPanel: (panel: ConversationPanel) => void;
+  onPanel: (panel: StaffPanel) => void;
   onChanged: () => Promise<void>;
   onError: (error: unknown) => void;
   onModerationNotice: (notice: ModerationNotice | null) => void;
@@ -791,7 +641,7 @@ function ConversationSidebar({
   const toolsRef = useRef<HTMLDetailsElement>(null);
   const owner = user.participant.role === "owner";
   const showCatalogActions = isStaff(user.participant);
-  function openTool(next: ConversationPanel) {
+  function openTool(next: StaffPanel) {
     if (toolsRef.current) toolsRef.current.open = false;
     onPanel(next);
   }
@@ -892,6 +742,11 @@ function ConversationSidebar({
                                 void voice.join(item.id);
                               }
                             }}
+                            {...(kind === "voice" && {
+                              onPointerEnter: voice.preload,
+                              onPointerDown: voice.preload,
+                              onFocus: voice.preload,
+                            })}
                             disabled={kind === "voice" && kicked}
                             title={kind === "voice" ? t.joinVoice : undefined}
                           >

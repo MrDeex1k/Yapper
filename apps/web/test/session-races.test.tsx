@@ -142,15 +142,20 @@ mock.module("livekit-client", () => ({
 }));
 class TestSocket {
   static last: TestSocket;
+  static opened = 0;
+  closed = false;
   onmessage?: (event: { data: string }) => void;
   onclose?: (event: { code: number }) => void;
   constructor() {
     TestSocket.last = this;
+    TestSocket.opened++;
   }
-  emit(type: string, payload?: { channelId: string }) {
+  emit(type: string, payload?: { channelId?: string; heartbeat?: number }) {
     this.onmessage?.({ data: JSON.stringify({ type, payload }) });
   }
-  close() {}
+  close() {
+    this.closed = true;
+  }
 }
 Object.assign(globalThis, { WebSocket: TestSocket });
 const sample = {
@@ -184,6 +189,14 @@ const readTimeline = mock(async (channel: string) => ({
   before: 0,
   revision: 1,
 }));
+const sendMessage = mock(async (channelId: string, input: { requestId: string; body: string }) => ({
+  ...sample,
+  ...input,
+  id: input.requestId,
+  channelId,
+  sequence: 2,
+  revision: 2,
+}));
 let useRealVoiceRequests = false;
 mock.module("../src/api", () => ({
   api: {
@@ -191,6 +204,7 @@ mock.module("../src/api", () => ({
     members: readMembers,
     audit: readAudit,
     timeline: readTimeline,
+    send: sendMessage,
     messageChanges: async (channel: string, revision: number) => {
       calls.push(channel);
       if (readChangesOverride) return readChangesOverride(channel, revision);
@@ -231,6 +245,24 @@ const { createVoiceController } = await import("../src/voice-controller");
 
 const { ModerationPanel } = await import("../src/moderation-panel");
 const { MessageHistory } = await import("../src/message-history");
+const { MessageComposer } = await import("../src/message-composer");
+
+function mountConversation() {
+  const root = createRoot(document.createElement("div"));
+  const view = { current: null as unknown as ReturnType<typeof useConversation> };
+  function Harness({ channel }: { channel: string }) {
+    const value = useConversation(channel, refreshCommunity);
+    useLayoutEffect(() => {
+      view.current = value;
+    });
+    return null;
+  }
+  return {
+    view,
+    open: (channel: string) => act(async () => root.render(<Harness channel={channel} />)),
+    close: () => act(async () => root.unmount()),
+  };
+}
 
 for (const { path, run } of [
   { path: "/api/auth/get-session", run: restoreAccount },
@@ -612,6 +644,202 @@ test("chat publishes a deletion before the next change batch and clears its reco
   } finally {
     readChangesOverride = undefined;
     await act(async () => root.unmount());
+  }
+});
+
+test("channels share one event connection and a visited channel returns without a new page", async () => {
+  changes = [];
+  const { view, open, close } = mountConversation();
+  const opened = TestSocket.opened;
+  readTimeline.mockClear();
+  try {
+    await open("a");
+    // History does not wait for the event connection.
+    expect(view.current.messages).toHaveLength(1);
+    await act(async () => TestSocket.last.emit("ready"));
+    await open("b");
+    expect(view.current.status).toBe("connected");
+    changes = [{ id: sample.id, revision: 2, message: { ...sample, body: "after", revision: 2 } }];
+    const blocked = Promise.withResolvers<{ changes: typeof changes }>();
+    readChangesOverride = () => blocked.promise;
+    await open("a");
+    expect(view.current.messages.map((message) => message.body)).toEqual(["before"]);
+    await act(async () => blocked.resolve({ changes }));
+    expect(view.current.messages.map((message) => message.body)).toEqual(["after"]);
+    expect(readTimeline).toHaveBeenCalledTimes(2);
+    expect(TestSocket.opened).toBe(opened + 1);
+  } finally {
+    readChangesOverride = undefined;
+    changes = [];
+    await close();
+  }
+});
+
+test("a sent message appears from its response unless its deletion is already known", async () => {
+  changes = [];
+  const { view, open, close } = mountConversation();
+  const sent = { ...sample, id: "sent", sequence: 2, revision: 2 };
+  try {
+    await open("a");
+    await act(async () => TestSocket.last.emit("ready"));
+    calls.length = 0;
+    await act(async () => view.current.sent(sent));
+    expect(view.current.messages.map(({ id }) => id)).toEqual(["first", "sent"]);
+    expect(calls).toEqual([]);
+    changes = [{ id: "sent", revision: 3, message: null }];
+    await act(async () => TestSocket.last.emit("messages.changed", { channelId: "a" }));
+    await act(async () => view.current.sent(sent));
+    expect(view.current.messages.map(({ id }) => id)).toEqual(["first"]);
+  } finally {
+    changes = [];
+    await close();
+  }
+});
+
+test("a silent event connection is replaced, sooner when the network returns", async () => {
+  jest.useFakeTimers();
+  const { view, open, close } = mountConversation();
+  const advance = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+  try {
+    await open("a");
+    const first = TestSocket.last;
+    await act(async () => first.emit("ready", { heartbeat: 20 }));
+    await advance(40_000);
+    await act(async () => first.emit("heartbeat"));
+    await advance(49_000);
+    expect(view.current.status).toBe("connected");
+    await advance(1_000);
+    expect(view.current.status).toBe("reconnecting");
+    expect(first.closed).toBe(true);
+    await advance(1_000);
+    const second = TestSocket.last;
+    expect(second).not.toBe(first);
+
+    // A server without heartbeats may stay silent.
+    await act(async () => second.emit("ready"));
+    await advance(600_000);
+    expect(view.current.status).toBe("connected");
+
+    await act(async () => second.onclose?.({ code: 1012 }));
+    expect(TestSocket.last).toBe(second);
+    await act(async () => void browser.dispatchEvent(new browser.Event("online")));
+    expect(TestSocket.last).not.toBe(second);
+    await act(async () => TestSocket.last.emit("ready"));
+    expect(view.current.status).toBe("connected");
+
+    await act(async () => TestSocket.last.onclose?.({ code: 4001 }));
+    const kicked = TestSocket.last;
+    await act(async () => void browser.dispatchEvent(new browser.Event("online")));
+    await advance(60_000);
+    expect(view.current.status).toBe("kicked");
+    expect(TestSocket.last).toBe(kicked);
+  } finally {
+    await close();
+    jest.useRealTimers();
+  }
+});
+
+test("each channel keeps its draft, and a failed message is retried with the same request", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const drafts = new Map();
+  const field = () => container.querySelector("textarea") as HTMLTextAreaElement;
+  const show = (channel: string) =>
+    act(async () =>
+      root.render(
+        <MessageComposer
+          key={channel}
+          channelId={channel}
+          name={channel}
+          locale="en"
+          drafts={drafts}
+          onSent={() => {}}
+          disabled={false}
+        />,
+      ),
+    );
+  // Happy DOM does not support the input events React listens for, so call the handler.
+  const type = (value: string) =>
+    act(async () => {
+      const [, props] =
+        Object.entries(field()).find(([key]) => key.startsWith("__reactProps$")) ?? [];
+      (props as { onChange: (event: unknown) => void }).onChange({ target: { value } });
+    });
+  const submit = () => act(async () => container.querySelector("button")?.click());
+  sendMessage.mockClear();
+  try {
+    await show("a");
+    await type("unfinished");
+    await show("b");
+    expect(field().value).toBe("");
+    await show("a");
+    expect(field().value).toBe("unfinished");
+
+    sendMessage.mockRejectedValueOnce(new APIError("service_unavailable", 503));
+    await submit();
+    expect(field().value).toBe("unfinished");
+    await show("b");
+    await show("a");
+    await submit();
+    expect(field().value).toBe("");
+    expect(drafts.size).toBe(0);
+    expect(document.activeElement).toBe(field());
+    const [failed, retried] = sendMessage.mock.calls;
+    expect(retried).toEqual(failed);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test("the microphone returns only after a short interruption and never against a mute", async () => {
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  let muted = true;
+  const controller = createVoiceController((state) => {
+    muted = state.muted;
+  });
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve));
+  const interrupt = async (ms: number, during = () => {}) => {
+    TestRoom.latest.emit("ConnectionStateChanged", "signal");
+    TestRoom.latest.emit("ConnectionStateChanged", "reconnecting");
+    expect(muted).toBe(true);
+    during();
+    now += ms;
+    TestRoom.latest.emit("ConnectionStateChanged", "connected");
+    await settle();
+  };
+  const unmute = async () => {
+    controller.toggleMute();
+    await settle();
+    expect(muted).toBe(false);
+  };
+  try {
+    await controller.join("voice");
+    await interrupt(1);
+    expect(muted).toBe(true);
+    await unmute();
+    await interrupt(10_000);
+    expect(muted).toBe(false);
+    await interrupt(10_001);
+    expect(muted).toBe(true);
+    await unmute();
+    await interrupt(1, () => {
+      controller.setForcedMuted(true);
+      controller.setForcedMuted(false);
+    });
+    expect(muted).toBe(true);
+    await unmute();
+    await interrupt(1, () => {
+      controller.toggleDeafen();
+      controller.toggleDeafen();
+    });
+    expect(muted).toBe(true);
+    await controller.leave();
+  } finally {
+    clock.mockRestore();
+    controller.dispose();
   }
 });
 

@@ -12,7 +12,7 @@ import {
 import { Button, Dialog, IconButton, TooltipProvider } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { Channel } from "@yapper/api";
-import type { AudioDeviceKind } from "./voice-controller";
+import type { AudioDeviceKind } from "./voice-state";
 import type { useVoice } from "./use-voice";
 
 type Voice = ReturnType<typeof useVoice>;

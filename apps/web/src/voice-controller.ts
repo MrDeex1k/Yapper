@@ -10,45 +10,16 @@ import {
 import type { VoiceGrant } from "@yapper/api";
 import { APIError, bindVoiceRequest } from "./api";
 import { createVoiceSounds } from "./voice-sounds";
-import { createMicrophone, type MicrophoneError } from "./voice-microphone";
+import { createMicrophone } from "./voice-microphone";
+import {
+  defaultDevice,
+  initialVoiceState,
+  storedPreference,
+  type AudioDeviceKind,
+  type VoiceParticipant,
+  type VoiceState,
+} from "./voice-state";
 
-export type AudioDeviceKind = "audioinput" | "audiooutput";
-export type VoiceError =
-  | MicrophoneError
-  | "voiceError"
-  | "voiceDisconnected"
-  | "voiceAccessDenied"
-  | "voiceDeviceError"
-  | "voicePlaybackError"
-  | "voiceOutputDenied";
-type VoiceStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
-type VoiceParticipant = {
-  identity: string;
-  name: string;
-  speaking: boolean;
-  muted: boolean;
-  local: boolean;
-  volume: number;
-};
-type VoiceState = {
-  status: VoiceStatus;
-  channel: string | null;
-  retryChannel: string | null;
-  muted: boolean;
-  canPublish: boolean;
-  deafened: boolean;
-  pushToTalk: boolean;
-  microphoneOnJoin: boolean;
-  voiceSounds: boolean;
-  error: VoiceError | false;
-  audioBlocked: boolean;
-  participants: VoiceParticipant[];
-  devices: MediaDeviceInfo[];
-  input: string;
-  output: string;
-  supportsOutput: boolean;
-  supportsOutputPicker: boolean;
-};
 type LiveSession = {
   room: Room;
   grant: VoiceGrant;
@@ -74,29 +45,10 @@ function detachAudio(track: RemoteAudioTrack, element: HTMLMediaElement) {
 }
 
 type OutputPicker = MediaDevices & { selectAudioOutput?: () => Promise<MediaDeviceInfo> };
-const defaultDevice = "default";
-
-export const initialVoiceState: VoiceState = {
-  status: "disconnected",
-  channel: null,
-  retryChannel: null,
-  muted: true,
-  canPublish: false,
-  deafened: false,
-  pushToTalk: false,
-  microphoneOnJoin: false,
-  voiceSounds: true,
-  error: false,
-  audioBlocked: false,
-  participants: [],
-  devices: [],
-  input: defaultDevice,
-  output: defaultDevice,
-  supportsOutput: false,
-  supportsOutputPicker: false,
-};
 
 const stableCallMs = 10_000;
+/** The microphone returns by itself only after an interruption this short. */
+const microphoneGapMs = 10_000;
 /** Time spent reconnecting does not count towards a stable call. */
 const endConnectedPeriod = (session: LiveSession) => {
   if (session.connectedAt === undefined) return;
@@ -115,14 +67,6 @@ function participantIdFromMediaIdentity(mediaIdentity: string) {
   return mediaIdentity.split(":", 1)[0] ?? mediaIdentity;
 }
 
-function storedPreference(key: string) {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
 function savePreference(key: string, enabled: boolean) {
   try {
     window.localStorage.setItem(key, String(enabled));
@@ -131,14 +75,16 @@ function savePreference(key: string, enabled: boolean) {
   }
 }
 
-export function createVoiceController(onState: (next: VoiceState) => void) {
-  const request = bindVoiceRequest();
+export function createVoiceController(
+  onState: (next: VoiceState) => void,
+  sounds = createVoiceSounds(),
+  request = bindVoiceRequest(),
+) {
   let state = {
     ...initialVoiceState,
     microphoneOnJoin: storedPreference("yapper.microphone-on-join") === "true",
     voiceSounds: storedPreference("yapper.voice-sounds") !== "false",
   };
-  const sounds = createVoiceSounds();
   let active: LiveSession | null = null;
   let generation = 0;
   let operations = Promise.resolve();
@@ -148,6 +94,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
   let forcedMuted = false;
   let continuous = false;
   let pushToTalkHeld = false;
+  let resumeMicrophoneBy: number | undefined;
   const volumes = new Map<string, number>();
 
   function publish(patch: Partial<VoiceState>) {
@@ -157,6 +104,12 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
 
   function isCurrentSession(session: LiveSession) {
     return active === session && !session.stopPromise && !disposed;
+  }
+
+  function silenceMicrophone() {
+    continuous = false;
+    pushToTalkHeld = false;
+    resumeMicrophoneBy = undefined;
   }
 
   function syncMic() {
@@ -256,8 +209,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       },
       (error) => {
         if (!isCurrentSession(session)) return;
-        continuous = false;
-        pushToTalkHeld = false;
+        silenceMicrophone();
         publish({ error, muted: true });
         void refreshDevices();
       },
@@ -305,8 +257,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
 
   function select(channel: string | null, resumeIdentity?: string) {
     const version = ++generation;
-    pushToTalkHeld = false;
-    continuous = false;
+    silenceMicrophone();
     if (active) void stop(active);
     publish({
       channel,
@@ -393,6 +344,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
           status === ConnectionState.Reconnecting ||
           status === ConnectionState.SignalReconnecting
         ) {
+          if (continuous) resumeMicrophoneBy = performance.now() + microphoneGapMs;
           pushToTalkHeld = false;
           continuous = false;
           endConnectedPeriod(session);
@@ -400,8 +352,13 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
           syncMic();
         } else if (status === ConnectionState.Connected) {
           session.connectedAt = performance.now();
+          if (resumeMicrophoneBy !== undefined) {
+            continuous = session.connectedAt <= resumeMicrophoneBy;
+            resumeMicrophoneBy = undefined;
+          }
           publish({ status: "connected" });
           update();
+          syncMic();
         }
       })
       .on(RoomEvent.Disconnected, (reason) => {
@@ -442,8 +399,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
         if (!isCurrentSession(session)) return;
         publish({ error: false });
         if (kind === "audioinput") {
-          pushToTalkHeld = false;
-          continuous = false;
+          silenceMicrophone();
           publish({ input: id });
           await session.microphone.reset();
         } else {
@@ -513,8 +469,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       if (forcedMuted === value) return;
       forcedMuted = value;
       if (value) {
-        continuous = false;
-        pushToTalkHeld = false;
+        silenceMicrophone();
       }
       syncMic();
     },
@@ -535,8 +490,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
     toggleDeafen() {
       const deafened = !state.deafened;
       if (deafened) {
-        continuous = false;
-        pushToTalkHeld = false;
+        silenceMicrophone();
       }
       publish({ deafened });
       syncMic();
@@ -554,8 +508,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       if (!deafened) void startAudio();
     },
     setPushToTalk(enabled: boolean) {
-      continuous = false;
-      pushToTalkHeld = false;
+      silenceMicrophone();
       publish({ pushToTalk: enabled });
       syncMic();
     },

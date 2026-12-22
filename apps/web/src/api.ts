@@ -250,7 +250,8 @@ export const api = {
     request<MessageRetention>("/api/v1/message-retention", input),
   send: (channel: string, body: SendInput) =>
     request<Message>(`/api/v1/channels/${channel}/messages`, body),
-  ticket: () => request<{ ticket: string }>("/api/v1/events/ticket", {}),
+  ticket: (signal?: AbortSignal) =>
+    request<{ ticket: string }>("/api/v1/events/ticket", {}, signal),
   members: ({
     after,
     target,

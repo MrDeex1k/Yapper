@@ -5,8 +5,8 @@ import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
 import { api } from "./api";
 import { errorText } from "./errors";
-import { MemberMenu, type ModerationNotice } from "./server-actions";
-import { isStaff } from "./moderation-panel";
+import { isStaff, type ModerationNotice } from "./staff";
+import { MemberMenu } from "./staff-tools";
 
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),

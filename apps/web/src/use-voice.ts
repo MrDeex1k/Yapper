@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createVoiceController, initialVoiceState, type AudioDeviceKind } from "./voice-controller";
+import { bindVoiceRequest } from "./api";
+import { reloadIfUpdated } from "./update";
+import { createVoiceSounds } from "./voice-sounds";
+import {
+  initialVoiceState,
+  storedPreference,
+  type AudioDeviceKind,
+  type VoiceState,
+} from "./voice-state";
 
 const desktopPointer = "(pointer: fine) and (hover: hover)";
 const editableTarget = "input,textarea,select,[contenteditable]:not([contenteditable=false])";
@@ -38,13 +46,83 @@ function useKeyboardAvailability() {
   return desktop || usedKeyboard;
 }
 
+const importController = () => import("./voice-controller");
+
+function preload() {
+  void importController().catch(() => {
+    // Joining reports a voice module that still cannot be loaded.
+  });
+}
+
+type VoiceController = ReturnType<
+  Awaited<ReturnType<typeof importController>>["createVoiceController"]
+>;
+
+/** Loads the voice module, most of the application's code, only when a call needs it. */
+function createLazyVoice(onState: (next: VoiceState) => void) {
+  // Bound now, because the workspace may switch accounts before the module arrives.
+  const request = bindVoiceRequest();
+  const sounds = createVoiceSounds();
+  let controller: VoiceController | null = null;
+  let loading: Promise<VoiceController> | null = null;
+  let forcedMuted = false;
+  let disposed = false;
+  let attempt = 0;
+
+  function load() {
+    loading ??= importController()
+      .then(({ createVoiceController }) => {
+        controller = createVoiceController(onState, sounds, request);
+        controller.setForcedMuted(forcedMuted);
+        if (disposed) controller.dispose();
+        return controller;
+      })
+      .catch((error: unknown) => {
+        loading = null;
+        throw error;
+      });
+    return loading;
+  }
+  return {
+    get: () => controller,
+    async join(channel: string) {
+      if (controller) return controller.join(channel);
+      const version = ++attempt;
+      // Browsers allow sound only from the click itself, not after the module has loaded.
+      if (storedPreference("yapper.voice-sounds") !== "false") sounds.prepare();
+      onState({ ...initialVoiceState, channel, status: "connecting" });
+      try {
+        const loaded = await load();
+        if (version === attempt && !disposed) await loaded.join(channel);
+      } catch {
+        if (version !== attempt || disposed || (await reloadIfUpdated())) return;
+        onState({ ...initialVoiceState, error: "voiceError", retryChannel: channel });
+      }
+    },
+    async leave() {
+      if (controller) return controller.leave();
+      ++attempt;
+      onState(initialVoiceState);
+    },
+    setForcedMuted(value: boolean) {
+      forcedMuted = value;
+      controller?.setForcedMuted(value);
+    },
+    dispose() {
+      disposed = true;
+      if (controller) controller.dispose();
+      else sounds.dispose();
+    },
+  };
+}
+
 export function useVoice(forcedMuted = false, kicked = false) {
-  const controller = useRef<ReturnType<typeof createVoiceController> | null>(null);
+  const controller = useRef<ReturnType<typeof createLazyVoice> | null>(null);
   const [state, setState] = useState(initialVoiceState);
   const canUsePushToTalk = useKeyboardAvailability();
   const pushToTalk = canUsePushToTalk && state.pushToTalk;
   useEffect(() => {
-    const voice = createVoiceController(setState);
+    const voice = createLazyVoice(setState);
     controller.current = voice;
     return () => {
       controller.current = null;
@@ -58,13 +136,13 @@ export function useVoice(forcedMuted = false, kicked = false) {
     if (kicked) void controller.current?.leave();
   }, [kicked]);
   useEffect(() => {
-    if (!canUsePushToTalk && state.pushToTalk) controller.current?.setPushToTalk(false);
+    if (!canUsePushToTalk && state.pushToTalk) controller.current?.get()?.setPushToTalk(false);
   }, [canUsePushToTalk, state.pushToTalk]);
   useEffect(() => {
     if (!pushToTalk || state.status !== "connected") return;
     const events = new AbortController();
     const { signal } = events;
-    const release = () => controller.current?.setPushToTalkHeld(false);
+    const release = () => controller.current?.get()?.setPushToTalkHeld(false);
     window.addEventListener("blur", release, { signal });
     window.addEventListener("pagehide", release, { signal });
     document.addEventListener("visibilitychange", release, { signal });
@@ -90,7 +168,7 @@ export function useVoice(forcedMuted = false, kicked = false) {
         )
           return;
         event.preventDefault();
-        controller.current?.setPushToTalkHeld(true);
+        controller.current?.get()?.setPushToTalkHeld(true);
       },
       { signal },
     );
@@ -111,22 +189,25 @@ export function useVoice(forcedMuted = false, kicked = false) {
     ...state,
     canUsePushToTalk,
     pushToTalk,
+    preload,
     join: async (channel: string) => {
       if (!kicked) await controller.current?.join(channel);
     },
     leave: async () => controller.current?.leave(),
-    toggleMute: () => controller.current?.toggleMute(),
-    toggleDeafen: () => controller.current?.toggleDeafen(),
+    toggleMute: () => controller.current?.get()?.toggleMute(),
+    toggleDeafen: () => controller.current?.get()?.toggleDeafen(),
     setPushToTalk: (enabled: boolean) => {
-      if (!enabled || canUsePushToTalk) controller.current?.setPushToTalk(enabled);
+      if (!enabled || canUsePushToTalk) controller.current?.get()?.setPushToTalk(enabled);
     },
-    setMicrophoneOnJoin: (enabled: boolean) => controller.current?.setMicrophoneOnJoin(enabled),
-    setVoiceSounds: (enabled: boolean) => controller.current?.setVoiceSounds(enabled),
+    setMicrophoneOnJoin: (enabled: boolean) =>
+      controller.current?.get()?.setMicrophoneOnJoin(enabled),
+    setVoiceSounds: (enabled: boolean) => controller.current?.get()?.setVoiceSounds(enabled),
     setVolume: (identity: string, volume: number) =>
-      controller.current?.setVolume(identity, volume),
-    setDevice: (kind: AudioDeviceKind, id: string) => controller.current?.setDevice(kind, id),
-    refreshDevices: () => controller.current?.refreshDevices(),
-    pickOutput: () => controller.current?.pickOutput(),
-    startAudio: () => controller.current?.startAudio(),
+      controller.current?.get()?.setVolume(identity, volume),
+    setDevice: (kind: AudioDeviceKind, id: string) =>
+      controller.current?.get()?.setDevice(kind, id),
+    refreshDevices: () => controller.current?.get()?.refreshDevices(),
+    pickOutput: () => controller.current?.get()?.pickOutput(),
+    startAudio: () => controller.current?.get()?.startAudio(),
   };
 }

@@ -12,10 +12,6 @@ import type {
 import { APIError, api } from "./api";
 import { errorText } from "./errors";
 
-export function isStaff(participant: Participant) {
-  return participant.role === "owner" || participant.role === "moderator";
-}
-
 const actionLabel = {
   kick: "kick",
   ban: "ban",
