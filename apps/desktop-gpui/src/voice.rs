@@ -11,6 +11,8 @@ use yapper_voice_policy::MicrophoneState;
 
 pub enum Command {
     Leave,
+    /// Leaves for another channel, whose grant revokes the identity of this call.
+    Switch,
     RefreshDevices,
     SelectMicrophone(RecordingDeviceId),
     Output(PlayoutDeviceId),
@@ -173,6 +175,7 @@ struct VoiceCommands {
     saved_output: Option<Device>,
     recording_device: Option<RecordingDeviceId>,
     playout_device: Option<PlayoutDeviceId>,
+    switching: bool,
 }
 
 impl VoiceCommands {
@@ -187,12 +190,17 @@ impl VoiceCommands {
             saved_output: settings.output,
             recording_device: None,
             playout_device: None,
+            switching: false,
         }
     }
 
     fn remember(&mut self, command: Option<Command>) -> ControlFlow<()> {
         match command {
             None | Some(Command::Leave) => return ControlFlow::Break(()),
+            Some(Command::Switch) => {
+                self.switching = true;
+                return ControlFlow::Break(());
+            }
             // Each new connection publishes a fresh device list.
             Some(Command::RefreshDevices) => {}
             Some(Command::SelectMicrophone(id)) => self.recording_device = Some(id),
@@ -344,6 +352,11 @@ pub async fn run(
             }
         }
     };
+    if controls.switching {
+        // The next call need not wait for this leave. It affects only its own identity, and it
+        // still matters when the other channel gives no grant.
+        let _ = events.send(Event::Ended(None));
+    }
     let mut leave = session.leave(&grant.identity).await;
     if matches!(leave, Err(Failure::Network | Failure::VoiceUnavailable)) {
         leave = session.leave(&grant.identity).await;
@@ -401,6 +414,10 @@ async fn call(
             biased;
             command = controls.receiver.recv() => match command {
                 Some(Command::Leave) | None => break Ok(()),
+                Some(Command::Switch) => {
+                    controls.switching = true;
+                    break Ok(());
+                }
                 Some(Command::RefreshDevices) => publish_devices(&audio, events),
                 Some(Command::SelectMicrophone(id)) => {
                     controls.select_recording_device(id, &audio, events);
@@ -676,19 +693,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leave_and_sender_drop_end_a_pending_connection() {
-        for leave in [true, false] {
+    async fn leave_switch_and_sender_drop_end_a_pending_connection() {
+        for (command, switching) in [
+            (Some(Command::Leave), false),
+            (Some(Command::Switch), true),
+            (None, false),
+        ] {
             let (send, receive) = mpsc::unbounded_channel();
             let mut controls = VoiceCommands::new(receive, Settings::default());
-            let mut waiting = std::pin::pin!(controls.wait_for(std::future::pending::<()>()));
-            assert!(futures_util::poll!(&mut waiting).is_pending());
-            send.send(Command::RefreshDevices).unwrap();
-            if leave {
-                send.send(Command::Leave).unwrap();
-            } else {
-                drop(send);
+            {
+                let mut waiting = std::pin::pin!(controls.wait_for(std::future::pending::<()>()));
+                assert!(futures_util::poll!(&mut waiting).is_pending());
+                send.send(Command::RefreshDevices).unwrap();
+                match command {
+                    Some(command) => send.send(command).unwrap(),
+                    None => drop(send),
+                }
+                assert_eq!(waiting.await, ControlFlow::Break(()));
             }
-            assert_eq!(waiting.await, ControlFlow::Break(()));
+            assert_eq!(controls.switching, switching);
         }
     }
 

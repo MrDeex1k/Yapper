@@ -445,7 +445,7 @@ impl Yapper {
         if let Some(call) = &mut self.call {
             if call.channel_id != id && !self.switching_server {
                 self.switching_channel = Some((session, id, name));
-                call.leave();
+                call.switch();
             }
             self.channels_open = false;
             cx.notify();
@@ -652,8 +652,17 @@ impl Call {
     }
 
     fn leave(&mut self) {
+        self.end(Command::Leave);
+    }
+
+    /// Ends this call so that the one in another channel can start right after it.
+    fn switch(&mut self) {
+        self.end(Command::Switch);
+    }
+
+    fn end(&mut self, command: Command) {
         self.state = CallState::Leaving;
         self.set_microphone_intent(false);
-        let _ = self.commands.send(Command::Leave);
+        let _ = self.commands.send(command);
     }
 }
