@@ -8,8 +8,8 @@
     "build": "node scripts/tasks.ts build",
     "test": "node scripts/tasks.ts test",
     "typecheck": "pnpm typecheck:scripts && node scripts/tasks.ts typecheck",
-    "typecheck:scripts": "tsc -p tsconfig.scripts.json",
-    "lint": "oxlint --deny-warnings .",
+    "typecheck:scripts": "bun check --no-script -p tsconfig.scripts.json",
+    "lint": "bun lint --deny-warnings .",
     "format": "bun fmt --flavor oxfmt . && oxfmt -c oxfmt.astro.json \"apps/landing/**/*.astro\"",
     "format:check": "bun fmt --flavor oxfmt --check . && oxfmt -c oxfmt.astro.json --check \"apps/landing/**/*.astro\"",
     "check": "pnpm format:check && pnpm lint && pnpm check:api && pnpm typecheck && pnpm test && pnpm build",
@@ -30,19 +30,18 @@
   "devDependencies": {
     "@astrojs/compiler-rs": "0.6.0",
     "@electron/packager": "20.3.1",
-    "@playwright/test": "npm:flashwright-test@1.64.1-flashwright.14",
+    "@playwright/test": "npm:flashwright-test@1.64.1-flashwright.19",
     "@shadcn/lint": "0.2.5",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
     "ajv": "8.20.0",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
-    "turbo": "2.11.14",
-    "typescript": "7.0.2"
+    "oxfmt": "0.84.0",
+    "turbo": "2.11.17",
+    "typescript": "7.1.2"
   },
   "engines": {
-    "node": ">=26.15.0 <27",
-    "pnpm": "12.29.0"
+    "node": ">=26.15.1 <27",
+    "pnpm": "12.30.1"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }

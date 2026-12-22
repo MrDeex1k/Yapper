@@ -193,6 +193,10 @@ The native Windows runtime and physical-device audio were outside this verificat
 
 The [dependency refresh record](evidence/dependency-refresh-2026-12-14.md) lists updated npm, Go, Rust, mobile, toolchain, and Docker inputs, executed checks, compatibility pins, and platform limits. This maintenance does not close outstanding native-client or physical-audio acceptance gates.
 
+## Dependency refresh on 2026-12-22
+
+The [dependency refresh record](evidence/dependency-refresh-2026-12-22.md) lists updated inputs, the move to `bun lint` and `bun check`, executed checks, compatibility pins, and what was not run.
+
 ## Repository review fixes on 2026-12-22
 
 The [P0 review record](evidence/review-p0-2026-12-22.md) lists the reliability fixes, the checks that ran, and what remains unverified. The [P1 review record](evidence/review-p1-2026-12-22.md) does the same for connection, chat, startup, and maintenance improvements.

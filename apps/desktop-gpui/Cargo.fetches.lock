@@ -4,8 +4,8 @@ version = 1
 
 [[fetch]]
 package = "webrtc-sys"
-version = "0.4.0"
-locked = "18083241b90ba273fb00d16629897f0dffb5614b5cc7e0a2f9efe4e628d4799b"
+version = "0.4.2"
+locked = "1b84005da1a0089470a5f3ff18b99ac1166f8feee5bd5d6e802059697befba09"
 target = "aarch64-unknown-linux-gnu"
 features = []
 var = "LK_CUSTOM_WEBRTC"
@@ -16,8 +16,8 @@ names = "linux-arm64-release"
 
 [[fetch]]
 package = "webrtc-sys"
-version = "0.4.0"
-locked = "18083241b90ba273fb00d16629897f0dffb5614b5cc7e0a2f9efe4e628d4799b"
+version = "0.4.2"
+locked = "1b84005da1a0089470a5f3ff18b99ac1166f8feee5bd5d6e802059697befba09"
 target = "x86_64-pc-windows-msvc"
 features = []
 var = "LK_CUSTOM_WEBRTC"
@@ -28,8 +28,8 @@ names = "win-x64-release"
 
 [[fetch]]
 package = "webrtc-sys"
-version = "0.4.0"
-locked = "18083241b90ba273fb00d16629897f0dffb5614b5cc7e0a2f9efe4e628d4799b"
+version = "0.4.2"
+locked = "1b84005da1a0089470a5f3ff18b99ac1166f8feee5bd5d6e802059697befba09"
 target = "x86_64-unknown-linux-gnu"
 features = []
 var = "LK_CUSTOM_WEBRTC"

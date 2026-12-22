@@ -71,12 +71,12 @@ When repository configuration is implemented, enable squash merging, disable mer
 
 ## JavaScript and TypeScript quality
 
-- Run `pnpm lint` for AUTH, Web, Electron, shared packages, and supported landing source. It runs Oxlint with warnings treated as errors. See the [Stage 1 tooling evidence](evidence/dependency-refresh-2026-11-21.md#bun-tooling-follow-up) for the Bun lint evaluation.
-- Run `pnpm format` to format files and `pnpm format:check` to check them. Both use `bun fmt` with the repository's existing formatting style. Standalone Oxfmt formats `.astro` files with `oxfmt.astro.json`, which enables Astro support through `@astrojs/compiler-rs` and keeps the 80-column width. The file has a non-default name so that `bun fmt` does not load it.
-- `@shadcn/lint` enforces UI design-system rules through Oxlint. It applies to UI consumers, not unrelated AUTH backend code.
+- Run `pnpm lint` for AUTH, Web, Electron, shared packages, and supported landing source. It runs `bun lint` with warnings treated as errors and reads `.oxlintrc.json`. See the [Bun lint evaluation](evidence/dependency-refresh-2026-12-22.md#bun-lint-and-check).
+- Run `pnpm format` to format files and `pnpm format:check` to check them. Both use `bun fmt` with the repository's existing formatting style. Standalone Oxfmt formats `.astro` files with `oxfmt.astro.json`, which enables Astro support through `@astrojs/compiler-rs` and keeps the 80-column width. The file has a non-default name so that `bun fmt` does not load it. Bun 1.5.0 cannot format `.astro` files itself.
+- `@shadcn/lint` enforces UI design-system rules through `bun lint`. It applies to UI consumers, not unrelated AUTH backend code.
 - Begin with centralized tokens, static classes, and component variants. Enable rules such as `no-restyle`, `no-raw-colors`, `no-arbitrary-values`, and `require-static-classes` after verifying compatible configuration. Scope exceptions to design-system internals where necessary.
 - Use shadcn/ui's Base UI variant consistently. Keep application-specific variants in the shared UI package.
-- Type checking is a separate check; lint and formatting do not replace it.
+- Type checking is a separate check; lint and formatting do not replace it. `pnpm typecheck` runs `bun check --no-script`. Keep `--no-script`: without it, Bun runs a `check` script from `package.json` if one exists, as in the root. The landing uses `astro check`, and the Electron build still emits files with `tsc`.
 - Enforce EN/PL translation-key parity and test language switching. Keep user-facing API errors represented by stable codes translated by clients.
 
 The [shadcn lint documentation](https://github.com/shadcn-ui/lint) inspected during planning requires Oxlint 1.80 or newer and describes its JS plugin API as alpha. Pin and test compatible versions rather than relying on floating upgrades.

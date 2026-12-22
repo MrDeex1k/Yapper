@@ -35,7 +35,7 @@ Open these server firewall ports and preserve the port numbers through any host 
 
 Caddy manages the application hostname's certificate as before. The operator must obtain and renew the separate TURN certificate; no automatic TURN certificate renewal is implemented. Replace both PEM files in the mounted directory and restart LiveKit during the documented maintenance window to load them. Active voice connections are interrupted. Test renewed certificate validity and a relay connection before returning the server to service. Never disable client TLS validation to accommodate an invalid certificate.
 
-See the [LiveKit 1.14.0 TURN listener and peer policy](https://github.com/livekit/livekit/blob/v1.14.0/pkg/service/turn.go), the [LiveKit 1.14.0 configuration](https://github.com/livekit/livekit/blob/v1.14.0/config-sample.yaml), and the [HAProxy 3.5 configuration](https://docs.haproxy.org/3.5/configuration.html).
+See the [LiveKit 1.14.1 TURN listener and peer policy](https://github.com/livekit/livekit/blob/v1.14.1/pkg/service/turn.go), the [LiveKit 1.14.1 configuration](https://github.com/livekit/livekit/blob/v1.14.1/config-sample.yaml), and the [HAProxy 3.5 configuration](https://docs.haproxy.org/3.5/configuration.html).
 
 ## Guest IP blocks
 

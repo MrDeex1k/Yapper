@@ -100,7 +100,7 @@ These checks are tracked in the stage evidence. Refer to [Validation](validation
 2. Stage 1 covered guest credential persistence and registered login in Web, and guest credential persistence in the Electron development shell. Verify both flows in Web and on the Windows and Linux GPUI packages before the first private release.
 3. Demonstrate enforceable media moderation with self-hosted LiveKit.
 4. Validate mobile browser devices, reconnect, and foreground audio on real devices.
-5. The repository uses the Oxlint JS plugin for `@shadcn/lint`, Bun fmt for supported files, and standalone Oxfmt for `.astro` source. See the [development checks](development.md#javascript-and-typescript-quality).
+5. The repository uses `bun lint` with the `@shadcn/lint` JS plugin, Bun fmt for supported files, and standalone Oxfmt for `.astro` source. See the [development checks](development.md#javascript-and-typescript-quality).
 
 Record the failing behavior, evidence, and proposed alternative when an implementation blocker requires changing an approved technology.
 
