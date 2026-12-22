@@ -25,6 +25,8 @@ pub(crate) struct Pastes {
     ended: Option<Instant>,
     /// Lowercase characters of the keys that are down.
     held: HashSet<char>,
+    /// Releases whose character matched none of the held keys.
+    unmatched: usize,
 }
 
 impl Pastes {
@@ -48,6 +50,12 @@ impl Pastes {
                 Some(key) => Event::Key(without_alt_gr(key)),
                 None => return,
             },
+            Event::FocusGained | Event::FocusLost => {
+                // Keys released in another window never report it here.
+                self.held.clear();
+                self.unmatched = 0;
+                event
+            }
             event => event,
         };
         match event {
@@ -75,16 +83,19 @@ impl Pastes {
             }
             return Some(key);
         }
-        if self.held.remove(&ch) {
-            return None;
+        if self.held.is_empty() {
+            key.kind = KeyEventKind::Press;
+            return (!ch.is_ascii() && key.modifiers.is_empty()).then_some(key);
         }
-        if !self.held.is_empty() || ch.is_ascii() || !key.modifiers.is_empty() {
+        if !self.held.remove(&ch) {
             // Letting go of Shift or AltGr first changes the character of the released key.
-            self.held.clear();
-            return None;
+            self.unmatched += 1;
         }
-        key.kind = KeyEventKind::Press;
-        Some(key)
+        if self.unmatched >= self.held.len() {
+            self.held.clear();
+            self.unmatched = 0;
+        }
+        None
     }
 
     /// Ends the burst, because no other key followed it in time.
@@ -235,6 +246,39 @@ mod tests {
             pastes.end(Instant::now());
             assert_eq!(events(&mut pastes), [key(KeyCode::Char(pressed))]);
         }
+    }
+
+    #[test]
+    fn overlapping_keys_type_each_character_once() {
+        for (first, released, second) in [('(', '8', 'ä'), ('2', 'é', 'ù'), ('ł', 'l', 'ą')] {
+            for order in [[released, second], [second, released]] {
+                let mut pastes = Pastes::default();
+                pastes.push(key(KeyCode::Char(first)), Instant::now());
+                pastes.push(key(KeyCode::Char(second)), Instant::now());
+                for ch in order {
+                    pastes.push(release(ch), Instant::now());
+                }
+                // All keys are up again, so a release alone is text.
+                pastes.push(release('→'), Instant::now());
+                pastes.end(Instant::now());
+                assert_eq!(
+                    events(&mut pastes),
+                    [Event::Paste(format!("{first}{second}→"))],
+                    "released {order:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_lost_with_the_focus_hides_no_character() {
+        let mut pastes = Pastes::default();
+        pastes.push(key(KeyCode::Char('k')), Instant::now());
+        for event in [Event::FocusLost, Event::FocusGained, release('→')] {
+            pastes.push(event, Instant::now());
+        }
+        pastes.end(Instant::now());
+        assert_eq!(events(&mut pastes).last(), Some(&key(KeyCode::Char('→'))));
     }
 
     #[test]
