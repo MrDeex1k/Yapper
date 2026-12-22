@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --env-file=.env scripts/dev.ts",
     "build": "node scripts/tasks.ts build",
-    "test": "node scripts/tasks.ts test",
+    "test": "pnpm test:scripts && node scripts/tasks.ts test",
     "typecheck": "pnpm typecheck:scripts && node scripts/tasks.ts typecheck",
     "typecheck:scripts": "bun check --no-script -p tsconfig.scripts.json",
     "lint": "bun lint --deny-warnings .",
@@ -18,6 +18,7 @@
     "ops": "node scripts/operations.ts",
     "setup:dev": "node scripts/setup-dev.ts",
     "migrate:auth": "bun --env-file=.env apps/auth/src/migrate.ts",
+    "test:scripts": "node --test \"scripts/*.test.ts\"",
     "test:server": "node --env-file=.env scripts/test-server.ts",
     "generate:api": "node scripts/check-contract.ts --write",
     "check:api": "node scripts/check-contract.ts",

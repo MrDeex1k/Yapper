@@ -21,6 +21,7 @@ import { setImmediate } from "node:timers/promises";
 import { connect } from "node:tls";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import { nextAlert, parseState, type CheckState, type Problem } from "./check-state.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const { values, positionals } = parseArgs({
@@ -646,7 +647,6 @@ async function scheduledBackup(directory: string, keep: number, recipient?: stri
   if (expired.length > 0) console.info("Removed " + expired.length + " expired backups");
 }
 
-type Problem = { key: string; message: string };
 const DAY = 24 * 60 * 60 * 1000;
 const CERTIFICATE_WARNING_DAYS = 14;
 const MIN_FREE_FRACTION = 0.1;
@@ -779,6 +779,7 @@ async function check(backups: string | undefined, maxAgeHours: number) {
   };
   const lock = statSync(operatorLock, { throwIfNoEntry: false });
   // Maintenance stops services on purpose. A lock left behind is a problem of its own.
+  const skipped = lock ? ["service", "readiness", "certificate"] : [];
   if (!lock) await inspect("service", serviceProblems);
   else if (Date.now() - lock.mtimeMs > 60 * 60 * 1000)
     problems.push({
@@ -790,32 +791,28 @@ async function check(backups: string | undefined, maxAgeHours: number) {
   if (backups) await inspect("backup", () => backupProblems(backups, maxAgeHours));
   for (const { message } of problems) console.error(message);
   if (problems.length > 0) process.exitCode = 1;
-  else console.info("All checks passed.");
+  else if (skipped.length === 0) console.info("All checks passed.");
+  if (skipped.length > 0)
+    console.info("Maintenance is running. Skipped checks: " + skipped.join(", ") + ".");
   const url = process.env.YAPPER_ALERT_URL;
-  if (url) await sendAlert(url, problems);
+  if (url) await sendAlert(url, problems, skipped);
 }
 
-async function sendAlert(url: string, problems: Problem[]) {
+async function sendAlert(url: string, problems: Problem[], skipped: string[]) {
   // Report a change at once and repeat an unresolved problem daily.
   const statePath = join(
     process.env.STATE_DIRECTORY ?? tmpdir(),
     "yapper-check-" + (process.getuid?.() ?? "host") + "-" + project + ".json",
   );
-  let previous: { keys: string; sentAt: number } = { keys: "", sentAt: 0 };
+  let previous: CheckState = { problems: [], sentAt: 0 };
   try {
-    previous = JSON.parse(readFileSync(statePath, "utf8")) as typeof previous;
+    previous = parseState(readFileSync(statePath, "utf8"));
   } catch {
     // The first run has no state.
   }
-  const keys = problems
-    .map(({ key }) => key)
-    .toSorted()
-    .join("\n");
-  if (keys === previous.keys && (keys === "" || Date.now() - previous.sentAt < DAY)) return;
-  const lines = problems.map(({ message }) => "- " + message);
-  const text = lines.length
-    ? "Yapper (" + project + ") needs attention:\n" + lines.join("\n")
-    : "Yapper (" + project + "): all checks pass again.";
+  const alert = nextAlert(previous, problems, skipped, Date.now());
+  if (!alert) return;
+  const text = "Yapper (" + project + ")" + alert.text;
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -828,7 +825,7 @@ async function sendAlert(url: string, problems: Problem[]) {
     // The URL can carry a token, so it stays out of the output.
     throw new Error("The alert could not be delivered");
   }
-  writeFileSync(statePath, JSON.stringify({ keys, sentAt: Date.now() }), { mode: 0o600 });
+  writeFileSync(statePath, JSON.stringify(alert.state), { mode: 0o600 });
 }
 
 type Probe = { ready?: boolean } & Record<string, unknown>;
