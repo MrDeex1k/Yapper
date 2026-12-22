@@ -1824,6 +1824,62 @@
         }
       }
     },
+    "/api/v1/channels/{id}/read": {
+      "post": {
+        "operationId": "markRead",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageSaved"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadInput"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/message-retention": {
       "get": {
         "operationId": "messageRetention",
@@ -2210,6 +2266,38 @@
           },
           {
             "type": "object",
+            "description": "This participant read a channel on some device. Only their own streams receive it.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "channel.read"
+              },
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "channelId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "sequence": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "The last message that counts as read."
+                  }
+                },
+                "required": ["channelId", "sequence"]
+              }
+            },
+            "required": ["version", "type", "payload"]
+          },
+          {
+            "type": "object",
             "description": "Categories or channels changed.",
             "additionalProperties": false,
             "properties": {
@@ -2249,6 +2337,19 @@
             "required": ["version", "type", "payload"]
           }
         ]
+      },
+      "ReadInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "The newest message that the participant has seen in the channel."
+          }
+        },
+        "required": ["sequence"]
       },
       "SetupInput": {
         "type": "object",
@@ -2318,9 +2419,17 @@
           },
           "account": {
             "type": "boolean"
+          },
+          "unread": {
+            "type": "array",
+            "description": "Text channels with messages from other people that this participant has not read on any device.",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         },
-        "required": ["participant", "channels", "categories", "account"]
+        "required": ["participant", "channels", "categories", "account", "unread"]
       },
       "History": {
         "type": "object",

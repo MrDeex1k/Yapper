@@ -36,6 +36,14 @@
   },
   {
     "version": 1,
+    "type": "channel.read",
+    "payload": {
+      "channelId": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a01",
+      "sequence": 41
+    }
+  },
+  {
+    "version": 1,
     "type": "catalog.changed",
     "payload": {}
   },

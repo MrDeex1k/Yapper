@@ -485,6 +485,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/channels/{id}/read": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["markRead"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/message-retention": {
     parameters: {
       query?: never;
@@ -637,6 +653,21 @@ export interface components {
           /** @constant */
           version: 1;
           /** @constant */
+          type: "channel.read";
+          payload: {
+            /** Format: uuid */
+            channelId: string;
+            /**
+             * Format: int64
+             * @description The last message that counts as read.
+             */
+            sequence: number;
+          };
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
           type: "catalog.changed";
           payload: Record<string, never>;
         }
@@ -647,6 +678,13 @@ export interface components {
           type: "members.changed";
           payload: Record<string, never>;
         };
+    ReadInput: {
+      /**
+       * Format: int64
+       * @description The newest message that the participant has seen in the channel.
+       */
+      sequence: number;
+    };
     SetupInput: {
       token: string;
       username: string;
@@ -668,6 +706,8 @@ export interface components {
       channels: components["schemas"]["Channel"][];
       categories: components["schemas"]["Category"][];
       account: boolean;
+      /** @description Text channels with messages from other people that this participant has not read on any device. */
+      unread: string[];
     };
     History: {
       messages: components["schemas"]["Message"][];
@@ -2102,6 +2142,41 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["EmptyInput"];
+      };
+    };
+    responses: {
+      /** @description Success. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MessageSaved"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  markRead: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReadInput"];
       };
     };
     responses: {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -79,6 +80,25 @@ func allowRequest(w http.ResponseWriter, limit *requestLimit, key string, perMin
 // server's write timeout.
 const requestTimeout = 12 * time.Second
 
+// traffic counts public API requests since the server started.
+type traffic struct {
+	started                                 time.Time
+	requests, rejected, limited, failed, ms atomic.Int64
+}
+
+func (t *traffic) record(status int, took time.Duration) {
+	t.requests.Add(1)
+	t.ms.Add(took.Milliseconds())
+	switch {
+	case status >= 500:
+		t.failed.Add(1)
+	case status == http.StatusTooManyRequests:
+		t.limited.Add(1)
+	case status >= 400:
+		t.rejected.Add(1)
+	}
+}
+
 type loggedResponse struct {
 	http.ResponseWriter
 	status int
@@ -111,6 +131,10 @@ func (a *CommunityAPI) serveRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	logged := &loggedResponse{ResponseWriter: w}
 	a.mux.ServeHTTP(logged, r)
+	// An event stream lasts as long as its client, which says nothing about the server.
+	if r.URL.Path != eventsPath {
+		a.traffic.record(logged.status, time.Since(started))
+	}
 	switch {
 	case logged.status == http.StatusServiceUnavailable:
 		// A client that went away also cancels its database and AUTH calls.
@@ -160,8 +184,9 @@ func (a *CommunityAPI) diagnostics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	var grants int
+	var databaseBytes int64
 	services := a.readiness(ctx)
-	if a.store.Pool.QueryRow(ctx, "SELECT count(*) FROM media_sessions WHERE NOT revoked").Scan(&grants) != nil {
+	if a.store.Pool.QueryRow(ctx, "SELECT count(*),pg_database_size(current_database()) FROM media_sessions WHERE NOT revoked").Scan(&grants, &databaseBytes) != nil {
 		services.Database, services.Ready = false, false
 	}
 	pool := a.store.Pool.Stat()
@@ -176,6 +201,15 @@ func (a *CommunityAPI) diagnostics(w http.ResponseWriter, r *http.Request) {
 		PoolWaitedAcquires   int64 `json:"poolWaitedAcquires"`
 		PoolCanceledAcquires int64 `json:"poolCanceledAcquires"`
 		PoolAcquireWaitMs    int64 `json:"poolAcquireWaitMs"`
+		DatabaseBytes        int64 `json:"databaseBytes"`
+		UptimeSeconds        int64 `json:"uptimeSeconds"`
+		Requests             int64 `json:"requests"`
+		RejectedRequests     int64 `json:"rejectedRequests"`
+		LimitedRequests      int64 `json:"limitedRequests"`
+		FailedRequests       int64 `json:"failedRequests"`
+		RequestMs            int64 `json:"requestMs"`
 	}{services, streams, grants, pool.AcquireCount(), pool.EmptyAcquireCount(),
-		pool.CanceledAcquireCount(), pool.EmptyAcquireWaitTime().Milliseconds()})
+		pool.CanceledAcquireCount(), pool.EmptyAcquireWaitTime().Milliseconds(), databaseBytes,
+		int64(time.Since(a.traffic.started).Seconds()), a.traffic.requests.Load(), a.traffic.rejected.Load(),
+		a.traffic.limited.Load(), a.traffic.failed.Load(), a.traffic.ms.Load()})
 }

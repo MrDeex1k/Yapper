@@ -37,6 +37,8 @@ func TestServerSendsTheSharedEventExamples(t *testing.T) {
 			sent = encodeExample[community.CreatedMessage](t, example.Type, payload)
 		case "messages.changed":
 			sent = encodeExample[messagesChangedPayload](t, example.Type, payload)
+		case "channel.read":
+			sent = encodeExample[channelReadPayload](t, example.Type, payload)
 		case "catalog.changed", "members.changed":
 			sent = encodeExample[struct{}](t, example.Type, payload)
 		default:
@@ -54,8 +56,8 @@ func TestServerSendsTheSharedEventExamples(t *testing.T) {
 			t.Errorf("%s: sent %s, example %s", example.Type, sent, expected)
 		}
 	}
-	if len(seen) != 6 {
-		t.Fatalf("examples cover %d event types, want 6", len(seen))
+	if len(seen) != 7 {
+		t.Fatalf("examples cover %d event types, want 7", len(seen))
 	}
 }
 

@@ -19,6 +19,7 @@ The initial acceptance workload is 100 stored participant identities/accounts, 3
 - Losing client data creates a new guest identity. Reusing the same nickname does not restore message ownership or permissions. The application explains this limitation.
 - Identity transfer, guest recovery, and linking a guest to a registered account are later features. Store identity references so those features can be added without rewriting message authorship.
 - Each server defaults to invitation-only admission. The owner can enable open admission, allowing anyone with the address to join.
+- The server removes a guest identity after 400 days without a visit, which is longer than its cookie lasts, unless that guest wrote a message, is banned, or appears in the audit log. It removes an ended invitation after 30 days.
 - Invitations are links/codes with optional expiration, usage limits, and revocation. Existing membership and invitation validity are separate concepts: revoking an invitation stops new admission; removing an existing participant requires moderation.
 
 ## Roles and administration

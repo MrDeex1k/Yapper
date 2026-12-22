@@ -21,6 +21,11 @@ type messagesChangedPayload struct {
 	ChannelID string `json:"channelId"`
 }
 
+type channelReadPayload struct {
+	ChannelID string `json:"channelId"`
+	Sequence  int64  `json:"sequence"`
+}
+
 func encodeEvent(kind string, payload any) ([]byte, error) {
 	return json.Marshal(event{Version: 1, Type: kind, Payload: payload})
 }

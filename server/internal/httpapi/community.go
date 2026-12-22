@@ -65,6 +65,7 @@ type CommunityAPI struct {
 	purge        chan struct{} // wakes the maintenance worker after a channel deletion
 	guestLimit   requestLimit
 	messageLimit requestLimit
+	traffic      traffic
 }
 
 const eventsPath = "/api/v1/events"
@@ -78,6 +79,7 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 		return nil, errors.New("setup token and expiry required")
 	}
 	a := &CommunityAPI{store: store, verifier: verifier, auth: auth, config: config, mux: http.NewServeMux(), tickets: map[string]ticket{}, streams: map[*stream]struct{}{}, purge: make(chan struct{}, 1)}
+	a.traffic.started = time.Now()
 	a.mux.HandleFunc("POST /api/v1/voice/grant", a.voiceGrant)
 	a.mux.HandleFunc("POST /api/v1/voice/leave", a.voiceLeave)
 	if config.Media != nil {
@@ -320,13 +322,18 @@ func (a *CommunityAPI) me(w http.ResponseWriter, r *http.Request) {
 		resultError(w, err)
 		return
 	}
+	unread, err := a.store.UnreadChannels(r.Context(), p.participant.ID)
+	if err != nil {
+		resultError(w, err)
+		return
+	}
 	// Guests cannot sign in again, so every start extends the life of their identity.
 	if p.account == nil {
 		if cookie, err := r.Cookie(a.cookieName()); err == nil {
 			a.setGuestCookie(w, cookie.Value)
 		}
 	}
-	writeJSON(w, 200, currentUser{Participant: p.participant, Account: p.account != nil, Catalog: catalog})
+	writeJSON(w, 200, currentUser{Participant: p.participant, Account: p.account != nil, Catalog: catalog, Unread: unread})
 }
 func (a *CommunityAPI) history(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.require(w, r); !ok {
@@ -555,7 +562,11 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-func (a *CommunityAPI) broadcast(kind string, payload any) {
+func (a *CommunityAPI) broadcast(kind string, payload any) { a.publish(kind, payload, "") }
+
+// publish sends an event to the streams of one participant, or to everyone when the
+// participant is empty.
+func (a *CommunityAPI) publish(kind string, payload any, participant string) {
 	data, err := encodeEvent(kind, payload)
 	if err != nil {
 		return
@@ -563,6 +574,9 @@ func (a *CommunityAPI) broadcast(kind string, payload any) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for s := range a.streams {
+		if participant != "" && s.who.participant.ID != participant {
+			continue
+		}
 		select {
 		case s.queue <- data:
 		default:

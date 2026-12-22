@@ -69,6 +69,8 @@ After the initial page, fetch `/channels/{id}/messages/changes?after={revision}`
 
 `message.created` carries the whole message and `previousRevision`, the revision of the channel's last change before it. A client whose known revision equals `previousRevision` adds the message and advances to its `revision` without a request. In every other case, including an older server that omits the field, it reads the changes. A response that was already on its way must not move the known revision back.
 
+`me.unread` lists the text channels with messages from other people after the participant's last read position. `POST /channels/{id}/read` with `{"sequence": n}` moves that position. It never moves back or past the newest message, and it returns `200 {"saved":true}` when nothing changed. The other sessions of the same participant receive `channel.read` with `channelId` and `sequence`, and clear their mark when they hold nothing newer. No other participant can see a read position.
+
 Read older pages and changes in sequence to prevent a stale page from resurrecting a deletion. The feed collapses multiple changes to the same message into its latest state.
 
 Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the last read revision. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and sends. Edits preserve the message ID and creation sequence. In a writable channel, an identical send retry after an edit returns the current message with the original ID. A retry after message deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -182,6 +183,33 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 	if _, event, err := ws.Read(ctx); err != nil || !bytes.Contains(event, []byte(`"type":"catalog.changed"`)) {
 		t.Fatalf("catalog invalidation=%s, %v", event, err)
 	}
+	t.Run("a read channel is announced to the reader only", func(t *testing.T) {
+		channels, err := store.Channels(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := channels[slices.IndexFunc(channels, func(c community.Channel) bool { return c.Kind == "text" })].ID
+		message, _, err := store.Send(t.Context(), owner.ID, text, uuid.New().String(), "hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.publish("channel.read", channelReadPayload{ChannelID: text, Sequence: 1}, owner.ID)
+		// The second request changes nothing, so it announces nothing.
+		for range 2 {
+			res, data := request("/api/v1/channels/"+text+"/read", map[string]int64{"sequence": message.Sequence}, cookie, origin)
+			if res.StatusCode != 200 {
+				t.Fatalf("read=%d %s", res.StatusCode, data)
+			}
+		}
+		api.broadcast("members.changed", struct{}{})
+		want := fmt.Sprintf(`{"channelId":"%s","sequence":%d}`, text, message.Sequence)
+		if _, event, err := ws.Read(ctx); err != nil || !bytes.Contains(event, []byte(want)) {
+			t.Fatalf("read event=%s, %v, want %s", event, err, want)
+		}
+		if _, event, err := ws.Read(ctx); err != nil || !bytes.Contains(event, []byte("members.changed")) {
+			t.Fatalf("next event=%s, %v", event, err)
+		}
+	})
 	t.Run("reading the profile renews the guest cookie", func(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 		r.AddCookie(cookie)
