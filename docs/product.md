@@ -56,7 +56,7 @@ Bans target persistent identities. Optional IP blocking and admission/message ra
 
 The first release includes voice channels, microphone/device selection where supported by the platform, per-participant volume, self-mute, deafen, speaking indicators, foreground push-to-talk, and reconnect after short network interruptions.
 
-Clients remember the selected devices, push-to-talk, and the volume set for each person on that device. A remembered device that is not connected is replaced with the system default for that call.
+Clients remember the selected devices, push-to-talk, and the volume set for each person on that device. A remembered device that is not connected is replaced with the system default for that call. On phones the system chooses the audio device when a call starts, and a person can change it during the call. Android also offers an automatic choice that returns this decision to the system.
 
 A microphone that was on continuously returns by itself when the connection comes back within ten seconds. It stays off after a longer gap, a forced mute, deafen, or a new voice grant, and in push-to-talk mode.
 

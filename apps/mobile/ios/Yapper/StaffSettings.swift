@@ -30,7 +30,6 @@ struct StaffSettings: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let error { Text(t(error)).foregroundStyle(danger) }
                     if let channel {
                         if let current = model.state.membership?.channels.first(where: { $0.id == channel.id }) {
                             staffRow(StaffItem(title: current.name, detail: "", actions: model.client.channelStaffActions(channel: current, locale: model.language)))
@@ -78,6 +77,7 @@ struct StaffSettings: View {
                                 Text(t("forcedMuteScope"))
                             }
                             if pending.key == "resetPassword" { Text(t("passwordResetNotice")) }
+                            if let error { Text(t(error)).foregroundStyle(danger) }
                             if pending.key == "moveCategory" {
                                 Button(t("uncategorized")) { submit(pending, values: [""]) }.frame(minHeight: 44)
                                 ForEach(model.state.membership?.categories ?? [], id: \.id) { category in
@@ -182,23 +182,27 @@ struct StaffSettings: View {
             page = nil
         } else {
             inputs = action.fields.map(\.value)
+            error = nil
             pending = action
         }
     }
 
     private func submit(_ option: StaffOption, values: [String]) {
         model.client.applyStaff(option: option, values: values) { result in
-            error = result.error
-            invitationAfterDismissal = result.value
-            pending = nil
             if result.error == "voiceTargetGone" {
                 page = StaffPage(items: [], error: "voiceTargetGone")
-                error = nil
-            } else if result.error == nil { page = nil }
+            } else if let problem = result.error {
+                // The form stays open with the entered values, so the user can correct them.
+                error = problem
+                return
+            } else { page = nil }
+            invitationAfterDismissal = result.value
+            pending = nil
         }
     }
 
     private func showInvitation() {
+        error = nil
         invitation = invitationAfterDismissal
         invitationAfterDismissal = nil
     }

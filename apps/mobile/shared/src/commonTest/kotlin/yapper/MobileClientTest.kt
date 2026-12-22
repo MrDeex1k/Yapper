@@ -540,6 +540,76 @@ class MobileClientTest {
     }
 
     @Test
+    fun messagesInOtherChannelsStayMarkedUntilTheyAreOpened() = runTest {
+        val backend = TwoChannels()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        backend.fixture.onEvents = { notify ->
+            notify(Event(1, "ready"))
+            for (event in events) notify(event)
+        }
+        fun message(channel: String, author: String) = events.trySend(Event(1, "message.created", buildJsonObject {
+            put("channelId", channel)
+            put("authorId", author)
+        }))
+        val client = backend.client(testScheduler)
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            message("alternate", "user-1")
+            message("general", "user-2")
+            events.trySend(Event(1, "messages.changed", buildJsonObject { put("channelId", "alternate") }))
+            runCurrent()
+            assertEquals(emptySet(), client.state.unread)
+            message("alternate", "user-2")
+            runCurrent()
+            assertEquals(setOf("alternate"), client.state.unread)
+            client.select(requireNotNull(client.state.membership).channels.last())
+            runCurrent()
+            assertEquals(emptySet(), client.state.unread)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun savedSessionIsReadTogetherWithTheServerDescription() = runTest {
+        val backend = Fixture()
+        val description = CompletableDeferred<Unit>()
+        val paths = mutableListOf<String>()
+        backend.intercept = { path ->
+            paths += path
+            if (path == "/api/v1/state") description.await()
+            null
+        }
+        // Without "ready" nothing reads the membership again.
+        backend.onEvents = { awaitCancellation() }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals(setOf("/api/v1/state", "/api/v1/me"), paths.toSet())
+            assertNull(client.state.membership)
+            description.complete(Unit)
+            runCurrent()
+            assertEquals("user-1", client.state.membership?.participant?.id)
+            assertEquals(1, paths.count { it == "/api/v1/me" })
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun earlyMembershipFailureDoesNotReplaceTheServerFailure() = runTest {
+        val backend = Fixture()
+        backend.intercept = { path ->
+            if (path == "/api/v1/me") throw ServerError("access_denied", 401)
+            if (path == "/api/v1/state") Reply("""{"name":"Yapper","configured":false,"openAdmission":true}""") else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals("setup_required", client.state.error)
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun historyFailureKeepsTheConnectionAndRetries() = runTest {
         val backend = TwoChannels()
         var failing = true

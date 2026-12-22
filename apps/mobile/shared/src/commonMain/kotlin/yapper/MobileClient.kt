@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -141,6 +142,28 @@ class MobileClient internal constructor(
     private suspend fun open(address: String) {
         unreachableServer = null
         val origin = serverOrigin(address, debugLoopback)
+        val saved = savedSessions(origin)
+        coroutineScope {
+            // A returning person waits for one round trip instead of two.
+            val early = saved.firstOrNull()?.let { async { attemptMembership(it) } }
+            open(origin, saved) { early?.await() }
+        }
+    }
+
+    private fun savedSessions(origin: String) = listOf("staff" to true, "guest" to false).mapNotNull { (kind, isAccount) ->
+        store.readSecret("$kind:$origin")?.takeIf(::validCredential)?.let { Session(origin, isAccount, it) }
+    }
+
+    /** Keeps the failure as a value, because it must not end the request for the server's description. */
+    private suspend fun attemptMembership(authenticated: Session): Result<Membership> = try {
+        Result.success(readMembership(authenticated))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
+
+    private suspend fun open(origin: String, saved: List<Session>, early: suspend () -> Result<Membership>?) {
         val installation = wire.decodeFromString<Installation>(transport.request(origin, "/api/v1/state").body)
         if (!installation.configured) throw ServerError("setup_required")
         resetSession()
@@ -148,14 +171,10 @@ class MobileClient internal constructor(
         remember(origin, installation.name)
         store.saveSetting(LAST_SERVER, origin)
 
-        val savedAccount = store.readSecret("staff:$origin")
-        val savedGuest = store.readSecret("guest:$origin")
-        for ((value, isAccount) in listOf(savedAccount to true, savedGuest to false)) {
-            if (value == null) continue
-            if (!validCredential(value)) continue
-            session = Session(origin, isAccount, value)
+        for ((index, candidate) in saved.withIndex()) {
+            session = candidate
             try {
-                activate()
+                activate((if (index == 0) early() else null)?.getOrThrow() ?: readMembership(candidate))
                 break
             } catch (failure: CancellationException) {
                 throw failure
@@ -169,7 +188,7 @@ class MobileClient internal constructor(
                 if (failure.code in setOf("participant_banned", "ip_blocked") ||
                     failure.status !in setOf(401, 403)
                 ) throw failure
-                if (isAccount && failure.status == 401) store.removeSecret("staff:$origin")
+                if (candidate.staff && failure.status == 401) store.removeSecret("staff:$origin")
             }
         }
     }
@@ -206,7 +225,7 @@ class MobileClient internal constructor(
         if (!validCredential(secret)) throw ServerError("access_denied")
         session = Session(origin, staff, secret)
         val saved = store.saveSecret("${if (staff) "staff" else "guest"}:$origin", secret)
-        activate()
+        activate(readMembership(currentSession()))
         if (!saved) set(state.copy(error = "session_not_saved"))
     }
 
@@ -242,8 +261,10 @@ class MobileClient internal constructor(
                 ).token.also { authenticated.accountToken = it to TimeSource.Monotonic.markNow() }
         }
 
-    private suspend fun activate() {
-        val member = wire.decodeFromString<Membership>(request("/api/v1/me"))
+    private suspend fun readMembership(authenticated: Session): Membership =
+        wire.decodeFromString(request("/api/v1/me", authenticated = authenticated))
+
+    private fun activate(member: Membership) {
         set(state.copy(membership = member))
         show(member.defaultTextChannel())
         attempt = 0
@@ -328,7 +349,11 @@ class MobileClient internal constructor(
             "catalog.changed", "members.changed" -> refreshMember()
             "message.created", "messages.changed" -> {
                 val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull
-                if (channelId == null || channelId == state.channel?.id) syncChat()
+                if (channelId == null || channelId == state.channel?.id) return syncChat()
+                val authorId = event.payload["authorId"]?.jsonPrimitive?.contentOrNull
+                if (event.type == "message.created" && authorId != state.membership?.participant?.id) {
+                    set(state.copy(unread = state.unread + channelId))
+                }
             }
         }
     }
@@ -406,7 +431,7 @@ class MobileClient internal constructor(
         val authenticated = session ?: return
         authenticated.membershipLock.withLock {
             if (session !== authenticated) return
-            val next = wire.decodeFromString<Membership>(request("/api/v1/me", authenticated = authenticated))
+            val next = readMembership(authenticated)
             if (session !== authenticated) return
             val selected = state.channel?.id
             val channel = next.channels.find { it.id == selected && it.kind == "text" } ?: next.defaultTextChannel()
@@ -430,7 +455,7 @@ class MobileClient internal constructor(
             if (histories.size > KEPT_HISTORIES) histories.remove(histories.keys.first())
         }
         set(state.copy(channel = channel, messages = next?.messages, hasOlder = next != null && next.before != 0L,
-            loadingOlder = false))
+            loadingOlder = false, unread = if (channel == null) state.unread else state.unread - channel.id))
         syncChat()
     }
 
@@ -760,7 +785,8 @@ class MobileClient internal constructor(
         history?.cancel()
         history = null
         histories.clear()
-        set(state.copy(membership = null, channel = null, messages = null, hasOlder = false, voice = null, connected = false,
+        set(state.copy(membership = null, channel = null, messages = null, hasOlder = false, unread = emptySet(),
+            voice = null, connected = false,
             connectionProblem = null, sending = false, loadingOlder = false, joiningVoice = false))
     }
 

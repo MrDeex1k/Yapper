@@ -104,6 +104,8 @@ data class MobileState(
     val channel: Channel? = null,
     val messages: List<Message>? = null,
     val hasOlder: Boolean = false,
+    /** Channels with messages that arrived while the person was elsewhere. */
+    val unread: Set<String> = emptySet(),
     val savedServers: List<SavedServer> = emptyList(),
     val voice: VoiceState? = null,
     val connected: Boolean = false,

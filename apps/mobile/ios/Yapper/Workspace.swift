@@ -172,6 +172,7 @@ struct Workspace: View {
                 .foregroundStyle(muted).padding(.leading, 10).padding(.top, 4)
             ForEach(channels, id: \.id) { channel in
                 let active = channel.id == state.channel?.id || channel.id == state.voice?.channel.id
+                let unread = state.unread.contains(channel.id)
                 HStack(spacing: 4) {
                 Button {
                     if voice { model.joinVoice(channel) }
@@ -184,8 +185,10 @@ struct Workspace: View {
                     HStack(spacing: 10) {
                         Image(systemName: voice ? "speaker.wave.2" : "number")
                             .yapperFont(.subheadline).foregroundStyle(active ? accent : muted).accessibilityHidden(true)
-                        Text(channel.name).foregroundStyle(active ? foreground : muted).lineLimit(1)
+                        Text(channel.name).fontWeight(unread ? .semibold : nil)
+                            .foregroundStyle(active || unread ? foreground : muted).lineLimit(1)
                         Spacer()
+                        if unread { UnreadMark() }
                         if channel.archived { Text(t("archived")).yapperFont(.caption2).foregroundStyle(muted) }
                     }
                     .padding(.horizontal, 10).frame(minHeight: 44)
@@ -195,6 +198,7 @@ struct Workspace: View {
                 .buttonStyle(.plain)
                 .disabled(state.connectionProblem != nil || voice && state.joiningVoice)
                 .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityValue(unread ? t("unreadMessages") : "")
                 ChannelStaffButton(channel: channel)
                 }
             }
@@ -227,6 +231,13 @@ struct Workspace: View {
 
 #endif
 
+/// The channel row announces the same state in words.
+struct UnreadMark: View {
+    var body: some View {
+        Circle().fill(accent).frame(width: 8, height: 8).accessibilityHidden(true)
+    }
+}
+
 struct Chat: View {
     @EnvironmentObject var model: CommunityModel
     @State private var draft = ""
@@ -246,7 +257,7 @@ struct Chat: View {
             if let channel = state.channel, let messages = state.messages, !messages.isEmpty || state.hasOlder {
                 Timeline(messages: messages, hasOlder: state.hasOlder, loadingOlder: state.loadingOlder || state.connectionProblem != nil,
                          olderTitle: t("loadOlder"), sentCount: sentCount, loadOlder: model.client.loadOlder) {
-                    messageRow($0, channel: channel)
+                    messageRow($0, after: $1, channel: channel)
                 }.id(channel.id)
             } else {
                 empty
@@ -281,6 +292,7 @@ struct Chat: View {
                         .disabled(state.connectionProblem != nil)
                     SymbolButton(symbol: "arrow.right", title: t("send"), color: accent,
                                  enabled: validChatMessage(draft) && mayCompose, action: sendDraft)
+                        .keyboardShortcut(.return, modifiers: .command)
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
         }
@@ -361,7 +373,18 @@ struct Chat: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 20)
     }
 
-    private func messageRow(_ message: Message, channel: Channel) -> some View {
+    /// Starts each day with its date. Dates and times use the reader's time zone.
+    @ViewBuilder private func messageRow(_ message: Message, after previous: Message?, channel: Channel) -> some View {
+        let sent = messageDate(message.createdAt)
+        if let sent, previous.flatMap({ messageDate($0.createdAt) }).map({ Calendar.current.isDate($0, inSameDayAs: sent) }) != true {
+            Text(sent.formatted(Date.FormatStyle(date: .complete, time: .omitted, locale: Locale(identifier: model.language))))
+                .yapperFont(.caption).foregroundStyle(muted).frame(maxWidth: .infinity).padding(.vertical, 6)
+                .accessibilityAddTraits(.isHeader)
+        }
+        messageContent(message, sent: sent, channel: channel)
+    }
+
+    private func messageContent(_ message: Message, sent: Date?, channel: Channel) -> some View {
         let participant = state.membership?.participant
         let own = participant?.id == message.authorId
         let mayDelete = own || ["owner", "moderator"].contains(participant?.role ?? "")
@@ -382,13 +405,13 @@ struct Chat: View {
                     if mayDelete {
                         SymbolButton(symbol: "trash", title: t("deleteMessage"), enabled: actionsAllowed) { confirming = message }
                     }
-                    if let sent = messageDate(message.createdAt) {
+                    if let sent {
                         Text(sent.formatted(.dateTime.hour().minute().locale(Locale(identifier: model.language))))
                             .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1)
                     }
                     if message.editedAt != nil { Text(t("messageEdited")).yapperFont(.caption2).foregroundStyle(muted) }
                 }
-                Text(message.body).yapperFont(.body).textSelection(.enabled)
+                Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -407,7 +430,8 @@ private struct Timeline<Row: View>: View {
     let olderTitle: String
     let sentCount: Int
     let loadOlder: () -> Void
-    @ViewBuilder let row: (Message) -> Row
+    /// Draws a message, given the one before it.
+    @ViewBuilder let row: (Message, Message?) -> Row
     @State private var isAtBottom = true
 
     var body: some View {
@@ -418,9 +442,11 @@ private struct Timeline<Row: View>: View {
                         if hasOlder {
                             Button(olderTitle, action: loadOlder).frame(maxWidth: .infinity, minHeight: 44)
                                 .disabled(loadingOlder)
+                                // Reading upwards continues on its own. The button stays for short histories and retries.
+                                .onAppear { if !isAtBottom && !loadingOlder { loadOlder() } }
                         }
-                        ForEach(messages, id: \.id) { message in
-                            row(message)
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                            VStack(alignment: .leading, spacing: 9) { row(message, index > 0 ? messages[index - 1] : nil) }
                         }
                         Color.clear.frame(height: 1).id("latest")
                             .onAppear { isAtBottom = true }

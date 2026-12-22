@@ -84,6 +84,8 @@ private class Storage(context: Context) : DeviceStore {
     override fun saveSetting(key: String, value: String) { settings.edit().putString(key, value).apply() }
 }
 
+private const val VOLUMES = "voice-volumes"
+private const val KEPT_VOLUMES = 200
 private const val STABLE_CALL_MS = 10_000L
 private const val DRAFT_OWNER = "draftOwner"
 private const val DRAFT_CHANNEL = "draftChannel"
@@ -115,6 +117,9 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         private set
     var audioOutput by mutableStateOf<AudioDevice?>(null)
         private set
+    /** Null while the system chooses the output. */
+    var chosenOutput by mutableStateOf<AudioDevice?>(null)
+        private set
     private var room: Room? = null
     private var grant: VoiceGrant? = null
     private var connection: Job? = null
@@ -124,7 +129,10 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
     private var micCommand: Job? = null
     private var permissionTarget: Pair<String, Long>? = null
     private var audioListener: AudioDeviceChangeListener? = null
-    private val volumes = mutableMapOf<String, Float>()
+    /** The newest change is last. Only people who are not at full volume are listed. */
+    private val volumes = store.readSetting(VOLUMES).orEmpty().lines().mapNotNull { line ->
+        line.substringAfter('=', "").toFloatOrNull()?.let { line.substringBefore('=') to it }
+    }.toMap(LinkedHashMap())
 
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
     private var network: Network? = null
@@ -233,6 +241,8 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
                 if (room === session) {
                     audioDevices = devices
                     audioOutput = selected
+                    // A disconnected device gives the choice back to the system.
+                    if (chosenOutput !in devices) chosenOutput = null
                 }
             }
         }
@@ -372,6 +382,7 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
     fun selectAudio(device: AudioDevice?) {
         try {
             room?.audioSwitchHandler?.selectDevice(device)
+            chosenOutput = device
         } catch (_: Exception) {
             localError = "audio_device_error"
         }
@@ -380,7 +391,10 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
     fun volume(id: String): Float = volumes[id] ?: 1f
 
     fun changeVolume(id: String, level: Float) {
-        volumes[id] = level
+        volumes.remove(id)
+        if (level != 1f) volumes[id] = level
+        if (volumes.size > KEPT_VOLUMES) volumes.remove(volumes.keys.first())
+        store.saveSetting(VOLUMES, volumes.entries.joinToString("\n") { "${it.key}=${it.value}" })
         room?.let { applyParticipantVolume(it, id) }
     }
 
@@ -430,6 +444,7 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         audioListener = null
         audioDevices = emptyList()
         audioOutput = null
+        chosenOutput = null
         session.disconnect()
         session.release()
         if (!willRecover) deafened = false

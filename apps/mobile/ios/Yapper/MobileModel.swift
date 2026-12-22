@@ -73,7 +73,8 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     private var connectedAt: ContinuousClock.Instant?
     private let stableCall = Duration.seconds(10)
     private var recovering = false
-    @Published private var volumes: [String: Double] = [:]
+    /// The newest change is last. Only people who are not at full volume are listed.
+    @Published private var volumes: [PersonVolume] = []
     private let mic = MicrophoneIntent()
     private var micCommand: Task<Void, Never>?
     /// Reasons why others cannot hear this microphone now.
@@ -93,6 +94,8 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         let client = CommunityClient(store: settings, debugLoopback: debugLoopback)
         self.client = client
         state = client.state
+        volumes = settings.readSetting(key: Self.volumesKey)
+            .flatMap { try? JSONDecoder().decode([PersonVolume].self, from: Data($0.utf8)) } ?? []
         language = settings.readSetting(key: "locale")
             ?? (Locale.current.language.languageCode?.identifier == "pl" ? "pl" : "en")
         super.init()
@@ -289,10 +292,22 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         refreshVoice(room)
     }
 
-    func volume(_ id: String) -> Double { volumes[id] ?? 1 }
+    private struct PersonVolume: Codable {
+        let id: String
+        let level: Double
+    }
+
+    private static let volumesKey = "voiceVolumes"
+    private static let keptVolumes = 200
+
+    func volume(_ id: String) -> Double { volumes.first { $0.id == id }?.level ?? 1 }
 
     func changeVolume(_ id: String, _ level: Double) {
-        volumes[id] = level
+        let others = volumes.filter { $0.id != id }
+        volumes = level == 1 ? others : (others + [PersonVolume(id: id, level: level)]).suffix(Self.keptVolumes)
+        if let data = try? JSONEncoder().encode(volumes) {
+            store.saveSetting(key: Self.volumesKey, value: String(decoding: data, as: UTF8.self))
+        }
         if let room { applyParticipantVolume(room, target: id) }
     }
 
