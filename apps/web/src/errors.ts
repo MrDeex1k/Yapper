@@ -1,16 +1,37 @@
 import { messages, type Locale } from "@yapper/i18n";
+import type { ErrorCode } from "@yapper/api";
 import { APIError } from "./api";
+
+// Every code of the contract has a message. A new code fails type checking here.
+const codes = {
+  login_failed: "errorLogin",
+  access_denied: "errorAccess",
+  channel_archived: "errorChannelArchived",
+  conflict: "errorConflict",
+  invalid_invitation: "errorInvitation",
+  invalid_message: "errorMessage",
+  invalid_nickname: "errorNickname",
+  invalid_request: "errorInvalid",
+  ip_blocked: "addressBlocked",
+  ip_unavailable: "addressUnavailable",
+  media_unavailable: "errorMedia",
+  message_gone: "messageGone",
+  not_configured: "errorNotConfigured",
+  origin_denied: "errorOrigin",
+  participant_banned: "participantBanned",
+  request_too_large: "errorTooLarge",
+  service_unavailable: "errorUnavailable",
+  setup_denied: "errorSetup",
+  try_later: "errorRateLimit",
+  unauthorized: "errorAccess",
+  unsupported_media: "errorUnsupportedMedia",
+} satisfies Record<ErrorCode | "login_failed", keyof (typeof messages)["en"]>;
+
 export function errorText(error: unknown, locale: Locale): string {
   const t = messages[locale];
   if (!(error instanceof APIError)) return t.errorUnavailable;
-  if (error.code === "login_failed") return t.errorLogin;
-  if (error.code === "setup_denied") return t.errorSetup;
-  if (error.code === "participant_banned") return t.participantBanned;
-  if (error.code === "ip_blocked") return t.addressBlocked;
-  if (error.code === "ip_unavailable") return t.addressUnavailable;
-  if (error.code === "message_gone") return t.messageGone;
-  if (error.code === "try_later" || error.status === 429) return t.errorRateLimit;
-  if (error.code === "conflict") return t.errorConflict;
+  if (Object.hasOwn(codes, error.code)) return t[codes[error.code as keyof typeof codes]];
+  if (error.status === 429) return t.errorRateLimit;
   if (error.status === 403 || error.status === 401) return t.errorAccess;
   if (error.status === 400 || error.status === 413 || error.status === 415) return t.errorInvalid;
   return t.errorUnavailable;

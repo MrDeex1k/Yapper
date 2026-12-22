@@ -153,6 +153,30 @@ func (s *Store) ProvisionModerator(ctx context.Context, actor, username string, 
 	return result, err
 }
 
+// ResetPassword replaces the AUTH credential of a registered member. Only the
+// owner may do it, and never for the owner account: that is an operator action.
+func (s *Store) ResetPassword(ctx context.Context, actor, target string, replace func(context.Context, string) error) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := owner(ctx, tx, actor); err != nil {
+			return err
+		}
+		var subject string
+		err := tx.QueryRow(ctx, `SELECT auth_subject FROM participants
+			WHERE id=$1 AND role!='owner' AND auth_subject IS NOT NULL FOR SHARE`, target).Scan(&subject)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrDenied
+		}
+		if err != nil {
+			return err
+		}
+		// Record first: a failed audit write must not leave a replaced password unrecorded.
+		if err := recordModeration(ctx, tx, actor, target, "reset_password", false); err != nil {
+			return err
+		}
+		return replace(ctx, subject)
+	})
+}
+
 type ModeratorAccount struct {
 	Role   string `json:"role"`
 	Banned bool   `json:"banned"`

@@ -112,10 +112,10 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 	if _, err := s.VoiceSession(ctx, session.Identity); !errors.Is(err, ErrDenied) {
 		t.Fatalf("archived session: %v", err)
 	}
-	if _, err := s.StartVoice(ctx, guest, voice.ID, "", "", "", netip.Addr{}, removal); !errors.Is(err, ErrDenied) {
+	if _, err := s.StartVoice(ctx, guest, voice.ID, "", "", "", netip.Addr{}, removal); !errors.Is(err, ErrArchived) {
 		t.Fatalf("archived grant: %v", err)
 	}
-	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "denied"); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "denied"); !errors.Is(err, ErrArchived) {
 		t.Fatalf("archived send: %v", err)
 	}
 	history, err := s.History(ctx, text.ID, 0)

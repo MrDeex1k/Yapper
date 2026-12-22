@@ -103,6 +103,31 @@ func (c *AuthClient) ProvisionModerator(ctx context.Context, username, password 
 	return c.provision(ctx, "/internal/moderators", username, password)
 }
 
+// ReplacePassword sets a new password for a moderator account and ends its sessions.
+func (c *AuthClient) ReplacePassword(ctx context.Context, subject, password string) error {
+	var result struct {
+		Revoked int `json:"revokedSessions"`
+	}
+	return c.post(ctx, "/internal/password", map[string]string{"subject": subject, "password": password}, &result)
+}
+
+// Ready reports whether AUTH answers and can reach its database.
+func (c *AuthClient) Ready(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/readyz", nil)
+	if err != nil {
+		return err
+	}
+	res, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
+	}
+	return nil
+}
+
 func (c *AuthClient) provision(ctx context.Context, path, username, password string) (string, error) {
 	var result struct {
 		Subject string `json:"subject"`

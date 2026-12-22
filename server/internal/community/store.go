@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/netip"
 	"time"
 	"uuid"
@@ -22,6 +23,8 @@ var (
 	ErrConflict      = errors.New("conflict")
 	ErrNotConfigured = errors.New("not configured")
 	ErrKicked        = errors.New("participant kicked")
+	ErrArchived      = fmt.Errorf("channel archived: %w", ErrDenied)
+	ErrInvitation    = fmt.Errorf("invitation not usable: %w", ErrDenied)
 )
 
 //go:embed schema.sql
@@ -141,7 +144,7 @@ func (s *Store) Guest(ctx context.Context, nickname, invite string, address neti
 			return Participant{}, "", e
 		}
 		if tag.RowsAffected() != 1 {
-			return Participant{}, "", ErrDenied
+			return Participant{}, "", ErrInvitation
 		}
 	}
 	p := Participant{ID: uuid.New().String(), Nickname: nickname, Role: "participant"}

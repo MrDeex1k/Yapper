@@ -29,6 +29,9 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		return healthcheck(os.Args[2:])
+	}
 	verifier, err := identity.NewVerifier(os.Getenv("AUTH_ISSUER"), "yapper-api", os.Getenv("AUTH_JWKS_URL"))
 	if err != nil {
 		return err
@@ -134,6 +137,25 @@ func run() error {
 		}
 		return err
 	}
+}
+
+// healthcheck lets the scratch image check itself. It asks only whether the
+// process serves HTTP: a dependency outage must not mark this container unhealthy.
+func healthcheck(args []string) error {
+	target := "http://127.0.0.1:8080"
+	if len(args) != 0 {
+		target = args[0]
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	response, err := client.Get(target + "/internal/live")
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("health check answered %d", response.StatusCode)
+	}
+	return nil
 }
 
 func loadHTTPServerTLS(certFile, keyFile string) (*tls.Config, error) {

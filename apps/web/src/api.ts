@@ -283,6 +283,8 @@ export const api = {
     request<ModerationAudit>("/api/v1/moderation/audit", undefined, signal),
   provisionModerator: (body: ModeratorInput) =>
     request<ModeratorProvisioned>("/api/v1/moderators", body),
+  resetPassword: (id: string, password: string) =>
+    request(`/api/v1/participants/${id}/password`, { password }),
   moderate: (id: string, body: ModerationAction) =>
     request(`/api/v1/participants/${id}/moderate`, body),
 };

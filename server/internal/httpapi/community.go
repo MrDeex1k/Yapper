@@ -60,6 +60,8 @@ type CommunityAPI struct {
 	mu           sync.Mutex
 	tickets      map[string]ticket
 	streams      map[*stream]struct{}
+	closing      bool // guarded by mu
+	serving      sync.WaitGroup
 	guestLimit   requestLimit
 	messageLimit requestLimit
 }
@@ -80,6 +82,10 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	}
 	a.catalogRoutes()
 	a.mux.HandleFunc("GET /api/v1/state", a.state)
+	a.mux.HandleFunc("GET /internal/live", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"live": true})
+	})
+	a.mux.HandleFunc("GET /internal/ready", a.ready)
 	a.mux.HandleFunc("GET /internal/diagnostics", a.diagnostics)
 	a.mux.HandleFunc("POST /api/v1/setup", a.setup)
 	a.mux.HandleFunc("POST /api/v1/guests", a.join)
@@ -103,7 +109,7 @@ func (a *CommunityAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	address := a.clientAddress(r)
-	if a.config.TrustIngress && !address.IsValid() && r.URL.Path != "/internal/diagnostics" {
+	if a.config.TrustIngress && !address.IsValid() && !strings.HasPrefix(r.URL.Path, "/internal/") {
 		fail(w, 403, "access_denied")
 		return
 	}
@@ -133,6 +139,10 @@ func resultError(w http.ResponseWriter, err error) {
 		fail(w, 403, "ip_blocked")
 	case errors.Is(err, community.ErrNoGuestIP):
 		fail(w, 409, "ip_unavailable")
+	case errors.Is(err, community.ErrInvitation):
+		fail(w, 403, "invalid_invitation")
+	case errors.Is(err, community.ErrArchived):
+		fail(w, 403, "channel_archived")
 	case errors.Is(err, community.ErrDenied), errors.Is(err, identity.ErrUnauthorized), errors.Is(err, community.ErrKicked):
 		fail(w, 403, "access_denied")
 	case errors.Is(err, community.ErrConflict), errors.Is(err, identity.ErrAccountConflict):
@@ -377,6 +387,39 @@ func (a *CommunityAPI) issueTicket(w http.ResponseWriter, r *http.Request) {
 
 const kickedCloseCode websocket.StatusCode = 4001
 
+const (
+	// heartbeatInterval is advertised in the ready event. A client that receives
+	// nothing for longer than this can treat the connection as lost.
+	heartbeatInterval = 20 * time.Second
+	heartbeatTimeout  = 10 * time.Second
+	// closeTimeout bounds how long a shutdown waits for closing handshakes.
+	closeTimeout = 3 * time.Second
+)
+
+var (
+	errRestarting = errors.New("server is restarting")
+	heartbeat     = []byte(`{"version":1,"type":"heartbeat"}`)
+)
+
+// keepAlive finds connections that died without a closing handshake.
+func keepAlive(ctx context.Context, conn *websocket.Conn, interval, timeout time.Duration) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			bounded, cancel := context.WithTimeout(ctx, timeout)
+			err := conn.Ping(bounded)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // current checks the session itself: the short-lived token only had to be valid
 // when the ticket was issued.
 func (a *CommunityAPI) current(ctx context.Context, p principal) error {
@@ -437,12 +480,20 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	access, deny := context.WithCancelCause(ctx)
 	defer deny(nil)
 	s := &stream{connection: conn, queue: make(chan []byte, eventQueue), who: t.who, deny: deny, confirmed: confirmed}
-	initial, _ := json.Marshal(map[string]any{"version": 1, "type": "ready", "payload": map[string]bool{"reconcile": true}})
+	initial, _ := json.Marshal(map[string]any{"version": 1, "type": "ready", "payload": map[string]any{
+		"reconcile": true, "heartbeat": int(heartbeatInterval / time.Second),
+	}})
 	s.queue <- initial
-	a.mu.Lock()
-	a.streams[s] = struct{}{}
-	a.mu.Unlock()
-	defer func() { a.mu.Lock(); delete(a.streams, s); a.mu.Unlock() }()
+	if !a.register(s) {
+		_ = conn.Close(websocket.StatusServiceRestart, "restarting")
+		return
+	}
+	defer a.unregister(s)
+	go func() {
+		if err := keepAlive(access, conn, heartbeatInterval, heartbeatTimeout); err != nil {
+			deny(err)
+		}
+	}()
 	// Recheck after registration so a ban racing the handshake cannot escape disconnect.
 	recheck, cancel := context.WithTimeout(ctx, accessCheckTimeout)
 	if err := a.current(recheck, t.who); accessDenied(err) {
@@ -451,6 +502,13 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
+	beat := time.NewTicker(heartbeatInterval)
+	defer beat.Stop()
+	write := func(data []byte) error {
+		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return conn.Write(writeCtx, websocket.MessageText, data)
+	}
 	for {
 		select {
 		case <-access.Done():
@@ -459,10 +517,12 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 			if access.Err() != nil {
 				break
 			}
-			writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err = conn.Write(writeCtx, websocket.MessageText, data)
-			cancel()
-			if err != nil {
+			if write(data) != nil {
+				return
+			}
+		case <-beat.C:
+			// Browsers cannot observe protocol pings, so clients also get an event.
+			if write(heartbeat) != nil {
 				return
 			}
 		case <-timer.C:
@@ -471,8 +531,11 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if access.Err() != nil {
-			if errors.Is(context.Cause(access), community.ErrKicked) {
+			switch cause := context.Cause(access); {
+			case errors.Is(cause, community.ErrKicked):
 				_ = conn.Close(kickedCloseCode, "kicked")
+			case errors.Is(cause, errRestarting):
+				_ = conn.Close(websocket.StatusServiceRestart, "restarting")
 			}
 			return
 		}
@@ -494,12 +557,45 @@ func (a *CommunityAPI) broadcast(kind string, payload any) {
 		}
 	}
 }
-func (a *CommunityAPI) Close() {
+
+// register refuses streams that would outlive a shutdown.
+func (a *CommunityAPI) register(s *stream) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.closing {
+		return false
+	}
+	a.serving.Add(1)
+	a.streams[s] = struct{}{}
+	return true
+}
+
+func (a *CommunityAPI) unregister(s *stream) {
+	a.mu.Lock()
+	delete(a.streams, s)
+	a.mu.Unlock()
+	a.serving.Done()
+}
+
+// Close tells every client that the server restarts and waits for the closing
+// handshakes: http.Server.Shutdown does not wait for upgraded connections.
+func (a *CommunityAPI) Close() {
+	a.mu.Lock()
+	a.closing = true
 	for s := range a.streams {
-		_ = s.connection.CloseNow()
-		delete(a.streams, s)
+		s.deny(errRestarting)
+	}
+	a.mu.Unlock()
+	done := make(chan struct{})
+	go func() { a.serving.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(closeTimeout):
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for s := range a.streams {
+			_ = s.connection.CloseNow()
+		}
 	}
 }
 

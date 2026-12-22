@@ -1476,6 +1476,69 @@
         ]
       }
     },
+    "/api/v1/participants/{id}/password": {
+      "post": {
+        "operationId": "resetPassword",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModerationSaved"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization, moderation, or origin check failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "security": [
+          {
+            "accountJWT": []
+          }
+        ]
+      }
+    },
     "/api/v1/moderation/audit": {
       "get": {
         "operationId": "getModerationAudit",
@@ -1841,7 +1904,29 @@
         "additionalProperties": false,
         "properties": {
           "code": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "access_denied",
+              "channel_archived",
+              "conflict",
+              "invalid_invitation",
+              "invalid_message",
+              "invalid_nickname",
+              "invalid_request",
+              "ip_blocked",
+              "ip_unavailable",
+              "media_unavailable",
+              "message_gone",
+              "not_configured",
+              "origin_denied",
+              "participant_banned",
+              "request_too_large",
+              "service_unavailable",
+              "setup_denied",
+              "try_later",
+              "unauthorized",
+              "unsupported_media"
+            ]
           }
         },
         "required": ["code"]
@@ -2386,7 +2471,8 @@
               "revoke_moderator",
               "provision_moderator",
               "delete_message",
-              "remove_from_voice"
+              "remove_from_voice",
+              "reset_password"
             ]
           },
           "actorId": {
@@ -2546,6 +2632,19 @@
           }
         },
         "minProperties": 1
+      },
+      "PasswordInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 128,
+            "description": "Password length is measured in Unicode code points."
+          }
+        },
+        "required": ["password"]
       }
     },
     "securitySchemes": {

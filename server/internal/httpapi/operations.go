@@ -112,28 +112,59 @@ func (a *CommunityAPI) serveRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type readiness struct {
+	Ready    bool `json:"ready"`
+	Database bool `json:"database"`
+	Auth     bool `json:"auth"`
+	Media    bool `json:"media"`
+}
+
+// readiness checks every service that a user action depends on.
+func (a *CommunityAPI) readiness(ctx context.Context) readiness {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var result readiness
+	var checks sync.WaitGroup
+	checks.Go(func() { result.Database = a.store.Pool.Ping(ctx) == nil })
+	checks.Go(func() { result.Auth = a.auth != nil && a.auth.Ready(ctx) == nil })
+	checks.Go(func() { result.Media = a.config.Media != nil && a.config.Media.Ready(ctx) == nil })
+	checks.Wait()
+	result.Ready = result.Database && result.Auth && result.Media
+	return result
+}
+
+func (r readiness) status() int {
+	if r.Ready {
+		return http.StatusOK
+	}
+	return http.StatusServiceUnavailable
+}
+
+func (a *CommunityAPI) ready(w http.ResponseWriter, r *http.Request) {
+	result := a.readiness(r.Context())
+	writeJSON(w, result.status(), result)
+}
+
 func (a *CommunityAPI) diagnostics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	var grants int
-	ready := a.store.Pool.QueryRow(ctx, "SELECT count(*) FROM media_sessions WHERE NOT revoked").Scan(&grants) == nil
+	services := a.readiness(ctx)
+	if a.store.Pool.QueryRow(ctx, "SELECT count(*) FROM media_sessions WHERE NOT revoked").Scan(&grants) != nil {
+		services.Database, services.Ready = false, false
+	}
 	pool := a.store.Pool.Stat()
 	a.mu.Lock()
 	streams := len(a.streams)
 	a.mu.Unlock()
-	status := http.StatusOK
-	if !ready {
-		status = http.StatusServiceUnavailable
-	}
-	writeJSON(w, status, struct {
-		Ready                bool  `json:"ready"`
-		Database             bool  `json:"database"`
+	writeJSON(w, services.status(), struct {
+		readiness
 		EventStreams         int   `json:"eventStreams"`
 		ActiveGrants         int   `json:"activeGrants"`
 		PoolAcquires         int64 `json:"poolAcquires"`
 		PoolWaitedAcquires   int64 `json:"poolWaitedAcquires"`
 		PoolCanceledAcquires int64 `json:"poolCanceledAcquires"`
 		PoolAcquireWaitMs    int64 `json:"poolAcquireWaitMs"`
-	}{ready, ready, streams, grants, pool.AcquireCount(), pool.EmptyAcquireCount(),
+	}{services, streams, grants, pool.AcquireCount(), pool.EmptyAcquireCount(),
 		pool.CanceledAcquireCount(), pool.EmptyAcquireWaitTime().Milliseconds()})
 }

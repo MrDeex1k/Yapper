@@ -245,6 +245,44 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 			t.Fatalf("accepted %d handshakes on one ticket, want 1", accepted)
 		}
 	})
+	t.Run("a restart is announced and refuses new streams", func(t *testing.T) {
+		restarting, err := NewCommunity(store, nil, nil, CommunityConfig{Origin: origin, SetupToken: strings.Repeat("a", 64), SetupExpires: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"open", "late"} {
+			restarting.tickets[name] = ticket{who: principal{participant: participant}, expires: time.Now().Add(time.Minute)}
+		}
+		endpoint := httptest.NewServer(restarting)
+		defer endpoint.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		dial := func(name string) *websocket.Conn {
+			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(endpoint.URL, "http")+"/api/v1/events", &websocket.DialOptions{HTTPHeader: header, Subprotocols: []string{"yapper.v1", "yapper.ticket." + name}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.CloseNow() })
+			return conn
+		}
+		conn := dial("open")
+		if _, ready, err := conn.Read(ctx); err != nil || !bytes.Contains(ready, []byte(`"heartbeat":20`)) {
+			t.Fatalf("ready=%s, %v", ready, err)
+		}
+		closed := make(chan struct{})
+		go func() { restarting.Close(); close(closed) }()
+		if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusServiceRestart {
+			t.Fatalf("restart close status: %v", err)
+		}
+		select {
+		case <-closed:
+		case <-ctx.Done():
+			t.Fatal("shutdown did not finish")
+		}
+		if _, _, err := dial("late").Read(ctx); websocket.CloseStatus(err) != websocket.StatusServiceRestart {
+			t.Fatalf("a stream opened during shutdown: %v", err)
+		}
+	})
 	staleTicket := issue(t)
 	if !api.applyModeration(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil).WithContext(t.Context()), owner.ID, participant.ID, community.Kick, false) {
 		t.Fatal("kick failed")

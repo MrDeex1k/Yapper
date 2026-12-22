@@ -86,7 +86,7 @@ func TestConcurrentSetupCreatesOneOwner(t *testing.T) {
 func TestAdmissionControls(t *testing.T) {
 	s, owner := configuredStore(t)
 	ctx := t.Context()
-	if _, _, err := s.Guest(ctx, "uninvited", "", netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.Guest(ctx, "uninvited", "", netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("closed admission: %v", err)
 	}
 	if err := s.SetOpenAdmission(ctx, owner.ID, true); err != nil {
@@ -105,7 +105,7 @@ func TestAdmissionControls(t *testing.T) {
 	if restored, err := s.GuestIdentity(ctx, credential, netip.Addr{}); err != nil || restored.ID != guest.ID {
 		t.Fatalf("closing admission removed membership: %v", err)
 	}
-	if _, _, err = s.Guest(ctx, "new guest", "", netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err = s.Guest(ctx, "new guest", "", netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("closed admission allowed new guest: %v", err)
 	}
 
@@ -157,7 +157,7 @@ func TestAdmissionControls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := s.Guest(ctx, "late guest", token, netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.Guest(ctx, "late guest", token, netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("revoked invitation allowed admission: %v", err)
 	}
 }
@@ -191,7 +191,7 @@ func TestInvitationMigrationRetainsLegacyCodes(t *testing.T) {
 	if _, err = s.Pool.Exec(ctx, "UPDATE invitations SET expires_at=now() WHERE token_hash=$1", digest(expired)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = s.Guest(ctx, "expired invite", expired, netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err = s.Guest(ctx, "expired invite", expired, netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("expired invitation allowed admission: %v", err)
 	}
 }

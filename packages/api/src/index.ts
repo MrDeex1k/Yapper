@@ -27,3 +27,4 @@ export type HistoryPage = components["schemas"]["HistoryPage"];
 export type MessageChanges = components["schemas"]["MessageChanges"];
 export type MessageEdit = components["schemas"]["MessageEdit"];
 export type MessageRetention = components["schemas"]["MessageRetention"];
+export type ErrorCode = components["schemas"]["Error"]["code"];

@@ -53,6 +53,12 @@ try {
     body: JSON.stringify({ name, email: "blocked@example.invalid", password }),
   });
   if (closed.status !== 403) throw new Error(`Public signup returned ${closed.status}`);
+  const emailSignIn = await fetch(`${address}/api/auth/sign-in/email`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: config.baseURL },
+    body: JSON.stringify({ email: `${name}@example.invalid`, password }),
+  });
+  if (emailSignIn.status !== 403) throw new Error(`E-mail sign-in returned ${emailSignIn.status}`);
   const signIn = await fetch(`${address}/api/auth/sign-in/username`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: config.baseURL },
@@ -196,6 +202,38 @@ try {
     }),
   });
   if (!unicodeLogin.ok) throw new Error("Login rejected valid Unicode credentials");
+  const { subject: resetSubject } = (await (
+    await provision(unicodeUsername, unicodePassword)
+  ).json()) as { subject: string };
+  const resetPassword = (subject: string, value: string) =>
+    fetch(`${address}/internal/password`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${internalSecret}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ subject, password: value }),
+    });
+  const replacement = randomBytes(24).toString("hex");
+  if ((await resetPassword(resetSubject, "short")).status !== 400)
+    throw new Error("Password reset accepted a short password");
+  if ((await resetPassword("missing", replacement)).status !== 404)
+    throw new Error("Password reset accepted an unknown account");
+  await database.query("INSERT INTO yapper_bootstrap (subject) VALUES ($1)", [accountId]);
+  if ((await resetPassword(accountId, replacement)).status !== 404)
+    throw new Error("Password reset replaced the owner credential");
+  await database.query("DELETE FROM yapper_bootstrap");
+  const reset = await resetPassword(resetSubject, replacement);
+  if (!reset.ok || ((await reset.json()) as { revokedSessions: number }).revokedSessions !== 1)
+    throw new Error("Password reset did not end the open session");
+  const loginStatus = async (value: string) =>
+    (
+      await fetch(`${address}/api/auth/sign-in/username`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: config.baseURL },
+        body: JSON.stringify({ username: unicodeUsername, password: value }),
+      })
+    ).status;
+  if ((await loginStatus(unicodePassword)) !== 401 || (await loginStatus(replacement)) !== 200)
+    throw new Error("Password reset did not replace the credential");
+  console.info("PASS: moderator password reset revokes sessions and never touches the owner.");
   console.info(
     "PASS: bounded concurrent provisioning, live session checks and Unicode credentials.",
   );

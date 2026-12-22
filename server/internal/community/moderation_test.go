@@ -57,6 +57,32 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 	if _, err := s.Moderate(ctx, mod.ID, target.ID, GrantModerator, false); !errors.Is(err, ErrDenied) {
 		t.Fatalf("moderator assigned a role: %v", err)
 	}
+	replaced := []string{}
+	replace := func(_ context.Context, subject string) error { replaced = append(replaced, subject); return nil }
+	for name, attempt := range map[string][2]string{
+		"moderator actor": {mod.ID, mod.ID}, "guest target": {owner.ID, target.ID}, "owner target": {owner.ID, owner.ID},
+	} {
+		if err := s.ResetPassword(ctx, attempt[0], attempt[1], replace); !errors.Is(err, ErrDenied) || len(replaced) != 0 {
+			t.Fatalf("%s: %v %v", name, err, replaced)
+		}
+	}
+	unavailable := errors.New("AUTH unavailable")
+	if err := s.ResetPassword(ctx, owner.ID, mod.ID, func(context.Context, string) error { return unavailable }); !errors.Is(err, unavailable) {
+		t.Fatalf("failed reset: %v", err)
+	}
+	if err := s.ResetPassword(ctx, owner.ID, mod.ID, replace); err != nil || len(replaced) != 1 || replaced[0] != "staff-subject" {
+		t.Fatalf("reset: %v %v", err, replaced)
+	}
+	resets := 0
+	events, err := s.Audit(ctx, owner.ID)
+	for _, event := range events {
+		if event.Action == "reset_password" && event.TargetID == mod.ID && event.ActorID == owner.ID {
+			resets++
+		}
+	}
+	if err != nil || resets != 1 {
+		t.Fatalf("audited resets: %d %v", resets, err)
+	}
 	observed := time.Now().Add(time.Minute)
 	if err := s.RecordGuestAddress(ctx, target, ip, observed); err != nil {
 		t.Fatal(err)
@@ -134,7 +160,7 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 		t.Fatalf("unban did not remove associated IP block: %v", err)
 	}
 	audit, err := s.Audit(ctx, owner.ID)
-	if err != nil || len(audit) != 4 || audit[2].Action != "ban" || !audit[2].IPBlocked || audit[2].TargetID != target.ID || audit[2].ActorID != mod.ID {
+	if err != nil || len(audit) != 5 || audit[2].Action != "ban" || !audit[2].IPBlocked || audit[2].TargetID != target.ID || audit[2].ActorID != mod.ID {
 		t.Fatalf("audit trail: %+v %v", audit, err)
 	}
 	if _, err := s.Moderate(ctx, owner.ID, mod.ID, Ban, false); err != nil {

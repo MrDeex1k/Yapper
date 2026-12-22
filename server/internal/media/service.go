@@ -88,6 +88,13 @@ func New(store *community.Store, auth *identity.AuthClient, endpoint, key, secre
 	}
 	return &Service{store: store, auth: auth, key: key, secret: secret, origin: origin, target: target, room: lksdk.NewRoomServiceClient(endpoint, key, secret), connections: map[string]map[*trackedBody]struct{}{}, absent: map[string]time.Time{}}, nil
 }
+
+// Ready reports whether LiveKit answers and accepts the configured credentials.
+func (s *Service) Ready(ctx context.Context) error {
+	_, err := s.room.ListRooms(ctx, &livekit.ListRoomsRequest{Names: []string{"readiness"}})
+	return err
+}
+
 func (s *Service) Grant(ctx context.Context, actor community.Participant, channel, subject, sessionID, resumeIdentity string) (Grant, error) {
 	m, err := s.store.StartVoice(ctx, actor, channel, subject, sessionID, resumeIdentity, identity.ClientAddress(ctx), s.remove)
 	if err != nil {

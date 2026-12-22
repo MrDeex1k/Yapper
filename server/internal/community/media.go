@@ -51,7 +51,7 @@ func (s *Store) StartVoice(ctx context.Context, actor Participant, channel, subj
 	var channelID string
 	err = tx.QueryRow(ctx, "SELECT id::text FROM channels WHERE id=$1 AND kind='voice' AND NOT archived FOR SHARE", channel).Scan(&channelID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return MediaSession{}, ErrDenied
+		return MediaSession{}, channelDenial(ctx, tx, channel, "voice")
 	}
 	if err != nil {
 		return MediaSession{}, err

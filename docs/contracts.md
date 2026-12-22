@@ -13,7 +13,7 @@ Web and native clients use the versioned HTTP API, the ticketed application even
 
 Go is authoritative for participant IDs, membership state and current roles. An AUTH `(issuer, subject)` binding identifies an account; a JWT role claim never authorizes an operation. A guest uses an opaque HttpOnly cookie in Web. Secrets never enter browser localStorage.
 
-Versioned HTTP resources cover setup state, guest admission, current participant, invitations, channels, messages and media admission. Errors carry a stable `code` translated by clients, never an unfiltered database exception. Validate unknown fields, body sizes, identifier formats and UTF-8 text at ingress. Require an exact trusted Origin for cookie-authenticated mutations and WebSocket upgrades.
+Versioned HTTP resources cover setup state, guest admission, current participant, invitations, channels, messages and media admission. Errors carry a stable `code` translated by clients, never an unfiltered database exception. `Error.code` in the OpenAPI document is the closed list of codes. A Go test compares it with the codes in the handlers. Validate unknown fields, body sizes, identifier formats and UTF-8 text at ingress. Require an exact trusted Origin for cookie-authenticated mutations and WebSocket upgrades.
 
 A message send includes a client-generated UUID request ID. The unique key is `(participant_id, request_id)`; retries return the original committed message, while reuse with a different payload fails. Persist before returning success or broadcasting. Pagination uses a server-assigned monotonic sequence as a cursor, not timestamps alone.
 
@@ -21,19 +21,23 @@ Request a single-use ticket from `POST /api/v1/events/ticket`, then upgrade `GET
 
 WebSocket envelopes use `{ "version": 1, "type": "...", "payload": {...} }`. Stage 1 events are `ready` and `message.created`. Stage 2 adds catalog and member invalidation events. Revocation closes the connection. Durable message state is reconciled from HTTP history on reconnect; presence is replaced by a fresh snapshot. Bound frames, write queues and idle time. Disconnect slow consumers instead of accumulating unbounded buffers.
 
+The server sends a protocol ping every 20 seconds and closes a stream whose peer does not answer within 10 seconds. It also sends a `heartbeat` event every 20 seconds, because browsers do not expose protocol pings. `ready` announces this with `"heartbeat": 20`. A client that saw that field treats a stream without any event for more than two intervals as lost and opens a new one. Clients ignore unknown event types.
+
+A stream closes with `1012` when the server restarts and with `4001` after a kick. A stream whose access ended closes without a code; the next ticket request then returns the reason. After `1012` or a lost connection, clients reconnect with a growing, randomized delay. A client that can observe the network or its own foreground state also retries at once when either returns.
+
 The shared API package exports generated transport types. Web and Go workspace dependencies include the contract in Turbo invalidation. `POST /api/v1/voice/leave` accepts an optional media identity so stale cleanup does not revoke a replacement session.
 
 ## Stage 2 admission controls
 
 Only owners may change admission or manage invitations. `POST /api/v1/admission` changes the mode and `GET /api/v1/state` reports it to joining clients. Changing the mode preserves previously admitted identities.
 
-`POST /api/v1/invitations` accepts optional `expiresInHours` and `maxUses` values. An empty request retains the Stage 1 defaults of 24 hours and one use. Zero disables the corresponding limit. Creation returns the opaque code once. The list returns IDs, creation times, expiry, remaining uses, and revocation state. Unlimited fields are `null`.
+`POST /api/v1/invitations` accepts optional `expiresInHours` and `maxUses` values. An empty request retains the Stage 1 defaults of 24 hours and one use. Zero disables the corresponding limit. Creation returns the opaque code once. Joining with an unknown, expired, used or revoked code returns `403 invalid_invitation`. The list returns IDs, creation times, expiry, remaining uses, and revocation state. Unlimited fields are `null`.
 
 `POST /api/v1/invitations/{id}/revoke` is idempotent for existing invitations. Revocation prevents future use in closed mode. Open mode admits guests without consuming an invitation, and existing memberships survive revocation and subsequent mode changes.
 
 ## Channel catalog
 
-`GET /api/v1/me` includes ordered categories and channels. A channel exposes its category UUID (empty when uncategorized) and archival state. Owners and moderators can create and rename categories, move them up/down, and create, rename, move, categorize, and archive text or voice channels. Channel moves are relative to others of the same kind in the same category. Archiving preserves IDs and text history, rejects new messages/grants and revokes live media in that channel.
+`GET /api/v1/me` includes ordered categories and channels. A channel exposes its category UUID (empty when uncategorized) and archival state. Owners and moderators can create and rename categories, move them up/down, and create, rename, move, categorize, and archive text or voice channels. Channel moves are relative to others of the same kind in the same category. Archiving preserves IDs and text history, rejects new messages, edits and grants with `403 channel_archived`, and revokes live media in that channel.
 
 `POST /api/v1/channels/{id}/delete` permanently removes an active or archived channel and its stored messages from the live database. Only the owner may call it. It returns `200 {"saved":true}` when the channel is already absent so an owner can retry safely. Moderation audit entries retain their action metadata and lose references to deleted messages. Voice grants stop authorizing immediately, and pending LiveKit removals survive the database deletion so they can be retried.
 
@@ -44,6 +48,7 @@ After permanent deletion, the channel disappears from `/api/v1/me`. For a valid 
 ## Membership and moderation
 
 - `POST /api/v1/moderators` provisions a local username/password account for the owner and returns `saved`, the effective `role` and `banned`. A retry with the existing credentials preserves the community ID, role and ban state. A conflicting username is 409. Public signup stays disabled.
+- `POST /api/v1/participants/{id}/password` lets the owner replace the password of another registered account. It accepts `{"password": "..."}` with 12 to 128 characters, ends all sessions of that account, records `reset_password` in the audit log, and returns `200 {"saved":true}`. The owner's own password is changed only on the host with `recover-owner`.
 - Staff can read `GET /api/v1/participants` in UUID-ordered pages of 50 via `after`, or look up a single member via `target`. The newest 100 audit records are at `GET /api/v1/moderation/audit`. These responses contain identity or action metadata without network addresses or credentials.
 - `GET /api/v1/participants?view=roles` is owner-only and returns eligible registered participants and moderators. Use `q` for a nickname or participant ID substring, `role` to filter, and `after` to paginate the filtered results.
 - `POST /api/v1/participants/{id}/remove-from-voice` accepts `channelId` and `mediaIdentity`. Staff can remove eligible targets under the same hierarchy as other moderation. The server revokes exactly that grant, queues LiveKit removal, records `remove_from_voice` in the audit log, and emits `members.changed` after commit so open audit views can refresh. A stale grant returns `200 {"saved":true,"removed":false}` without emitting an event. A removed participant retains text access and can manually rejoin voice.

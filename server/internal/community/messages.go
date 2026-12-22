@@ -76,6 +76,24 @@ func lockMessageChannel(ctx context.Context, tx pgx.Tx, channel string) (bool, e
 	return archived, err
 }
 
+// channelDenial explains why a write or a join found no usable channel.
+func channelDenial(ctx context.Context, db rowQuerier, channel, kind string) error {
+	rows, err := db.Query(ctx, "SELECT archived FROM channels WHERE id=$1 AND kind=$2", channel, kind)
+	if err != nil {
+		return err
+	}
+	archived, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrDenied
+	case err != nil:
+		return err
+	case archived:
+		return ErrArchived
+	}
+	return ErrDenied
+}
+
 func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string) (Message, bool, error) {
 	// Feed the locked channel into the insert so both cursors are allocated
 	// after admission, and the channel stays locked through the implicit commit.
@@ -97,7 +115,7 @@ func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string
 		return r.Message, true, nil
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Message{}, false, ErrDenied
+		return Message{}, false, channelDenial(ctx, s.Pool, channel, "text")
 	}
 	if err != nil {
 		return Message{}, false, err
@@ -191,7 +209,7 @@ func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string
 			return err
 		}
 		if archived {
-			return ErrDenied
+			return ErrArchived
 		}
 		m, err := editTarget(ctx, tx, channel, id)
 		if err != nil {

@@ -510,11 +510,11 @@ for (const nickname of ["Guest One", "Guest Two"]) {
       .map((c) => c.split(";")[0])
       .join("; "),
   });
-  expect(
-    (await call("/api/v1/guests", { body: { nickname: "replay", invitation } })).response.status,
-    403,
-    "invite replay",
-  );
+  const replay = await call<Schemas["Error"]>("/api/v1/guests", {
+    body: { nickname: "replay", invitation },
+  });
+  expect(replay.response.status, 403, "invite replay");
+  expect(replay.data.code, "invalid_invitation", "invite replay code");
 }
 const [firstGuest, secondGuest] = guests;
 assert(firstGuest && secondGuest, "Two admitted guests are required");
@@ -674,16 +674,12 @@ expect(
   200,
   "archive channel",
 );
-expect(
-  (
-    await call(`/api/v1/channels/${added.id}/messages`, {
-      body: { requestId: randomUUID(), body: "Blocked" },
-      cookie: firstGuest.cookie,
-    })
-  ).response.status,
-  403,
-  "reject archived write",
-);
+const archivedWrite = await call<Schemas["Error"]>(`/api/v1/channels/${added.id}/messages`, {
+  body: { requestId: randomUUID(), body: "Blocked" },
+  cookie: firstGuest.cookie,
+});
+expect(archivedWrite.response.status, 403, "reject archived write");
+expect(archivedWrite.data.code, "channel_archived", "archived write code");
 for (const [label, path, body] of [
   ["rename category", `/api/v1/categories/${category.id}`, { name: "Community team" }],
   ["move category", `/api/v1/categories/${category.id}/move`, { direction: -1 }],
@@ -746,14 +742,16 @@ expect(
   409,
   "owner account cannot be rebound",
 );
-const moderatorLogin = await call("/api/auth/sign-in/username", { body: moderatorCredentials });
-expect(moderatorLogin.response.status, 200, "moderator login");
-const moderatorCookie = moderatorLogin.response.headers
-  .getSetCookie()
-  .map((c) => c.split(";")[0])
-  .join("; ");
-const modToken = (await call<{ token: string }>("/api/auth/token", { cookie: moderatorCookie }))
-  .data.token;
+const signIn = async (credentials: Schemas["ModeratorInput"]) => {
+  const login = await call("/api/auth/sign-in/username", { body: credentials });
+  expect(login.response.status, 200, `login of ${credentials.username}`);
+  const cookie = login.response.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
+  return (await call<{ token: string }>("/api/auth/token", { cookie })).data.token;
+};
+let modToken = await signIn(moderatorCredentials);
 const mod = (await call<Schemas["Me"]>("/api/v1/me", { token: modToken })).data.participant;
 expect(mod.role, "moderator", "moderator binding");
 const moderate = (id: string, body: Schemas["ModerationAction"], authToken: string) =>
@@ -763,21 +761,36 @@ expect(
   403,
   "moderator protection of owner",
 );
+const resetPath = `/api/v1/participants/${mod.id}/password`;
+const changedPassword = randomBytes(24).toString("hex");
+expect(
+  (await call(resetPath, { body: { password: changedPassword }, token: modToken })).response.status,
+  403,
+  "moderator cannot reset a password",
+);
+expect(
+  (await call(resetPath, { body: { password: changedPassword }, token })).response.status,
+  200,
+  "owner reset a moderator password",
+);
+expect(
+  (await call("/api/v1/me", { token: modToken })).response.status,
+  403,
+  "a password reset ends open sessions",
+);
+expect(
+  (await call("/api/auth/sign-in/username", { body: moderatorCredentials })).response.status,
+  401,
+  "former moderator password",
+);
+modToken = await signIn({ ...moderatorCredentials, password: changedPassword });
 const eligible = { username: "smokerolecandidate", password };
 expect(
   (await call(provision, { body: eligible, token })).response.status,
   200,
   "provision role candidate",
 );
-const candidateLogin = await call("/api/auth/sign-in/username", { body: eligible });
-expect(candidateLogin.response.status, 200, "role candidate login");
-const candidateCookie = candidateLogin.response.headers
-  .getSetCookie()
-  .map((c) => c.split(";")[0])
-  .join("; ");
-const candidateToken = (
-  await call<{ token: string }>("/api/auth/token", { cookie: candidateCookie })
-).data.token;
+const candidateToken = await signIn(eligible);
 const candidate = (await call<Schemas["Me"]>("/api/v1/me", { token: candidateToken })).data
   .participant;
 expect(

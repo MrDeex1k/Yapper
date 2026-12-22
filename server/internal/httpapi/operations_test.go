@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/MrDeex1k/Yapper/server/internal/community"
+	"github.com/MrDeex1k/Yapper/server/internal/identity"
+	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -161,5 +164,71 @@ func TestGuestAdmissionRateResponse(t *testing.T) {
 	}
 	if got := request("192.0.2.2").Code; got != http.StatusBadRequest {
 		t.Fatalf("a different trusted address was unexpectedly limited, status=%d", got)
+	}
+}
+
+func TestKeepAliveFindsSilentConnections(t *testing.T) {
+	result := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			result <- err
+			return
+		}
+		defer conn.CloseNow()
+		result <- keepAlive(conn.CloseRead(t.Context()), conn, 10*time.Millisecond, 50*time.Millisecond)
+	}))
+	defer server.Close()
+	// A client that never reads never answers a ping, like a vanished host.
+	conn, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected an unanswered ping, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a silent connection stayed open")
+	}
+}
+
+func TestReadinessNamesUnavailableServices(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://yapper@127.0.0.1:1/yapper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	authHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/readyz" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer authHTTP.Close()
+	auth, err := identity.NewAuthClient(authHTTP.URL, strings.Repeat("s", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := NewCommunity(&community.Store{Pool: pool}, nil, auth, CommunityConfig{
+		Origin: "http://127.0.0.1", SetupToken: strings.Repeat("x", 32), SetupExpires: time.Now(), TrustIngress: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]struct {
+		status int
+		body   string
+	}{
+		"/internal/live":        {200, `{"live":true}`},
+		"/internal/ready":       {503, `{"ready":false,"database":false,"auth":true,"media":false}`},
+		"/internal/diagnostics": {503, `{"ready":false,"database":false,"auth":true,"media":false,"eventStreams":0`},
+	} {
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != want.status || !strings.HasPrefix(response.Body.String(), want.body) {
+			t.Errorf("%s: %d %s", path, response.Code, response.Body)
+		}
 	}
 }

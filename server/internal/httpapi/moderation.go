@@ -15,6 +15,7 @@ func (a *CommunityAPI) moderationRoutes() {
 	a.mux.HandleFunc("GET /api/v1/participants", a.members)
 	a.mux.HandleFunc("GET /api/v1/moderation/audit", a.audit)
 	a.mux.HandleFunc("POST /api/v1/moderators", a.provisionModerator)
+	a.mux.HandleFunc("POST /api/v1/participants/{id}/password", a.resetPassword)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/ban", a.ban)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/moderate", a.moderate)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/remove-from-voice", a.removeFromVoice)
@@ -91,6 +92,32 @@ func (a *CommunityAPI) provisionModerator(w http.ResponseWriter, r *http.Request
 		Saved bool `json:"saved"`
 		community.ModeratorAccount
 	}{Saved: true, Role: account.Role, Banned: account.Banned})
+}
+
+func (a *CommunityAPI) resetPassword(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.require(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	var input struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if !validID(id) || !validPassword(input.Password) {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	err := a.store.ResetPassword(r.Context(), p.participant.ID, id, func(ctx context.Context, subject string) error {
+		return a.auth.ReplacePassword(ctx, subject, input.Password)
+	})
+	if err != nil {
+		resultError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"saved": true})
 }
 
 func (a *CommunityAPI) ban(w http.ResponseWriter, r *http.Request) {
