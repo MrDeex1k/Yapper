@@ -6,6 +6,7 @@ use super::{
         MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon,
         outline_button, status_dot, voice_button,
     },
+    global_key::{self, GlobalKey},
 };
 use crate::{
     copy::Language,
@@ -1060,6 +1061,9 @@ impl Yapper {
         let app = cx.entity().downgrade();
         let can_publish = call.can_publish;
         let push_to_talk = self.microphone_mode.is_push_to_talk();
+        let offers_global_key = can_publish && push_to_talk && global_key::is_supported(cx);
+        let chosen_global_key = self.preferences.global_key;
+        let global_key_is_taken = self.global_key_is_taken();
         let microphone_on_join = self.preferences.microphone_on_join;
         let chosen = self.preferences.voice.clone();
         let microphones = call.microphones.clone();
@@ -1087,6 +1091,20 @@ impl Yapper {
                         let _ = app.update(cx, |app, cx| app.toggle_push_to_talk(window, cx));
                     }),
                 );
+            }
+            for key in GlobalKey::ALL.into_iter().filter(|_| offers_global_key) {
+                let app = app.clone();
+                let checked = chosen_global_key == Some(key);
+                let mut label =
+                    format!("{} · {}", copy.global_key, key.label(copy.push_to_talk_key));
+                if checked && global_key_is_taken {
+                    label = format!("{label} ({})", copy.global_key_taken);
+                }
+                menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                    move |_, _, cx| {
+                        let _ = app.update(cx, |app, cx| app.toggle_global_key(key, cx));
+                    },
+                ));
             }
             if !push_to_talk {
                 let app = app.clone();

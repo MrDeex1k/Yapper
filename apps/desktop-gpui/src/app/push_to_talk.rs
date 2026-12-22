@@ -7,6 +7,8 @@ pub(super) enum MicrophoneMode {
     Manual,
     PushToTalk,
     PushToTalkKeyHeld,
+    /// The key that works in other apps. Losing the focus does not release it.
+    PushToTalkGlobalKeyHeld,
 }
 
 impl MicrophoneMode {
@@ -23,7 +25,10 @@ impl MicrophoneMode {
     }
 
     pub(super) fn release_key(&mut self) -> bool {
-        if *self != Self::PushToTalkKeyHeld {
+        if !matches!(
+            self,
+            Self::PushToTalkKeyHeld | Self::PushToTalkGlobalKeyHeld
+        ) {
             return false;
         }
         *self = Self::PushToTalk;
@@ -32,7 +37,7 @@ impl MicrophoneMode {
 }
 
 impl Call {
-    fn can_speak(&self) -> bool {
+    pub(super) fn can_speak(&self) -> bool {
         self.state == CallState::Connected && self.can_publish && !self.deafened
     }
 }
@@ -79,7 +84,8 @@ impl Yapper {
             window.prevent_default();
             return;
         }
-        if event.is_held
+        if self.microphone_mode == MicrophoneMode::PushToTalkGlobalKeyHeld
+            || event.is_held
             || key.modifiers != Modifiers::default()
             || !window.is_window_active()
             || window.has_active_dialog(cx)
@@ -111,12 +117,36 @@ impl Yapper {
         }
     }
 
+    /// Releases Space when it would type or the window loses the focus.
     pub(super) fn release_push_to_talk(&mut self, cx: &mut Context<Self>) {
+        if self.microphone_mode == MicrophoneMode::PushToTalkKeyHeld {
+            self.release_held_key(cx);
+        }
+    }
+
+    pub(super) fn release_held_key(&mut self, cx: &mut Context<Self>) {
         if self.microphone_mode.release_key() {
             if let Some(call) = &mut self.call {
                 call.set_microphone_intent(false);
             }
             cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MicrophoneMode;
+
+    #[test]
+    fn either_held_key_returns_to_silence_once() {
+        for mut mode in [
+            MicrophoneMode::PushToTalkKeyHeld,
+            MicrophoneMode::PushToTalkGlobalKeyHeld,
+        ] {
+            assert!(mode.release_key());
+            assert!(mode == MicrophoneMode::PushToTalk);
+            assert!(!mode.release_key());
         }
     }
 }

@@ -1,4 +1,4 @@
-use super::placement::Placement;
+use super::{global_key::GlobalKey, placement::Placement};
 use crate::voice;
 use serde::{Deserialize, Serialize};
 use std::{env, fs, path::PathBuf};
@@ -25,6 +25,9 @@ pub(super) struct Preferences {
     pub(super) window: Option<Placement>,
     #[serde(default)]
     pub(super) push_to_talk: bool,
+    /// Also works while another app is active. Off until the user chooses a key.
+    #[serde(default)]
+    pub(super) global_key: Option<GlobalKey>,
     #[serde(default)]
     pub(super) voice: voice::Settings,
     #[serde(default)]
@@ -126,11 +129,13 @@ mod tests {
         let mut preferences: Preferences =
             serde_json::from_str(r#"{"servers":[]}"#).expect("a file from an older version");
         assert!(!preferences.push_to_talk);
+        assert_eq!(preferences.global_key, None);
         assert!(!preferences.message_notifications);
         assert_eq!(preferences.window, None);
         assert_eq!(preferences.voice, voice::Settings::default());
 
         preferences.push_to_talk = true;
+        preferences.global_key = Some(GlobalKey::F13);
         preferences.voice.muted.insert("ada".to_owned());
         preferences.voice.output = Some(voice::Device {
             id: "{speakers}".to_owned(),
@@ -139,6 +144,7 @@ mod tests {
         let text = serde_json::to_string(&preferences).expect("preferences serialize");
         let restored: Preferences = serde_json::from_str(&text).expect("the saved file");
         assert!(restored.push_to_talk);
+        assert_eq!(restored.global_key, Some(GlobalKey::F13));
         assert_eq!(restored.voice, preferences.voice);
     }
 }

@@ -26,6 +26,7 @@ mod attention;
 mod chat;
 mod chat_view;
 mod events;
+mod global_key;
 mod placement;
 mod preferences;
 mod push_to_talk;
@@ -123,6 +124,7 @@ struct Yapper {
     titled: usize,
     placement_task: Option<Task<()>>,
     microphone_mode: MicrophoneMode,
+    global_key: Option<global_key::Listener>,
     channels_open: bool,
     show_sign_in_form: bool,
     switching_server: bool,
@@ -164,6 +166,7 @@ impl Yapper {
     ) -> Self {
         Self::watch_attention(window, cx);
         Self::watch_placement(window, cx);
+        Self::watch_global_key(cx);
         appearance::apply_message_size(preferences.message_size(), cx);
         let language = match preferences.language.as_deref() {
             Some("pl") => Language::Polish,
@@ -259,6 +262,7 @@ impl Yapper {
             titled: 0,
             placement_task: None,
             microphone_mode,
+            global_key: None,
             channels_open: false,
             show_sign_in_form: false,
             switching_server: false,

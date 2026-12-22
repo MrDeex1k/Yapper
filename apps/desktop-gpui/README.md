@@ -46,6 +46,8 @@ Use a trusted HTTPS installation. Debug builds also allow HTTP on a loopback add
 
 Join a voice channel and use **Enable microphone** or open **Audio settings** and turn on **Push to talk**. In push-to-talk mode, hold Space with the window active. The message field and role search capture Space for typing. Moving focus to either field, releasing Space, or switching to another window mutes the microphone. If a short connection loss silences an active microphone, it turns on again when the same session resumes within 10 seconds. It stays muted in push-to-talk mode, after a forced mute or deafening, and when a new voice session replaces the old one. Leave voice before changing servers. If saved credentials cannot be read or restored, retry from the server chooser. If an admitted session cannot be saved, it stays in memory for the current run.
 
+To talk while another app is active, also choose a **Key in other apps** in the same menu. Yapper takes that key from other apps only during a call in which you can speak. If another app already holds the key, the menu says so. This works on Windows and X11. Wayland does not let an app take a key, so the choice does not appear there.
+
 Press Enter or Ctrl+Enter to send a message and Shift+Enter to add a line.
 
 The window title counts the channels with new messages. To get system notifications while the window is in the background, choose **Notify about new messages** in the display settings menu. A notification names the channel and leaves out the message text. On Windows, a newer one replaces it. On Linux, each one stays until the desktop removes it.
