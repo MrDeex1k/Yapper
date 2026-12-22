@@ -108,18 +108,33 @@ final class CommunityClient {
     @discardableResult
     func request(_ path: String, body: [String: Any]? = nil, method: String? = nil, using explicit: Session? = nil) async throws -> Data {
         guard let owner = explicit ?? session else { throw ServiceError("access_denied", status: 401) }
-        var bearer: String?
-        if owner.staff && path.hasPrefix("/api/v1/") {
-            if let token, token.sessionID == owner.id && token.expires > .now { bearer = token.value }
-            else {
-                struct Token: Decodable { let token: String }
-                let data = try await transport.exchange(owner.origin, "/api/auth/token", cookie: owner.cookie).0
-                let value = try JSONDecoder().decode(Token.self, from: data).token
-                token = (owner.id, value, .now.advanced(by: .seconds(240)))
-                bearer = value
+        func send(_ bearer: String?) async throws -> Data {
+            try await transport.exchange(owner.origin, path, body: body, method: method, cookie: owner.cookie, bearer: bearer).0
+        }
+        guard owner.staff && path.hasPrefix("/api/v1/") else { return try await send(nil) }
+        if let cached = cachedToken(owner) {
+            do { return try await send(cached) }
+            catch let error as ServiceError where error.mayRejectToken {
+                // The server denies before it changes anything, so one retry with a new token is safe.
+                // Another request may have replaced the rejected token already.
+                if token?.sessionID == owner.id && token?.value == cached { token = nil }
             }
         }
-        return try await transport.exchange(owner.origin, path, body: body, method: method, cookie: owner.cookie, bearer: bearer).0
+        if let replaced = cachedToken(owner) { return try await send(replaced) }
+        return try await send(issueToken(owner))
+    }
+
+    private func cachedToken(_ owner: Session) -> String? {
+        guard let token, token.sessionID == owner.id, token.expires > .now else { return nil }
+        return token.value
+    }
+
+    private func issueToken(_ owner: Session) async throws -> String {
+        struct Token: Decodable { let token: String }
+        let data = try await transport.exchange(owner.origin, "/api/auth/token", cookie: owner.cookie).0
+        let value = try JSONDecoder().decode(Token.self, from: data).token
+        token = (owner.id, value, .now.advanced(by: .seconds(240)))
+        return value
     }
 
     private func activate(_ owner: Session) async throws {
@@ -341,7 +356,8 @@ final class CommunityClient {
                     return
                 }
                 grant = incoming
-                state.voice = VoiceState(channel: channel, canPublish: incoming.canPublish)
+                let deafened = resume != nil && state.voice?.deafened == true
+                state.voice = VoiceState(channel: channel, canPublish: incoming.canPublish, deafened: deafened)
                 start(incoming)
             } catch {
                 if generation == voiceID { cancelVoice(); throw error }

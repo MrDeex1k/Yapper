@@ -4,6 +4,7 @@ import { jwt, username } from "better-auth/plugins";
 import type { Jwk } from "better-auth/plugins/jwt";
 import type { Pool } from "pg";
 import type { AuthConfig } from "./config";
+import { rollback } from "./database";
 
 export const signingKeyLifetimeSeconds = 30 * 24 * 60 * 60;
 const signingKeyGraceSeconds = 10 * 60;
@@ -67,7 +68,7 @@ export function createAuth(config: AuthConfig, database: Pool) {
               await connection.query("COMMIT");
               return key;
             } catch (error) {
-              await connection.query("ROLLBACK");
+              await rollback(connection);
               throw error;
             } finally {
               connection.release();

@@ -159,17 +159,29 @@ class MobileClient internal constructor(
         method: HttpMethod? = null,
         authenticated: Session = currentSession(),
     ): String {
-        val bearer = if (authenticated.staff && path.startsWith("/api/v1/")) {
-            authenticated.tokenLock.withLock {
-                authenticated.accountToken
-                    ?.takeIf { it.second.elapsedNow().inWholeMilliseconds < 240_000 }?.first
-                    ?: wire.decodeFromString<AccountToken>(
-                        transport.request(authenticated.origin, "/api/auth/token", cookie = authenticated.cookie).body,
-                    ).token.also { authenticated.accountToken = it to TimeSource.Monotonic.markNow() }
-            }
-        } else null
-        return transport.request(authenticated.origin, path, payload, authenticated.cookie, bearer, method).body
+        suspend fun send(bearer: String?) =
+            transport.request(authenticated.origin, path, payload, authenticated.cookie, bearer, method).body
+        if (!authenticated.staff || !path.startsWith("/api/v1/")) return send(null)
+        val cached = authenticated.accountToken
+        val token = accountToken(authenticated)
+        try {
+            return send(token)
+        } catch (failure: ServerError) {
+            if (cached?.first != token || !failure.mayRejectToken) throw failure
+        }
+        // The server denies before it changes anything, so one retry with a new token is safe.
+        // The clock that measures the token's age can stop while the device sleeps.
+        return send(accountToken(authenticated, rejected = token))
     }
+
+    private suspend fun accountToken(authenticated: Session, rejected: String? = null): String =
+        authenticated.tokenLock.withLock {
+            authenticated.accountToken
+                ?.takeIf { it.first != rejected && it.second.elapsedNow().inWholeMilliseconds < 240_000 }?.first
+                ?: wire.decodeFromString<AccountToken>(
+                    transport.request(authenticated.origin, "/api/auth/token", cookie = authenticated.cookie).body,
+                ).token.also { authenticated.accountToken = it to TimeSource.Monotonic.markNow() }
+        }
 
     private suspend fun activate() {
         val member = wire.decodeFromString<Membership>(request("/api/v1/me"))
@@ -406,7 +418,8 @@ class MobileClient internal constructor(
                 throw ServerError("voice_error")
             }
             pendingGrant = grant
-            set(state.copy(voice = VoiceState(channel, canPublish = grant.canPublish)))
+            val deafened = resume != null && state.voice?.deafened == true
+            set(state.copy(voice = VoiceState(channel, deafened = deafened, canPublish = grant.canPublish)))
             start(grant)
         } catch (cancelled: CancellationException) {
             throw cancelled

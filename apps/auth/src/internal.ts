@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Pool } from "pg";
 import type { createAuth } from "./auth";
+import { rollback } from "./database";
 
 export async function migrateInternal(database: Pool) {
   await database.query(`CREATE TABLE IF NOT EXISTS yapper_bootstrap (
@@ -117,7 +118,7 @@ async function bootstrapOwner(
     await connection.query("COMMIT");
     return Response.json({ subject: created });
   } catch {
-    await connection.query("ROLLBACK");
+    await rollback(connection);
     if (created)
       await database.query(
         'DELETE FROM "user" WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM yapper_bootstrap WHERE subject = $1)',
@@ -164,7 +165,7 @@ async function provisionModerator(
     await connection.query("COMMIT");
     return Response.json({ subject: account.user.id });
   } catch {
-    await connection.query("ROLLBACK");
+    await rollback(connection);
     return Response.json({ code: "provision_failed" }, { status: 503 });
   } finally {
     connection.release();

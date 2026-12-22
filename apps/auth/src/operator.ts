@@ -1,9 +1,9 @@
-import { Pool } from "pg";
 import { createAuth } from "./auth";
 import { readConfig } from "./config";
+import { createPool, rollback } from "./database";
 
 const config = readConfig(process.env);
-const database = new Pool({ connectionString: config.databaseURL, connectionTimeoutMillis: 3000 });
+const database = createPool({ connectionString: config.databaseURL });
 
 async function recoverOwner() {
   const input = (await Bun.stdin.text()).replace(/\r?\n$/, "");
@@ -35,7 +35,7 @@ async function recoverOwner() {
     await connection.query("COMMIT");
     console.info("Owner credential replaced and previous sessions revoked.");
   } catch (error) {
-    await connection.query("ROLLBACK");
+    await rollback(connection);
     throw error;
   } finally {
     connection.release();

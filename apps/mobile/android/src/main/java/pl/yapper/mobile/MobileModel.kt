@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.content.Context
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -77,6 +78,8 @@ private class Storage(context: Context) : DeviceStore {
     override fun saveSetting(key: String, value: String) { settings.edit().putString(key, value).apply() }
 }
 
+private const val STABLE_CALL_MS = 10_000L
+
 class MobileModel(app: Application) : AndroidViewModel(app) {
     private val store = Storage(app)
     val client = MobileClient(store, BuildConfig.DEBUG)
@@ -149,6 +152,7 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         val session = LiveKit.create(getApplication<Application>())
         room = session
         grant = next
+        if (!recovery) deafened = false
         val listener: AudioDeviceChangeListener = { devices, selected ->
             viewModelScope.launch {
                 if (room === session) {
@@ -160,6 +164,13 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         audioListener = listener
         session.audioSwitchHandler?.registerAudioDeviceChangeListener(listener)
         var wasConnected = false
+        var stable = false
+        var connectedAt: Long? = null
+        // Time spent reconnecting does not count towards a stable call.
+        fun endConnectedPeriod() {
+            connectedAt?.let { if (SystemClock.elapsedRealtime() - it >= STABLE_CALL_MS) stable = true }
+            connectedAt = null
+        }
         observer = viewModelScope.launch {
             session.events.collect { event ->
                 if (room !== session) return@collect
@@ -170,11 +181,18 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
                             DisconnectReason.SIGNAL_CLOSE, DisconnectReason.CONNECTION_TIMEOUT,
                             DisconnectReason.MEDIA_FAILURE,
                         )
-                        val resume = wasConnected && !recovery && recoverable
+                        // A room that drops again right after its recovery is not worth another attempt.
+                        endConnectedPeriod()
+                        val resume = recoverable && wasConnected && (!recovery || stable)
                         closeVoice(failed = true, willRecover = resume)
                         if (resume) client.recoverVoice(next.identity) { startVoice(it, recovery = true) }
                     }
+                    is RoomEvent.Reconnected -> {
+                        connectedAt = SystemClock.elapsedRealtime()
+                        updateVoice(session, next)
+                    }
                     is RoomEvent.Reconnecting -> {
+                        endConnectedPeriod()
                         updateVoice(session, next)
                         setMicrophone(false)
                     }
@@ -190,6 +208,7 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
             try {
                 session.connect(next.url, next.token)
                 wasConnected = true
+                connectedAt = SystemClock.elapsedRealtime()
                 if (room === session) {
                     updateVoice(session, next)
                     if (!recovery && microphoneOnJoin && canUseMicrophone() &&
@@ -330,7 +349,7 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         audioOutput = null
         session.disconnect()
         session.release()
-        deafened = false
+        if (!willRecover) deafened = false
         if (identity != null && !willRecover) client.voiceEnded(identity, failed)
     }
 

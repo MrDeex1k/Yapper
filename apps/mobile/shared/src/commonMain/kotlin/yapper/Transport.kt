@@ -27,7 +27,10 @@ internal expect fun createHttpClient(configure: HttpClientConfig<*>.() -> Unit):
 
 internal val wire = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-internal class ServerError(val code: String, val status: Int = 0) : Exception(code)
+internal class ServerError(val code: String, val status: Int = 0) : Exception(code) {
+    /** The server uses the same reply for a rejected account token and a missing permission. */
+    val mayRejectToken get() = status == 401 || status == 403 && code == "access_denied"
+}
 
 internal fun serverOrigin(input: String, allowLoopback: Boolean): String {
     val text = input.trim()

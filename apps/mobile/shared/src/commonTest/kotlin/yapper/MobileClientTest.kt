@@ -354,10 +354,95 @@ class MobileClientTest {
         } finally { client.dispose() }
     }
 
+    @Test
+    fun rejectedTokenIsRefreshedOnceAndAnAuthOutageKeepsTheSession() = runTest {
+        val store = MemoryStore().apply { saveSecret("staff:$ORIGIN", "staff-session") }
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        val backend = Fixture()
+        var issued = 0
+        var accepted = "token-1"
+        var outage = false
+        backend.onEvents = { notify ->
+            notify(Event(1, "ready"))
+            for (event in events) notify(event)
+        }
+        backend.intercept = { path ->
+            when {
+                path == "/api/auth/token" ->
+                    if (outage) throw ServerError("service_unavailable", 503)
+                    else Reply("""{"token":"token-${++issued}"}""")
+                path.startsWith("/api/v1/") && path != "/api/v1/state" && backend.bearer != accepted ->
+                    throw ServerError("access_denied", 403)
+                else -> null
+            }
+        }
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertTrue(client.state.connected)
+            assertEquals(1, issued)
+
+            accepted = "token-2"
+            events.send(Event(1, "members.changed"))
+            runCurrent()
+            assertTrue(client.state.connected)
+            assertEquals(2, issued)
+
+            accepted = "token-3"
+            outage = true
+            events.send(Event(1, "members.changed"))
+            runCurrent()
+            assertFalse(client.state.connected)
+            assertNull(client.state.connectionProblem)
+            advanceTimeBy(10_000)
+            assertNull(client.state.connectionProblem)
+            outage = false
+            advanceTimeBy(2_001)
+            assertTrue(client.state.connected)
+            assertEquals(3, issued)
+
+            accepted = "none"
+            events.send(Event(1, "members.changed"))
+            runCurrent()
+            assertEquals("access_denied", client.state.connectionProblem)
+            assertEquals(4, issued)
+        } finally {
+            events.close()
+            client.dispose()
+        }
+    }
+
+    @Test
+    fun recoveredVoiceKeepsDeafen() = runTest {
+        val backend = Fixture()
+        var grants = 0
+        backend.intercept = { path ->
+            if (path == "/api/v1/voice/grant") Reply(
+                """{"url":"wss://voice.example/livekit","token":"t","identity":"user-1:${++grants}","channelId":"lobby","canPublish":true}"""
+            ) else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.requestVoice(Channel(id = "lobby", name = "lobby", kind = "voice")) {}
+            runCurrent()
+            for (attempt in 1..2) {
+                client.voiceUpdate("user-1:$attempt", connected = true, microphone = false, deafened = true, peers = emptyList())
+                client.recoverVoice("user-1:$attempt") {}
+                runCurrent()
+                assertEquals(true, client.state.voice?.deafened)
+            }
+            assertEquals(3, grants)
+        } finally { client.dispose() }
+    }
+
     private fun guest() = MemoryStore().apply { saveSecret("guest:$ORIGIN", "guest-session") }
 
     private class Fixture : MobileTransport {
         var intercept: suspend (String) -> Reply? = { null }
+        var bearer: String? = null
         var tickets = 0
         var invitations = 0
         var deltas = 0
@@ -378,7 +463,7 @@ class MobileClientTest {
             cookie: String?,
             bearer: String?,
             methodOverride: HttpMethod?,
-        ): Reply = intercept(path) ?: when {
+        ): Reply = intercept(path.also { this.bearer = bearer }) ?: when {
             path == "/api/v1/state" -> Reply("""{"name":"Yapper","configured":true,"openAdmission":true}""")
             path == "/api/v1/me" -> {
                 if (failRefresh) error("Membership fetch failed")

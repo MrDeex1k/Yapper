@@ -18,11 +18,27 @@ pub enum Failure {
     CredentialStore,
     Setup,
     Denied,
+    Refused,
     RateLimited,
     Data,
     Voice,
     Microphone,
     VoiceTargetGone,
+}
+
+/// A failed request, with whether a fresh account token could change the outcome.
+struct Rejection {
+    failure: Failure,
+    may_reject_token: bool,
+}
+
+impl From<Failure> for Rejection {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            may_reject_token: false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -281,6 +297,7 @@ impl Server {
     ) -> Result<Response, Failure> {
         self.send_with(method, path, cookie.map(|value| (COOKIE, value)), body)
             .await
+            .map_err(|rejection| rejection.failure)
     }
 
     async fn send_with(
@@ -289,7 +306,7 @@ impl Server {
         path: &str,
         credential: Option<(HeaderName, &HeaderValue)>,
         body: Option<Value>,
-    ) -> Result<Response, Failure> {
+    ) -> Result<Response, Rejection> {
         let url = self.origin.join(path).map_err(|_| Failure::Data)?;
         let mut request = self
             .client
@@ -302,16 +319,35 @@ impl Server {
             request = request.json(&body);
         }
         let response = request.send().await.map_err(|_| Failure::Network)?;
-        match response.status() {
-            status if status.is_success() => Ok(response),
-            status if status.is_server_error() => Err(Failure::Network),
-            StatusCode::BAD_REQUEST
-            | StatusCode::UNAUTHORIZED
-            | StatusCode::FORBIDDEN
-            | StatusCode::CONFLICT => Err(Failure::Denied),
-            StatusCode::TOO_MANY_REQUESTS => Err(Failure::RateLimited),
-            _ => Err(Failure::Data),
-        }
+        let failure = match response.status() {
+            status if status.is_success() => return Ok(response),
+            status if status.is_server_error() => Failure::Network,
+            StatusCode::UNAUTHORIZED => {
+                return Err(Rejection {
+                    failure: Failure::Denied,
+                    may_reject_token: true,
+                });
+            }
+            StatusCode::FORBIDDEN => {
+                #[derive(Deserialize)]
+                struct Reply {
+                    code: String,
+                }
+                // The server gives a rejected token and a missing permission the same code.
+                let may_reject_token = response
+                    .json::<Reply>()
+                    .await
+                    .is_ok_and(|reply| reply.code == "access_denied");
+                return Err(Rejection {
+                    failure: Failure::Denied,
+                    may_reject_token,
+                });
+            }
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT => Failure::Refused,
+            StatusCode::TOO_MANY_REQUESTS => Failure::RateLimited,
+            _ => Failure::Data,
+        };
+        Err(failure.into())
     }
 }
 
@@ -323,11 +359,29 @@ impl Session {
         body: Option<Value>,
     ) -> Result<Response, Failure> {
         if let Some(account) = &self.account {
-            let bearer = account.bearer(&self.server, &self.cookie).await?;
-            return self
+            let (bearer, cached) = account.bearer(&self.server, &self.cookie, None).await?;
+            let result = self
                 .server
-                .send_with(method, path, Some((AUTHORIZATION, &bearer)), body)
+                .send_with(
+                    method.clone(),
+                    path,
+                    Some((AUTHORIZATION, &bearer)),
+                    body.clone(),
+                )
                 .await;
+            return match result {
+                // The denial precedes any change, so one retry with a fresh token is safe.
+                Err(rejection) if cached && rejection.may_reject_token => {
+                    let (bearer, _) = account
+                        .bearer(&self.server, &self.cookie, Some(&bearer))
+                        .await?;
+                    self.server
+                        .send_with(method, path, Some((AUTHORIZATION, &bearer)), body)
+                        .await
+                }
+                result => result,
+            }
+            .map_err(|rejection| rejection.failure);
         }
         self.server
             .send(method, path, Some(&self.cookie), body)
@@ -545,8 +599,47 @@ fn parse_origin(address: &str, allow_loopback_http: bool) -> Result<Url, Failure
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Answers one connection per reply and returns the requested paths.
+    /// The first line of a reply is its status, the rest is its JSON body.
+    pub(super) fn serve(
+        replies: Vec<&'static str>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|reply| {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+                    }
+                    let path = head.split(' ').nth(1).unwrap().to_owned();
+                    let length = head
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+                        .unwrap_or(0);
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    let (status, body) = reply.split_once('\n').unwrap();
+                    write!(
+                        &stream,
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    path
+                })
+                .collect()
+        });
+        (origin, requests)
+    }
 
     #[test]
     fn only_server_origins_are_accepted() {

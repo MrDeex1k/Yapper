@@ -1,6 +1,10 @@
-use crate::server::{Failure, Session};
+use crate::server::{Failure, Grant, Session};
 use livekit::{options::TrackPublishOptions, prelude::*};
-use std::{collections::HashSet, ops::ControlFlow, time::Duration};
+use std::{
+    collections::HashSet,
+    ops::ControlFlow,
+    time::{Duration, Instant},
+};
 use tokio::sync::{mpsc, mpsc::error::TryRecvError, watch};
 use yapper_voice_policy::MicrophoneState;
 
@@ -47,6 +51,42 @@ pub enum Event {
     Reconnecting,
     Ended(Option<Failure>),
     Failed(Failure),
+}
+
+const MAX_RECOVERIES: u8 = 2;
+const STABLE_CALL: Duration = Duration::from_secs(10);
+
+/// Limits replacements of a call that keeps dropping. A call that stayed connected for
+/// `STABLE_CALL` gets the full number of attempts again.
+#[derive(Default)]
+struct Recovery {
+    attempts: u8,
+    connected_at: Option<Instant>,
+}
+
+impl Recovery {
+    fn connected(&mut self, now: Instant) {
+        self.connected_at = Some(now);
+    }
+
+    /// Ends the connected period. Time spent reconnecting does not count towards a stable call.
+    fn interrupted(&mut self, now: Instant) {
+        if self
+            .connected_at
+            .take()
+            .is_some_and(|connected| now.duration_since(connected) >= STABLE_CALL)
+        {
+            self.attempts = 0;
+        }
+    }
+
+    fn next_attempt(&mut self) -> bool {
+        if self.attempts >= MAX_RECOVERIES {
+            return false;
+        }
+        self.attempts += 1;
+        true
+    }
 }
 
 #[derive(Default)]
@@ -197,29 +237,27 @@ pub async fn run(
     let result = if leaving {
         Ok(())
     } else {
-        let mut retries = 0;
+        let mut recovery = Recovery::default();
         let mut connection = ConnectionGeneration::default();
         loop {
             if session.validate_grant(&grant, &channel).is_err() {
                 break Err(Failure::Data);
             }
             let result = Box::pin(call(
-                &grant.url,
-                &grant.token,
-                grant.can_publish,
+                &grant,
                 &mut controls,
                 &mut desired_microphone,
                 &mut connection,
+                &mut recovery,
                 &events,
             ))
             .await;
-            if !matches!(result, Err(Failure::Voice)) || retries >= 2 {
+            if !matches!(result, Err(Failure::Voice)) || !recovery.next_attempt() {
                 break result;
             }
             if controls.drain().is_break() {
                 break Ok(());
             }
-            retries += 1;
             let _ = events.send(Event::Reconnecting);
             if controls
                 .wait_for(tokio::time::sleep(Duration::from_secs(1)))
@@ -251,12 +289,11 @@ pub async fn run(
 }
 
 async fn call(
-    url: &str,
-    token: &str,
-    mut can_publish: bool,
+    grant: &Grant,
     controls: &mut VoiceCommands,
     desired_microphone: &mut watch::Receiver<Option<ConnectionGeneration>>,
     connection: &mut ConnectionGeneration,
+    recovery: &mut Recovery,
     events: &mpsc::UnboundedSender<Event>,
 ) -> Result<(), Failure> {
     if controls.drain().is_break() {
@@ -267,7 +304,7 @@ async fn call(
     let joined = controls
         .wait_for(tokio::time::timeout(
             Duration::from_secs(20),
-            Room::connect(url, token, RoomOptions::default()),
+            Room::connect(&grant.url, &grant.token, RoomOptions::default()),
         ))
         .await;
     let ControlFlow::Continue(joined) = joined else {
@@ -282,6 +319,8 @@ async fn call(
     let mut microphone: Option<LocalAudioTrack> = None;
     let mut enabled = false;
     let mut connected = true;
+    let mut can_publish = grant.can_publish;
+    recovery.connected(Instant::now());
     connection.advance();
     desired_microphone.borrow_and_update();
     controls.playback.apply(&room);
@@ -348,6 +387,7 @@ async fn call(
                     let _ = events.send(Event::CanPublish(can_publish));
                 }
                 Some(RoomEvent::Reconnecting) => {
+                    recovery.interrupted(Instant::now());
                     connection.advance();
                     connected = false;
                     enabled = false;
@@ -357,6 +397,7 @@ async fn call(
                     let _ = events.send(Event::Reconnecting);
                 }
                 Some(RoomEvent::Reconnected) => {
+                    recovery.connected(Instant::now());
                     connected = true;
                     controls.playback.apply(&room);
                     let _ = events.send(Event::Connected {
@@ -405,6 +446,7 @@ async fn call(
             },
         }
     };
+    recovery.interrupted(Instant::now());
     if let Some(track) = microphone {
         track.mute();
     }
@@ -451,6 +493,28 @@ fn peers(room: &Room) -> Vec<Peer> {
 mod tests {
     use super::*;
     use crate::{server::Server, signaling};
+
+    #[test]
+    fn a_stable_call_regains_its_recovery_attempts() {
+        let start = Instant::now();
+        let mut recovery = Recovery::default();
+        recovery.connected(start);
+        // Reconnecting for longer than STABLE_CALL does not make a short call stable.
+        recovery.interrupted(start + Duration::from_secs(1));
+        recovery.interrupted(start + Duration::from_secs(60));
+        assert!(recovery.next_attempt());
+        assert!(recovery.next_attempt());
+        assert!(!recovery.next_attempt());
+
+        recovery.connected(start);
+        recovery.interrupted(start + Duration::from_secs(9));
+        assert!(!recovery.next_attempt());
+        recovery.connected(start);
+        recovery.interrupted(start + STABLE_CALL);
+        assert!(recovery.next_attempt());
+        assert!(recovery.next_attempt());
+        assert!(!recovery.next_attempt());
+    }
 
     #[tokio::test]
     async fn delayed_microphone_intent_is_rejected_after_reconnection() {

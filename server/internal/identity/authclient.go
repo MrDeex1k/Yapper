@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -39,20 +41,26 @@ func (c *AuthClient) post(ctx context.Context, path string, body, result any) er
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.client.Do(req)
 	if err != nil {
-		return errors.New("authentication service unavailable")
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer res.Body.Close()
 	if path == "/internal/moderators" && res.StatusCode == http.StatusConflict {
 		return ErrAccountConflict
 	}
 	if res.StatusCode != http.StatusOK {
-		return errors.New("authentication service rejected request")
+		return fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
 	}
 	data, err = io.ReadAll(io.LimitReader(res.Body, 8193))
-	if err != nil || len(data) > 8192 {
-		return errors.New("invalid authentication response")
+	if err == nil && len(data) > 8192 {
+		err = errors.New("response is too large")
 	}
-	return json.Unmarshal(data, result)
+	if err == nil {
+		err = json.Unmarshal(data, result)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return nil
 }
 func (c *AuthClient) CheckSessionActive(ctx context.Context, account Account) error {
 	if account.SessionID == "" {
@@ -69,6 +77,23 @@ func (c *AuthClient) CheckSessionActive(ctx context.Context, account Account) er
 		return ErrUnauthorized
 	}
 	return nil
+}
+
+// CheckSessionsActive checks many sessions within one deadline and returns one result per account.
+func (c *AuthClient) CheckSessionsActive(ctx context.Context, accounts []Account) []error {
+	const parallel = 8
+	results := make([]error, len(accounts))
+	slots := make(chan struct{}, parallel)
+	var checks sync.WaitGroup
+	for i, account := range accounts {
+		slots <- struct{}{}
+		checks.Go(func() {
+			defer func() { <-slots }()
+			results[i] = c.CheckSessionActive(ctx, account)
+		})
+	}
+	checks.Wait()
+	return results
 }
 func (c *AuthClient) BootstrapOwner(ctx context.Context, username, password string) (string, error) {
 	return c.provision(ctx, "/internal/bootstrap", username, password)

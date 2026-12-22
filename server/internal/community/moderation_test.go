@@ -212,6 +212,18 @@ func TestVoiceRemovalIsScopedAndRoleDirectoryIsOwnerOnly(t *testing.T) {
 	if _, err := s.VoiceSession(ctx, next.Identity); err != nil {
 		t.Fatalf("replacement grant was removed: %v", err)
 	}
+	// Losing to a removal after the join committed is a conflict, because clients repeat denials.
+	_, err = s.StartVoice(ctx, guest, rooms[0], "", "", "", netip.Addr{}, func(ctx context.Context, _ MediaSession) error {
+		sessions, err := s.AllVoiceSessions(ctx)
+		if err != nil || len(sessions) != 1 {
+			t.Fatalf("committed join: %+v, %v", sessions, err)
+		}
+		_, err = s.RemoveFromVoice(ctx, mod.ID, guest.ID, rooms[0], sessions[0].Identity)
+		return err
+	})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("join overtaken by a removal: %v", err)
+	}
 	if _, err := s.Moderate(ctx, owner.ID, mod.ID, RevokeModerator, false); err != nil {
 		t.Fatal(err)
 	}

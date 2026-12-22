@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,4 +217,91 @@ func TestRefreshDoesNotBlockCachedKeys(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAbortedRequestDoesNotCancelSharedRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		public, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := jwk.Import(public)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := key.Set("kid", "trusted"); err != nil {
+			t.Fatal(err)
+		}
+		set := jwk.NewSet()
+		if err := set.AddKey(key); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := NewVerifier("https://issuer.example", "yapper-api", "https://issuer.example/jwks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-time.After(100 * time.Millisecond):
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data))), Header: make(http.Header)}, nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		aborted := make(chan error, 1)
+		go func() { _, err := v.key(ctx, "trusted"); aborted <- err }()
+		synctest.Wait()
+		cancel()
+		if err := <-aborted; !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("aborted request result: %v", err)
+		}
+		started := time.Now()
+		if _, err := v.key(t.Context(), "trusted"); err != nil {
+			t.Fatalf("an aborted request blocked the next one: %v", err)
+		}
+		if waited := time.Since(started); waited > 100*time.Millisecond {
+			t.Fatalf("next request waited %v", waited)
+		}
+	})
+}
+
+func TestVerifierReportsKeyOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := NewVerifier("https://issuer.example", "yapper-api", "https://issuer.example/jwks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		v.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 503, Body: http.NoBody, Header: make(http.Header)}, nil
+		})
+		token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.RegisteredClaims{Subject: "owner-1", Issuer: "https://issuer.example", Audience: jwt.ClaimStrings{"yapper-api"}, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute))})
+		token.Header["kid"] = "trusted"
+		encoded, err := token.SignedString(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The second call is inside the refresh interval and must report the same outage.
+		for range 2 {
+			if _, err := v.VerifyAccount(t.Context(), encoded); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("outage reported as %v", err)
+			}
+		}
+		if calls != 1 {
+			t.Fatalf("refresh attempts: %d", calls)
+		}
+		if _, err := v.VerifyAccount(t.Context(), "malformed"); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("malformed token reported as %v", err)
+		}
+	})
 }

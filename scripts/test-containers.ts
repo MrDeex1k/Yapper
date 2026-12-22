@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import type { components } from "../packages/api/src/generated.ts";
+import { checkResponse, contractCoverage } from "./api-contract.ts";
 type Schemas = components["schemas"];
 type Guest = { id: string; cookie: string };
 type SmokeState = { channel: string; guest: Guest };
@@ -23,8 +24,9 @@ const call = async <T = Record<string, unknown>>(
   path: string,
   { body, cookie, token, clientIpHeader, method }: RequestOptions = {},
 ) => {
+  const verb = method ?? (body === undefined ? "GET" : "POST");
   const response = await fetch(base + path, {
-    method: method ?? (body === undefined ? "GET" : "POST"),
+    method: verb,
     headers: {
       Origin: base,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -41,6 +43,7 @@ const call = async <T = Record<string, unknown>>(
   } catch {
     data = null;
   }
+  checkResponse(verb, path, response.status, data);
   return {
     response,
     get data(): T {
@@ -681,6 +684,15 @@ expect(
   403,
   "reject archived write",
 );
+for (const [label, path, body] of [
+  ["rename category", `/api/v1/categories/${category.id}`, { name: "Community team" }],
+  ["move category", `/api/v1/categories/${category.id}/move`, { direction: -1 }],
+  ["rename channel", `/api/v1/channels/${channel}`, { name: "general" }],
+  ["move channel", `/api/v1/channels/${channel}/move`, { direction: 1 }],
+  ["delete channel", `/api/v1/channels/${added.id}/delete`, {}],
+] as const) {
+  expect((await call(path, { body, token })).response.status, 200, label);
+}
 console.info(
   "PASS: authorized category and channel writes, preserved default channel, read-only archival.",
 );
@@ -825,6 +837,21 @@ try {
 } finally {
   voiceSocket.close();
 }
+const guestVoice = await call<Schemas["VoiceGrant"]>("/api/v1/voice/grant", {
+  body: { channelId: voiceChannel.id },
+  cookie: secondGuest.cookie,
+});
+expect(guestVoice.response.status, 201, "guest voice grant");
+expect(
+  (
+    await call(`/api/v1/participants/${secondGuest.id}/remove-from-voice`, {
+      body: { channelId: voiceChannel.id, mediaIdentity: guestVoice.data.identity },
+      token,
+    })
+  ).response.status,
+  200,
+  "owner removes a guest from voice",
+);
 // Event tickets expire after 10 seconds, so issue this one only when its socket opens.
 const issued = await call<{ ticket: string }>("/api/v1/events/ticket", {
   body: {},
@@ -960,6 +987,11 @@ expect(
   0,
   "disable retention",
 );
+expect(
+  (await call<Schemas["MessageRetention"]>("/api/v1/message-retention", { token })).data.days,
+  0,
+  "read retention",
+);
 console.info(
   "PASS: timeline, send retry after edit, owner retention and moderator deletion with durable reconciliation.",
 );
@@ -1067,6 +1099,9 @@ await writeFile(".tmp/container-smoke-state.json", JSON.stringify({ channel, gue
 if (process.argv.includes("--verify-internal-tls")) {
   verifyInternalTls();
 }
+const coverage = contractCoverage();
+assert.deepEqual(coverage.missing, [], "Every API operation needs a checked success");
+console.info(`PASS: ${coverage.checked} API operations match the contract.`);
 console.info(
   "PASS: complete container setup/login, two guest identities, invitations, shared durable chat, concurrent retry deduplication, ban, revoked JWT and private ingress.",
 );

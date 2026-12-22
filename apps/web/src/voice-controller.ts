@@ -55,6 +55,8 @@ type LiveSession = {
   microphone: ReturnType<typeof createMicrophone>;
   audio: Map<RemoteAudioTrack, HTMLMediaElement | null>;
   joined: boolean;
+  connectedAt: number | undefined;
+  stable: boolean;
   stopPromise?: Promise<void>;
 };
 function attachAudio(track: RemoteAudioTrack) {
@@ -94,6 +96,13 @@ export const initialVoiceState: VoiceState = {
   supportsOutputPicker: false,
 };
 
+const stableCallMs = 10_000;
+/** Time spent reconnecting does not count towards a stable call. */
+const endConnectedPeriod = (session: LiveSession) => {
+  if (session.connectedAt === undefined) return;
+  if (performance.now() - session.connectedAt >= stableCallMs) session.stable = true;
+  session.connectedAt = undefined;
+};
 const recoverable = new Set([
   DisconnectReason.SIGNAL_CLOSE,
   DisconnectReason.STATE_MISMATCH,
@@ -259,6 +268,8 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       microphone,
       audio: new Map(),
       joined: false,
+      connectedAt: undefined,
+      stable: false,
     };
     active = session;
     attachRoomEvents(session, Boolean(resumeIdentity));
@@ -268,6 +279,7 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       await room.connect(grant.url, grant.token);
       if (!isCurrentSession(session)) return;
       session.joined = true;
+      session.connectedAt = performance.now();
       publish({ status: "connected" });
       updateParticipants(session);
       if (!resumeIdentity) {
@@ -383,9 +395,11 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
         ) {
           pushToTalkHeld = false;
           continuous = false;
+          endConnectedPeriod(session);
           publish({ status: "reconnecting" });
           syncMic();
         } else if (status === ConnectionState.Connected) {
+          session.connectedAt = performance.now();
           publish({ status: "connected" });
           update();
         }
@@ -393,7 +407,10 @@ export function createVoiceController(onState: (next: VoiceState) => void) {
       .on(RoomEvent.Disconnected, (reason) => {
         if (!isCurrentSession(session) || !session.joined) return;
         const { channelId } = session.grant;
-        if (!recovery && reason !== undefined && recoverable.has(reason)) {
+        // A room that drops again right after its recovery is not worth another attempt.
+        endConnectedPeriod(session);
+        const mayRecover = !recovery || session.stable;
+        if (mayRecover && reason !== undefined && recoverable.has(reason)) {
           void select(channelId, session.grant.identity);
         } else {
           void select(null);

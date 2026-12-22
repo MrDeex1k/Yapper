@@ -21,7 +21,7 @@ import type {
   ModeratorInput,
   ModeratorProvisioned,
 } from "@yapper/api";
-type AccountSession = { token: string; refreshedAt: number };
+type AccountSession = { token: string; refreshedAt: number; refresh?: Promise<void> };
 let account: AccountSession | null = null;
 export class APIError extends Error {
   constructor(
@@ -68,14 +68,28 @@ async function readAccountToken() {
   });
   return body.token;
 }
-async function refreshAccount(session: AccountSession) {
-  try {
-    const token = await readAccountToken();
-    if (account === session) Object.assign(session, { token, refreshedAt: Date.now() });
-  } catch (error) {
-    if (account === session && error instanceof APIError) account = null;
-    throw error;
-  }
+// Requests that need a new token at the same time share one refresh.
+function refreshAccount(session: AccountSession) {
+  session.refresh ??= readAccountToken()
+    .then((token) => {
+      Object.assign(session, { token, refreshedAt: Date.now() });
+    })
+    .catch((error: unknown) => {
+      // Only AUTH can end the sign-in. An outage or a rate limit keeps it for the next attempt.
+      if (account === session && error instanceof APIError && [401, 403].includes(error.status))
+        account = null;
+      throw error;
+    })
+    .finally(() => {
+      delete session.refresh;
+    });
+  return session.refresh;
+}
+function mayRejectToken(error: unknown) {
+  return (
+    error instanceof APIError &&
+    (error.status === 401 || (error.status === 403 && error.code === "access_denied"))
+  );
 }
 export async function restoreAccount() {
   const session = await fetchAccount("/api/auth/get-session", {}, (response) => {
@@ -109,10 +123,18 @@ async function requestWithSession<T>(
   signal: AbortSignal | undefined,
   method: string,
 ): Promise<T> {
-  if (session && session === account && Date.now() - session.refreshedAt > 240000) {
-    await refreshAccount(session);
+  if (!session) return requestWithToken(path, body, signal, method, null);
+  const expiring = session === account && Date.now() - session.refreshedAt > 240000;
+  if (expiring) await refreshAccount(session);
+  const { token } = session;
+  try {
+    return await requestWithToken(path, body, signal, method, token);
+  } catch (error) {
+    // The server denies before it changes anything, so one retry with a new token is safe.
+    if (expiring || session !== account || !mayRejectToken(error)) throw error;
+    if (session.token === token) await refreshAccount(session);
+    return requestWithToken(path, body, signal, method, session.token);
   }
-  return requestWithToken(path, body, signal, method, session?.token ?? null);
 }
 function requestWithToken<T>(
   path: string,

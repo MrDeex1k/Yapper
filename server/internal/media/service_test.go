@@ -59,6 +59,25 @@ func TestSignalingGrantTransport(t *testing.T) {
 	}
 }
 
+func TestAbandonedSessionNeedsContinuousAbsence(t *testing.T) {
+	service := &Service{connections: map[string]map[*trackedBody]struct{}{}, absent: map[string]time.Time{}}
+	start := time.Now()
+	if service.abandoned("a", start) || service.abandoned("a", start.Add(abandonedAfter-time.Second)) {
+		t.Fatal("session removed before the recovery window ended")
+	}
+	service.connections["a"] = map[*trackedBody]struct{}{{}: {}}
+	if service.abandoned("a", start.Add(abandonedAfter)) {
+		t.Fatal("connected session removed")
+	}
+	delete(service.connections, "a")
+	if service.abandoned("a", start.Add(abandonedAfter)) {
+		t.Fatal("reconnecting did not restart the window")
+	}
+	if !service.abandoned("a", start.Add(2*abandonedAfter)) {
+		t.Fatal("abandoned session kept")
+	}
+}
+
 func TestSelfHostedReplayGate(t *testing.T) {
 	dsn, endpoint := os.Getenv("TEST_DATABASE_URL"), os.Getenv("TEST_LIVEKIT_URL")
 	if dsn == "" || endpoint == "" {
@@ -672,6 +691,43 @@ func TestSelfHostedReplayGate(t *testing.T) {
 		}
 		if _, err := service.room.GetParticipant(ctx, &livekit.RoomParticipantIdentity{Room: channel, Identity: replacement.Identity}); err != nil {
 			t.Fatal("cleanup removed the replacement participant", err)
+		}
+	})
+	t.Run("abandoned grant is removed after the recovery window", func(t *testing.T) {
+		invitation, err := store.Invite(ctx, owner.ID, community.InvitationOptions{MaxUses: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaver, _, err := store.Guest(ctx, "leaver", invitation, netip.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		channels, err := store.Channels(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var voice string
+		for _, candidate := range channels {
+			if candidate.Kind == "voice" && !candidate.Archived {
+				voice = candidate.ID
+			}
+		}
+		grant, err := service.Grant(ctx, leaver, voice, "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.reconcileOnce(ctx)
+		if _, err := store.VoiceSession(ctx, grant.Identity); err != nil {
+			t.Fatalf("a new grant was removed at once: %v", err)
+		}
+		service.absent[grant.Identity] = time.Now().Add(-abandonedAfter)
+		service.reconcileOnce(ctx)
+		if _, err := store.VoiceSession(ctx, grant.Identity); !errors.Is(err, community.ErrDenied) {
+			t.Fatalf("abandoned grant kept: %v", err)
+		}
+		service.reconcileOnce(ctx)
+		if _, found := service.absent[grant.Identity]; found {
+			t.Fatal("removed session kept in memory")
 		}
 	})
 	t.Log("Real LiveKit accepts a revoked token directly; Yapper ingress rejects it and closes the previous connection.")

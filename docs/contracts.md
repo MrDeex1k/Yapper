@@ -67,9 +67,19 @@ The owner reads or sets `/message-retention` with `days` from 0 to 36500. Zero k
 
 A manual join sends the channel ID to `POST /api/v1/voice/grant`. The service invalidates the old identity and finishes pending LiveKit removals for that participant before returning the new grant. Leave requests with a media identity affect that identity or its still-pending automatic replacement.
 
-After an established room's SDK reconnect attempts end with a transient disconnect, clients can request a fresh grant with the previous `resumeIdentity` and the same `channelId`. Go checks both against the current unrevoked media session while rotating the grant. If LiveKit cleanup fails, the same resume request can retry that pending replacement. A kick, ban, forced mute, archival, stale identity, or manual leave prevents that automatic recovery. Clients use a manual join to return to an available room with current permissions. An automatic replacement starts muted.
+After an established room's SDK reconnect attempts end with a transient disconnect, clients can request a fresh grant with the previous `resumeIdentity` and the same `channelId`. Go checks both against the current unrevoked media session while rotating the grant. If LiveKit cleanup fails, the same resume request can retry that pending replacement. A kick, ban, forced mute, archival, stale identity, or manual leave prevents that automatic recovery. Clients use a manual join to return to an available room with current permissions. An automatic replacement starts muted and keeps the user's deafen setting. A manual join or leave resets it.
+
+A client replaces a dropped call at most twice in a row. It regains those attempts after the call was connected for at least 10 seconds without interruption. Time spent reconnecting does not count. The terminal client has no automatic recovery.
+
+A join that loses to a newer join, a leave, or moderation after its session was saved returns `409 conflict`. Clients do not repeat it.
 
 Browser and GPUI signaling send the grant in the `access_token` query and use the exact installation `Origin`. The native Android and Swift SDKs send the media grant as `Authorization: Bearer`. Their requests may omit `Origin`. A supplied origin must match the installation, and a request with both credential formats is rejected. Both formats use the same token, session, and membership checks. The application event WebSocket still uses the installation origin and its own ticket.
+
+## Rejected tokens and unavailable dependencies
+
+The API returns `403 access_denied` for both a rejected account token and a missing permission. A signed-in client that used a cached token requests one fresh token and repeats the request once after `401` or `403 access_denied`. This is safe because the server denies access before it changes anything. Codes such as `participant_banned`, `ip_blocked`, and `origin_denied` are final.
+
+When Go cannot reach AUTH or PostgreSQL, it returns `503 service_unavailable`. Clients keep the session and do not treat this response as a sign-out. Open event streams stay connected while their access cannot be checked for up to 15 seconds, then close so that the client reconnects. A completed check that denies access still closes the stream at once.
 
 ## Native client conformance
 

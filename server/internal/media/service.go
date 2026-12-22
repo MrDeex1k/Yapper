@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -32,7 +34,13 @@ type Service struct {
 	mu                  sync.Mutex
 	connections         map[string]map[*trackedBody]struct{}
 	closed              bool
+	// absent records when reconciliation first saw a session without signaling.
+	// Only the reconcile goroutine uses it.
+	absent map[string]time.Time
 }
+
+// abandonedAfter leaves room for client recovery before a silent session is removed.
+const abandonedAfter = 5 * time.Minute
 
 type trackedBody struct {
 	io.ReadWriteCloser
@@ -78,7 +86,7 @@ func New(store *community.Store, auth *identity.AuthClient, endpoint, key, secre
 	if err != nil || target.Host == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || target.Path != "" || (target.Scheme != "http" && target.Scheme != "https") || key == "" || len(secret) < 32 {
 		return nil, errors.New("invalid media configuration")
 	}
-	return &Service{store: store, auth: auth, key: key, secret: secret, origin: origin, target: target, room: lksdk.NewRoomServiceClient(endpoint, key, secret), connections: map[string]map[*trackedBody]struct{}{}}, nil
+	return &Service{store: store, auth: auth, key: key, secret: secret, origin: origin, target: target, room: lksdk.NewRoomServiceClient(endpoint, key, secret), connections: map[string]map[*trackedBody]struct{}{}, absent: map[string]time.Time{}}, nil
 }
 func (s *Service) Grant(ctx context.Context, actor community.Participant, channel, subject, sessionID, resumeIdentity string) (Grant, error) {
 	m, err := s.store.StartVoice(ctx, actor, channel, subject, sessionID, resumeIdentity, identity.ClientAddress(ctx), s.remove)
@@ -154,11 +162,20 @@ func (s *Service) current(ctx context.Context, mediaIdentity string) (community.
 		return m, err
 	}
 	if m.AuthSessionID != "" {
-		if authErr := s.auth.CheckSessionActive(ctx, identity.Account{RegisteredClaims: jwt.RegisteredClaims{Subject: m.AuthSubject}, SessionID: m.AuthSessionID}); authErr != nil {
+		if authErr := s.auth.CheckSessionActive(ctx, sessionAccount(m)); authErr != nil {
 			return m, authErr
 		}
 	}
 	return m, err
+}
+
+func sessionAccount(m community.MediaSession) identity.Account {
+	return identity.Account{RegisteredClaims: jwt.RegisteredClaims{Subject: m.AuthSubject}, SessionID: m.AuthSessionID}
+}
+
+// denied separates a decision against the session from a failure to decide.
+func denied(err error) bool {
+	return errors.Is(err, community.ErrDenied) || errors.Is(err, community.ErrIPBlocked) || errors.Is(err, identity.ErrUnauthorized)
 }
 
 // Native SDKs send their media grant as a bearer credential. Browser signaling
@@ -210,6 +227,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m, err := s.current(r.Context(), claims.Subject)
 	if err == nil && m.AuthSubject == "" {
 		err = s.store.CheckGuestAddress(r.Context(), identity.ClientAddress(r.Context()))
+	}
+	if err != nil && !denied(err) {
+		if r.Context().Err() == nil {
+			slog.Warn("media admission unavailable", "error", err)
+		}
+		http.Error(w, "media unavailable", http.StatusServiceUnavailable)
+		return
 	}
 	if err != nil || m.ChannelID != claims.Video.Room {
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -296,15 +320,15 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	unauthorized := s.unauthorizedSessions(ctx, sessions)
+	now := time.Now()
+	stored := make(map[string]struct{}, len(sessions))
 	for _, m := range sessions {
 		if ctx.Err() != nil {
 			return
 		}
-		item, done := context.WithTimeout(ctx, 3*time.Second)
-		_, err := s.current(item, m.Identity)
-		done()
-		if errors.Is(err, community.ErrVoiceResumePending) ||
-			(!errors.Is(err, community.ErrDenied) && !errors.Is(err, identity.ErrUnauthorized)) {
+		stored[m.Identity] = struct{}{}
+		if m.Allowed && !unauthorized[m.Identity] && (m.ResumePending || !s.abandoned(m.Identity, now)) {
 			continue
 		}
 		cleanup, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -314,6 +338,49 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 		}
 		cancel()
 	}
+	maps.DeleteFunc(s.absent, func(identity string, _ time.Time) bool {
+		_, found := stored[identity]
+		return !found
+	})
+}
+
+// unauthorizedSessions reports only sessions that AUTH explicitly rejected.
+func (s *Service) unauthorizedSessions(ctx context.Context, sessions []community.VoiceSessionState) map[string]bool {
+	var identities []string
+	var accounts []identity.Account
+	for _, m := range sessions {
+		if m.Allowed && m.AuthSessionID != "" {
+			identities = append(identities, m.Identity)
+			accounts = append(accounts, sessionAccount(m.MediaSession))
+		}
+	}
+	if len(accounts) == 0 {
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	result := map[string]bool{}
+	for i, err := range s.auth.CheckSessionsActive(bounded, accounts) {
+		result[identities[i]] = errors.Is(err, identity.ErrUnauthorized)
+	}
+	return result
+}
+
+// abandoned reports a session whose signaling connection has been missing too long.
+func (s *Service) abandoned(identity string, now time.Time) bool {
+	s.mu.Lock()
+	connected := len(s.connections[identity]) != 0
+	s.mu.Unlock()
+	if connected {
+		delete(s.absent, identity)
+		return false
+	}
+	since, found := s.absent[identity]
+	if !found {
+		s.absent[identity] = now
+		return false
+	}
+	return now.Sub(since) >= abandonedAfter
 }
 
 func (s *Service) Close() {

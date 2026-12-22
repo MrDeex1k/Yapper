@@ -333,7 +333,7 @@ impl Language {
                 "The server owner must complete setup first.",
                 "Właściciel musi najpierw skonfigurować serwer.",
             ),
-            Failure::Denied => (
+            Failure::Denied | Failure::Refused => (
                 "The server denied the request. Check your invitation or permissions.",
                 "Serwer odrzucił żądanie. Sprawdź zaproszenie lub uprawnienia.",
             ),

@@ -109,6 +109,7 @@ func run() error {
 	var workers sync.WaitGroup
 	workers.Go(func() { mediaService.Reconcile(ctx) })
 	workers.Go(func() { api.RunMessageRetention(ctx) })
+	workers.Go(func() { api.RunEventAccess(ctx) })
 	defer func() { stop(); workers.Wait() }()
 	done := make(chan error, 1)
 	go func() { done <- serve() }()

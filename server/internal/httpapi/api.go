@@ -4,8 +4,11 @@ package httpapi
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/MrDeex1k/Yapper/server/internal/identity"
 )
 
 type IdentityVerifier interface {
@@ -24,6 +27,10 @@ func New(verifier IdentityVerifier) http.Handler {
 			return
 		}
 		subject, err := verifier.Verify(r.Context(), raw)
+		if errors.Is(err, identity.ErrUnavailable) {
+			resultError(w, err)
+			return
+		}
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthorized"})
 			return

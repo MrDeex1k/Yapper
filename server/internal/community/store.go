@@ -216,27 +216,65 @@ func (s *Store) AccountIdentity(ctx context.Context, subject string) (Participan
 	return scanParticipant(s.Pool.QueryRow(ctx, "SELECT id::text,nickname,role,mic_muted,kick_generation,banned FROM participants WHERE auth_subject=$1", subject))
 }
 
+// EventAccess identifies one event stream by its membership and observed guest IP.
+type EventAccess struct {
+	Participant Participant
+	Address     netip.Addr
+}
+
 // CheckEventAccess checks the stream's current membership and observed guest IP.
 func (s *Store) CheckEventAccess(ctx context.Context, guest Participant, address netip.Addr) error {
-	var generation int64
-	var banned, blocked bool
-	err := s.Pool.QueryRow(ctx, `SELECT kick_generation,banned,
-		EXISTS(SELECT FROM ip_blocks WHERE address=$2)
-		FROM participants WHERE id=$1`, guest.ID, address).Scan(&generation, &banned, &blocked)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return ErrDenied
-	case err != nil:
+	results, err := s.CheckEventAccesses(ctx, []EventAccess{{guest, address}})
+	if err != nil {
 		return err
-	case banned:
-		return ErrBanned
-	case generation != guest.KickGeneration:
-		return ErrKicked
-	case blocked:
-		return ErrIPBlocked
-	default:
-		return nil
 	}
+	return results[0]
+}
+
+// CheckEventAccesses checks every stream with one query. The slice holds one
+// decision per entry; the error means that no decision could be made.
+func (s *Store) CheckEventAccesses(ctx context.Context, entries []EventAccess) ([]error, error) {
+	ids := make([]string, len(entries))
+	addresses := make([]netip.Addr, len(entries))
+	for i, entry := range entries {
+		ids[i], addresses[i] = entry.Participant.ID, entry.Address
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT p.kick_generation,p.banned,
+		EXISTS(SELECT FROM ip_blocks b WHERE b.address=r.address)
+		FROM unnest($1::uuid[],$2::inet[]) WITH ORDINALITY r(id,address,position)
+		LEFT JOIN participants p ON p.id=r.id ORDER BY r.position`, ids, addresses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	results := make([]error, 0, len(entries))
+	for rows.Next() {
+		var generation *int64
+		var banned *bool
+		var blocked bool
+		if err := rows.Scan(&generation, &banned, &blocked); err != nil {
+			return nil, err
+		}
+		var denial error
+		switch {
+		case generation == nil || banned == nil:
+			denial = ErrDenied
+		case *banned:
+			denial = ErrBanned
+		case *generation != entries[len(results)].Participant.KickGeneration:
+			denial = ErrKicked
+		case blocked:
+			denial = ErrIPBlocked
+		}
+		results = append(results, denial)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(results) != len(entries) {
+		return nil, errors.New("incomplete event access result")
+	}
+	return results, nil
 }
 func scanParticipant(row pgx.Row) (Participant, error) {
 	var p Participant

@@ -84,7 +84,11 @@ The [shadcn lint documentation](https://github.com/shadcn-ui/lint) inspected dur
 
 GitHub Actions workflows are not permitted in this repository. Run checks locally and record their results in the PR; do not add files under `.github/workflows/`.
 
-Run `pnpm check` for formatting, lint, API drift, type checking, isolated tests, and builds in the pnpm workspace. Run Cargo, Gradle, and Xcode checks separately. Run `pnpm test:integration` separately against the disposable development database; it is uncached. Root build/test/typecheck wrappers include actual toolchain/platform versions in Turbo cache identity. Use those wrappers for artifact-producing checks.
+Run `pnpm check` for formatting, lint, API drift, type checking, isolated tests, and builds in the pnpm workspace. Run Cargo, Gradle, and Xcode checks separately.
+
+Run `pnpm check:full` before merging changes to the server, AUTH, database, or API contract. It needs Docker and no `.env`. It checks the pinned Node, Bun, and Go versions, then runs `pnpm check`, the Go analysis, the Go race tests with disposable PostgreSQL and LiveKit, the AUTH integration test, and the container test including a restart. The container test compares every documented API operation with the OpenAPI schema. A skipped Go test outside the short list in [`scripts/check-full.ts`](../scripts/check-full.ts) fails the run. The command removes its containers, volumes, and images, and lists the checks it does not cover: browser tests, TURN, and the native clients.
+
+Run `pnpm test:integration` separately against the disposable development database; it is uncached. Root build/test/typecheck wrappers include actual toolchain/platform versions in Turbo cache identity. Use those wrappers for artifact-producing checks.
 
 Local JS/TS verification checks formatting, lint, types, translation parity, and relevant unit/integration tests. Local Go verification uses formatting, static analysis, tests, and race testing for concurrency-sensitive code. Test contracts between AUTH, Go, and clients against real services where mocks would hide compatibility failures.
 

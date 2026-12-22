@@ -164,11 +164,6 @@ const sample = {
   createdAt: new Date().toISOString(),
   revision: 1,
 };
-class TestAPIError extends Error {
-  constructor(public status: number) {
-    super("test API failure");
-  }
-}
 const calls: string[] = [];
 let readChangesOverride:
   | ((channel: string, revision: number) => Promise<{ changes: typeof changes }>)
@@ -178,6 +173,7 @@ const {
   restoreAccount,
   login,
   logout,
+  APIError,
   bindVoiceRequest,
   request: requestFromServer,
 } = await import("../src/api");
@@ -201,7 +197,7 @@ mock.module("../src/api", () => ({
       return { changes: changes.filter((change) => change.revision > revision) };
     },
   },
-  APIError: TestAPIError,
+  APIError,
   bindVoiceRequest: () => (useRealVoiceRequests ? bindVoiceRequest() : fakeVoiceRequest),
 }));
 async function fakeVoiceRequest(
@@ -215,7 +211,7 @@ async function fakeVoiceRequest(
     );
     if (input.resumeIdentity && failNextResume) {
       failNextResume = false;
-      throw new TestAPIError(503);
+      throw new APIError("test_failure", 503);
     }
     return {
       identity,
@@ -285,6 +281,56 @@ for (const { path, run } of [
     }
   });
 }
+
+test("a rejected token is refreshed once for all requests and an AUTH outage keeps the sign-in", async () => {
+  let issued = 0;
+  let accepted = "token-1";
+  let tokenStatus = 200;
+  const denied = (code: string) => Response.json({ code }, { status: 403 });
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (path, init) => {
+    if (path === "/api/auth/token")
+      return tokenStatus === 200
+        ? Response.json({ token: `token-${++issued}` })
+        : Response.json({}, { status: tokenStatus });
+    if (path === "/api/v1/banned") return denied("participant_banned");
+    if (!String(path).startsWith("/api/v1/")) return Response.json({});
+    const bearer = new Headers(init?.headers).get("Authorization");
+    return bearer === `Bearer ${accepted}` ? Response.json({ bearer }) : denied("access_denied");
+  });
+  const read = () => requestFromServer<{ bearer: string }>("/api/v1/me");
+  try {
+    await login("moderator", "password");
+    accepted = "token-2";
+    const replies = await Promise.all([read(), read(), read()]);
+    expect(replies.map(({ bearer }) => bearer)).toEqual(Array(3).fill("Bearer token-2"));
+    expect(issued).toBe(2);
+
+    await expect(requestFromServer("/api/v1/banned")).rejects.toMatchObject({
+      code: "participant_banned",
+    });
+    expect(issued).toBe(2);
+
+    accepted = "token-3";
+    for (tokenStatus of [503, 429]) {
+      await expect(read()).rejects.toMatchObject({ status: tokenStatus });
+    }
+    tokenStatus = 200;
+    expect(await read()).toEqual({ bearer: "Bearer token-3" });
+
+    accepted = "never";
+    await expect(read()).rejects.toMatchObject({ status: 403 });
+    expect(issued).toBe(4);
+
+    tokenStatus = 401;
+    await expect(read()).rejects.toMatchObject({ status: 401 });
+    await expect(read()).rejects.toMatchObject({ status: 403 });
+    expect(fetchMock.mock.calls.at(-1)?.[1]?.headers).not.toHaveProperty("Authorization");
+  } finally {
+    fetchMock.mockImplementation(async () => Response.json({}));
+    await logout();
+    fetchMock.mockRestore();
+  }
+});
 
 test("a failed staff sign-in keeps guest requests on the guest session", async () => {
   const membershipStarted = Promise.withResolvers<void>();
@@ -536,7 +582,7 @@ test("chat publishes a deletion before the next change batch and clears its reco
   }
   const secondBatch = Promise.withResolvers<{ changes: typeof changes }>();
   const requestedSecondBatch = Promise.withResolvers<void>();
-  const fault = new TestAPIError(503);
+  const fault = new APIError("test_failure", 503);
   changes = [];
   try {
     await act(async () => root.render(createElement(Harness)));
@@ -656,6 +702,42 @@ test("a terminal network failure requests one new grant and moderation never aut
     expect(voiceRequests.filter((entry) => entry.startsWith("grant:"))).toHaveLength(2);
     expect(activeRooms.size).toBe(0);
   } finally {
+    controller.dispose();
+  }
+});
+
+test("a recovered call recovers again only after it was stable", async () => {
+  voiceRequests = [];
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const connections: (() => void)[] = [];
+  let status = "";
+  const controller = createVoiceController((state) => {
+    if (state.status === "connected" && status !== "connected") connections.shift()?.();
+    status = state.status;
+  });
+  const drop = () => {
+    const reconnected = new Promise<void>((resolve) => connections.push(resolve));
+    TestRoom.latest.emit("Disconnected", 9);
+    return reconnected;
+  };
+  const grants = () => voiceRequests.filter((entry) => entry.startsWith("grant:"));
+  try {
+    await controller.join("voice");
+    controller.toggleDeafen();
+    await drop();
+    now += 10_000;
+    await drop();
+    expect(grants()).toHaveLength(3);
+    now += 9_999;
+    // Time spent reconnecting does not count.
+    TestRoom.latest.emit("ConnectionStateChanged", "reconnecting");
+    now += 60_000;
+    TestRoom.latest.emit("Disconnected", 9);
+    await controller.leave();
+    expect(grants()).toHaveLength(3);
+  } finally {
+    clock.mockRestore();
     controller.dispose();
   }
 });

@@ -68,6 +68,9 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     private var connection: Task<Void, Never>?
     private var deafened = false
     private var established = false
+    private var stable = false
+    private var connectedAt: ContinuousClock.Instant?
+    private let stableCall = Duration.seconds(10)
     private var recovering = false
     @Published private var volumes: [String: Double] = [:]
     private let mic = MicrophoneIntent()
@@ -112,12 +115,16 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         room = session
         self.grant = grant
         established = false
+        stable = false
+        connectedAt = nil
         recovering = recovery
+        if !recovery { deafened = false }
         connection = Task { [weak self] in
             do {
                 try await session.connect(url: grant.url, token: grant.token)
                 guard let self, self.room === session else { return }
                 self.established = true
+                self.connectedAt = .now
                 self.refreshVoice(session)
                 if !recovery && self.microphoneOnJoin && self.canUseMicrophone {
                     #if os(macOS)
@@ -250,7 +257,7 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         mic.update(enabled: false)
         micCommand?.cancel()
         micCommand = nil
-        deafened = false
+        if !willRecover { deafened = false }
         Task { await session.disconnect() }
         if let current, !willRecover { client.voiceEnded(identity: current.identity, failed: failed) }
     }
@@ -259,7 +266,10 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         Task { @MainActor in
             guard self.room === room else { return }
             if state == .reconnecting {
+                self.endConnectedPeriod()
                 self.setMicrophone(false)
+            } else if state == .connected && self.established {
+                self.connectedAt = self.connectedAt ?? .now
             }
             self.refreshVoice(room)
         }
@@ -269,10 +279,18 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         Task { @MainActor [weak self] in self?.handleUnexpectedDisconnect(room, error: error) }
     }
 
+    /// Time spent reconnecting does not count towards a stable call.
+    private func endConnectedPeriod() {
+        if let connectedAt, .now - connectedAt >= stableCall { stable = true }
+        connectedAt = nil
+    }
+
     private func handleUnexpectedDisconnect(_ session: Room, error: LiveKitError?) {
         guard room === session, let grant else { return }
         let transient = error.map { [.network, .timedOut, .serverShutdown, .stateMismatch].contains($0.type) } ?? false
-        let resume = established && !recovering && transient
+        // A room that drops again right after its recovery is not worth another attempt.
+        endConnectedPeriod()
+        let resume = established && (!recovering || stable) && transient
         closeVoice(failed: true, willRecover: resume)
         if resume {
             client.recoverVoice(identity: grant.identity) { [weak self] in self?.startVoice($0, recovery: true) }

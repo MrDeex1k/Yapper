@@ -47,6 +47,9 @@ type ticket struct {
 type stream struct {
 	connection *websocket.Conn
 	queue      chan []byte
+	who        principal
+	deny       context.CancelCauseFunc
+	confirmed  time.Time // guarded by CommunityAPI.mu
 }
 type CommunityAPI struct {
 	store        *community.Store
@@ -139,6 +142,9 @@ func resultError(w http.ResponseWriter, err error) {
 	case errors.Is(err, community.ErrNotConfigured):
 		fail(w, 409, "not_configured")
 	default:
+		if logged, ok := w.(*loggedResponse); ok {
+			logged.cause = err
+		}
 		fail(w, 503, "service_unavailable")
 	}
 }
@@ -253,7 +259,7 @@ func (a *CommunityAPI) setup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]bool{"configured": true})
 }
 func (a *CommunityAPI) join(w http.ResponseWriter, r *http.Request) {
-	if !allowRequest(w, &a.guestLimit, identity.ClientAddress(r.Context()).String(), a.config.GuestJoinsPerMinute) {
+	if !allowRequest(w, &a.guestLimit, identity.ClientAddress(r.Context()).String(), a.config.GuestJoinsPerMinute, a.config.GuestJoinsPerMinute) {
 		return
 	}
 	var body struct {
@@ -321,7 +327,7 @@ func (a *CommunityAPI) send(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !allowRequest(w, &a.messageLimit, p.participant.ID, a.config.MessagesPerMinute) {
+	if !allowRequest(w, &a.messageLimit, p.participant.ID, a.config.MessagesPerMinute, messageBurst) {
 		return
 	}
 	id := r.PathValue("id")
@@ -371,14 +377,13 @@ func (a *CommunityAPI) issueTicket(w http.ResponseWriter, r *http.Request) {
 
 const kickedCloseCode websocket.StatusCode = 4001
 
+// current checks the session itself: the short-lived token only had to be valid
+// when the ticket was issued.
 func (a *CommunityAPI) current(ctx context.Context, p principal) error {
 	if err := a.store.CheckEventAccess(ctx, p.participant, p.address); err != nil {
 		return err
 	}
 	if p.account != nil {
-		if p.account.ExpiresAt == nil || time.Now().After(p.account.ExpiresAt.Time) {
-			return identity.ErrUnauthorized
-		}
 		return a.auth.CheckSessionActive(ctx, *p.account)
 	}
 	return nil
@@ -410,6 +415,7 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 		}
 		t.who.address = identity.ClientAddress(r.Context())
 	}
+	confirmed := time.Now()
 	if err := a.current(r.Context(), t.who); err != nil {
 		resultError(w, err)
 		return
@@ -428,7 +434,9 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(1024)
 	ctx := conn.CloseRead(r.Context())
-	s := &stream{connection: conn, queue: make(chan []byte, 32)}
+	access, deny := context.WithCancelCause(ctx)
+	defer deny(nil)
+	s := &stream{connection: conn, queue: make(chan []byte, eventQueue), who: t.who, deny: deny, confirmed: confirmed}
 	initial, _ := json.Marshal(map[string]any{"version": 1, "type": "ready", "payload": map[string]bool{"reconcile": true}})
 	s.queue <- initial
 	a.mu.Lock()
@@ -436,25 +444,20 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.streams, s); a.mu.Unlock() }()
 	// Recheck after registration so a ban racing the handshake cannot escape disconnect.
-	checkCurrent := func(ctx context.Context) bool {
-		err := a.current(ctx, t.who)
-		if errors.Is(err, community.ErrKicked) {
-			_ = conn.Close(kickedCloseCode, "kicked")
-		}
-		return err == nil
+	recheck, cancel := context.WithTimeout(ctx, accessCheckTimeout)
+	if err := a.current(recheck, t.who); accessDenied(err) {
+		deny(err)
 	}
-	if !checkCurrent(ctx) {
-		return
-	}
+	cancel()
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return
+		case <-access.Done():
 		case data := <-s.queue:
-			if !checkCurrent(ctx) {
-				return
+			// Denial wins over an event that was queued at the same time.
+			if access.Err() != nil {
+				break
 			}
 			writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err = conn.Write(writeCtx, websocket.MessageText, data)
@@ -463,12 +466,15 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-timer.C:
-			checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			current := checkCurrent(checkCtx)
-			cancel()
-			if !current {
+			if !a.recentlyConfirmed(s, time.Now()) {
 				return
 			}
+		}
+		if access.Err() != nil {
+			if errors.Is(context.Cause(access), community.ErrKicked) {
+				_ = conn.Close(kickedCloseCode, "kicked")
+			}
+			return
 		}
 	}
 }

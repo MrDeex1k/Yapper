@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 const VAULT_SERVICE: &str = "Yapper Terminal";
+const TOKEN_REFRESH: Duration = Duration::from_secs(240);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,21 @@ pub(crate) enum Error {
     Microphone,
     VoiceTargetGone,
     Kicked,
+}
+
+/// A failed request, with whether a fresh account token could change the outcome.
+struct Rejection {
+    error: Error,
+    may_reject_token: bool,
+}
+
+impl From<Error> for Rejection {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            may_reject_token: false,
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -328,6 +344,7 @@ impl Server {
     ) -> Result<Response, Error> {
         self.send_with(method, path, cookie.map(|value| (COOKIE, value)), body)
             .await
+            .map_err(|rejection| rejection.error)
     }
 
     async fn send_with(
@@ -336,7 +353,7 @@ impl Server {
         path: &str,
         auth: Option<(HeaderName, &HeaderValue)>,
         body: Option<Value>,
-    ) -> Result<Response, Error> {
+    ) -> Result<Response, Rejection> {
         let url = self.origin.join(path).map_err(|_| Error::Data)?;
         let mut request = self
             .client
@@ -357,8 +374,12 @@ impl Server {
         struct Failure {
             code: String,
         }
-        let code = decode::<Failure>(response).await.ok();
-        Err(match code.as_ref().map(|code| code.code.as_str()) {
+        let failure = decode::<Failure>(response).await.ok();
+        let code = failure.as_ref().map(|failure| failure.code.as_str());
+        // The server gives a rejected token and a missing permission the same code.
+        let may_reject_token = status == StatusCode::UNAUTHORIZED
+            || (status == StatusCode::FORBIDDEN && code == Some("access_denied"));
+        let error = match code {
             Some("participant_banned" | "ip_blocked") => Error::Blocked,
             Some("invalid_nickname") => Error::Nickname,
             Some("invitation_denied" | "invalid_invitation") => Error::Invitation,
@@ -372,7 +393,45 @@ impl Server {
                 status if status.is_server_error() => Error::Network,
                 _ => Error::Data,
             },
+        };
+        Err(Rejection {
+            error,
+            may_reject_token,
         })
+    }
+}
+
+impl Account {
+    /// Returns the account token and whether it was already cached. A cached token equal to
+    /// `rejected` is replaced; one that another request already replaced is reused.
+    async fn bearer(
+        &self,
+        server: &Server,
+        cookie: &HeaderValue,
+        rejected: Option<&HeaderValue>,
+    ) -> Result<(HeaderValue, bool), Error> {
+        let mut state = self.0.lock().await;
+        if let Some((issued, token)) = state.as_ref()
+            && issued.elapsed() < TOKEN_REFRESH
+            && rejected != Some(token)
+        {
+            return Ok((token.clone(), true));
+        }
+        #[derive(Deserialize)]
+        struct Token {
+            token: String,
+        }
+        let token: Token = decode(
+            server
+                .send(Method::GET, "/api/auth/token", Some(cookie), None)
+                .await?,
+        )
+        .await?;
+        let mut header =
+            HeaderValue::from_str(&format!("Bearer {}", token.token)).map_err(|_| Error::Data)?;
+        header.set_sensitive(true);
+        *state = Some((Instant::now(), header.clone()));
+        Ok((header, false))
     }
 }
 
@@ -407,32 +466,29 @@ impl Session {
                 .send(method, path, Some(&self.cookie), body)
                 .await;
         };
-        let header = {
-            let mut cached = account.0.lock().await;
-            if cached
-                .as_ref()
-                .is_none_or(|(issued, _)| issued.elapsed() >= Duration::from_secs(240))
-            {
-                #[derive(Deserialize)]
-                struct Token {
-                    token: String,
-                }
-                let token: Token = decode(
-                    self.server
-                        .send(Method::GET, "/api/auth/token", Some(&self.cookie), None)
-                        .await?,
-                )
-                .await?;
-                let mut header = HeaderValue::from_str(&format!("Bearer {}", token.token))
-                    .map_err(|_| Error::Data)?;
-                header.set_sensitive(true);
-                *cached = Some((Instant::now(), header));
+        let (bearer, cached) = account.bearer(&self.server, &self.cookie, None).await?;
+        let result = self
+            .server
+            .send_with(
+                method.clone(),
+                path,
+                Some((AUTHORIZATION, &bearer)),
+                body.clone(),
+            )
+            .await;
+        match result {
+            // The denial precedes any change, so one retry with a fresh token is safe.
+            Err(rejection) if cached && rejection.may_reject_token => {
+                let (bearer, _) = account
+                    .bearer(&self.server, &self.cookie, Some(&bearer))
+                    .await?;
+                self.server
+                    .send_with(method, path, Some((AUTHORIZATION, &bearer)), body)
+                    .await
             }
-            cached.as_ref().ok_or(Error::Data)?.1.clone()
-        };
-        self.server
-            .send_with(method, path, Some((AUTHORIZATION, &header)), body)
-            .await
+            result => result,
+        }
+        .map_err(|rejection| rejection.error)
     }
 
     pub async fn staff_mutation(
@@ -617,7 +673,88 @@ fn parse_origin(address: &str, debug_loopback: bool) -> Result<Url, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_origin;
+    use super::*;
+
+    /// Answers one connection per reply and returns the requested paths.
+    /// The first line of a reply is its status, the rest is its JSON body.
+    fn serve(replies: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|reply| {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+                    }
+                    let path = head.split(' ').nth(1).unwrap().to_owned();
+                    let length = head
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+                        .unwrap_or(0);
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    let (status, body) = reply.split_once('\n').unwrap();
+                    write!(
+                        &stream,
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    path
+                })
+                .collect()
+        });
+        (origin, requests)
+    }
+
+    #[tokio::test]
+    async fn a_rejected_account_token_is_refreshed_once() {
+        const TOKEN: &str = "200 OK\n{\"token\":\"fresh\"}";
+        const DENIED: &str = "403 Forbidden\n{\"code\":\"access_denied\"}";
+        const BANNED: &str = "403 Forbidden\n{\"code\":\"participant_banned\"}";
+        const LEFT: &str = "200 OK\n{}";
+        const LEAVE: &str = "/api/v1/voice/leave";
+        const REFRESH: &str = "/api/auth/token";
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        for (replies, expected, paths) in [
+            (
+                vec![DENIED, TOKEN, LEFT],
+                Ok(()),
+                vec![LEAVE, REFRESH, LEAVE],
+            ),
+            (
+                vec![DENIED, TOKEN, DENIED],
+                Err(Error::Denied),
+                vec![LEAVE, REFRESH, LEAVE],
+            ),
+            (
+                vec![DENIED, "503 Service Unavailable\n{}"],
+                Err(Error::Network),
+                vec![LEAVE, REFRESH],
+            ),
+            (vec![BANNED], Err(Error::Blocked), vec![LEAVE]),
+        ] {
+            let (origin, requests) = serve(replies);
+            let account = Account::default();
+            *account.0.lock().await =
+                Some((Instant::now(), HeaderValue::from_static("Bearer stale")));
+            let session = Session {
+                server: Server {
+                    origin: origin.parse().unwrap(),
+                    client: Client::new(),
+                },
+                cookie: HeaderValue::from_static("session=secret"),
+                account: Some(Arc::new(account)),
+            };
+            assert_eq!(session.leave("identity").await, expected);
+            assert_eq!(requests.join().unwrap(), paths);
+        }
+    }
 
     #[test]
     fn origins_are_canonical_and_http_is_development_loopback_only() {

@@ -136,6 +136,11 @@ func (a *CommunityAPI) applyModeration(w http.ResponseWriter, r *http.Request, a
 		resultError(w, err)
 		return false
 	}
+	// The action is committed, so a disconnecting moderator must not delay the cut-off.
+	// The periodic check covers a failure here.
+	recheck, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), accessCheckTimeout)
+	_ = a.checkStreams(recheck, false)
+	cancel()
 	a.broadcast("members.changed", struct{}{})
 	if a.config.Media != nil {
 		a.config.Media.FinishRevocations(r.Context(), sessions)

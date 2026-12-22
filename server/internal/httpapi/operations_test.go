@@ -1,29 +1,135 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MrDeex1k/Yapper/server/internal/community"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestRequestLimitSeparatesKeysAndExpires(t *testing.T) {
+func TestRequestLimitSeparatesKeysAndRefillsEvenly(t *testing.T) {
 	var limit requestLimit
 	now := time.Unix(100, 0)
-	for range 2 {
-		if allowed, _ := limit.take("first", 2, now); !allowed {
-			t.Fatal("requests below the limit must pass")
+	take := func(key string, after time.Duration) (bool, int) {
+		return limit.take(key, 60, 3, now.Add(after))
+	}
+	for range 3 {
+		if allowed, _ := take("first", 0); !allowed {
+			t.Fatal("requests within the burst must pass")
 		}
 	}
-	if allowed, retry := limit.take("first", 2, now.Add(time.Second)); allowed || retry != 59 {
-		t.Fatalf("expected limited request for 59 more seconds, allowed=%v retry=%d", allowed, retry)
+	if allowed, retry := take("first", 0); allowed || retry != 1 {
+		t.Fatalf("expected a one-second wait, allowed=%v retry=%d", allowed, retry)
 	}
-	if allowed, _ := limit.take("second", 2, now); !allowed {
+	if allowed, _ := take("second", 0); !allowed {
 		t.Fatal("one participant's limit must not affect another key")
 	}
-	if allowed, _ := limit.take("first", 2, now.Add(time.Minute)); !allowed {
-		t.Fatal("allowance must renew after the window")
+	if allowed, _ := take("first", time.Second); !allowed {
+		t.Fatal("one second must restore one request at 60 per minute")
+	}
+	if allowed, _ := take("first", time.Second); allowed {
+		t.Fatal("one second must not restore the whole burst")
+	}
+	if allowed, _ := limit.take("first", 0, 3, now); !allowed {
+		t.Fatal("zero must disable the limit")
+	}
+}
+
+func TestRequestLimitWaitsForSlowRates(t *testing.T) {
+	var limit requestLimit
+	now := time.Unix(100, 0)
+	if allowed, _ := limit.take("key", 2, 20, now); !allowed {
+		t.Fatal("first request rejected")
+	}
+	if allowed, _ := limit.take("key", 2, 20, now); !allowed {
+		t.Fatal("the burst must not be below the per-minute limit when the limit is small")
+	}
+	if allowed, retry := limit.take("key", 2, 20, now); allowed || retry != 30 {
+		t.Fatalf("expected a 30-second wait, allowed=%v retry=%d", allowed, retry)
+	}
+}
+
+func TestRequestLimitBoundsKeys(t *testing.T) {
+	var limit requestLimit
+	now := time.Unix(100, 0)
+	for i := range maxRateKeys {
+		if allowed, _ := limit.take(strconv.Itoa(i), 60, 1, now); !allowed {
+			t.Fatal("key within the bound rejected")
+		}
+	}
+	if allowed, retry := limit.take("extra", 60, 1, now); allowed || retry != 1 {
+		t.Fatalf("key above the bound accepted, retry=%d", retry)
+	}
+	if allowed, _ := limit.take("extra", 60, 1, now.Add(time.Second)); !allowed {
+		t.Fatal("refilled keys were not forgotten")
+	}
+	if len(limit.buckets) != 1 {
+		t.Fatalf("kept %d keys", len(limit.buckets))
+	}
+}
+
+func TestUnavailableResponseLogsCause(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	var output bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	pool, err := pgxpool.New(t.Context(), "postgres://yapper@127.0.0.1:1/yapper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	api, err := NewCommunity(&community.Store{Pool: pool}, nil, nil, CommunityConfig{
+		Origin: "http://127.0.0.1", SetupToken: strings.Repeat("x", 32), SetupExpires: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/state", nil))
+	if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "closed pool") {
+		t.Fatalf("unexpected response: %d %s", response.Code, response.Body)
+	}
+	for _, want := range []string{"closed pool", "duration=", "GET /api/v1/state", response.Header().Get("X-Request-ID")} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("log misses %q: %s", want, output.String())
+		}
+	}
+	output.Reset()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	api.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/state", nil).WithContext(canceled))
+	if output.Len() != 0 {
+		t.Fatalf("a client disconnect was reported as a failure: %s", output.String())
+	}
+}
+
+func TestStreamsOutliveAFailedAccessCheck(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://yapper@127.0.0.1:1/yapper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	now := time.Now()
+	access, deny := context.WithCancelCause(t.Context())
+	defer deny(nil)
+	s := &stream{deny: deny, confirmed: now}
+	api := &CommunityAPI{store: &community.Store{Pool: pool}, streams: map[*stream]struct{}{s: {}}}
+	if err := api.checkStreams(t.Context(), true); err == nil {
+		t.Fatal("database outage was not reported")
+	}
+	if access.Err() != nil {
+		t.Fatal("database outage was treated as a denial")
+	}
+	if !api.recentlyConfirmed(s, now.Add(accessGrace-time.Second)) || api.recentlyConfirmed(s, now.Add(accessGrace)) {
+		t.Fatal("the stream must close once the grace period ends")
 	}
 }
 

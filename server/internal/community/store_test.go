@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -442,5 +443,46 @@ func TestVoiceResumeRetriesSameReplacementAfterRemovalFailure(t *testing.T) {
 	}
 	if _, err := start(previous.Identity, remove); !errors.Is(err, ErrDenied) {
 		t.Fatalf("completed predecessor was reusable: %v", err)
+	}
+}
+
+func TestEventAccessBatchKeepsOrderAndPrecedence(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	invitation, err := s.Invite(ctx, owner.ID, InvitationOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := func(name string, address netip.Addr) Participant {
+		t.Helper()
+		p, _, err := s.Guest(ctx, name, invitation, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	blocked := netip.MustParseAddr("192.0.2.9")
+	kept, kicked, banned := guest("kept", netip.Addr{}), guest("kicked", netip.Addr{}), guest("banned", blocked)
+	if _, err := s.Moderate(ctx, owner.ID, kicked.ID, Kick, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Moderate(ctx, owner.ID, banned.ID, Ban, true); err != nil {
+		t.Fatal(err)
+	}
+	results, err := s.CheckEventAccesses(ctx, []EventAccess{
+		{kicked, netip.Addr{}},
+		{kept, netip.MustParseAddr("2001:db8::1")},
+		{banned, blocked},
+		{Participant{ID: uuid.New().String()}, netip.Addr{}},
+		{kept, blocked},
+		{owner, netip.Addr{}},
+		{kept, netip.Addr{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []error{ErrKicked, nil, ErrBanned, ErrDenied, ErrIPBlocked, nil, nil}
+	if !slices.Equal(results, want) {
+		t.Fatalf("results = %v, want %v", results, want)
 	}
 }

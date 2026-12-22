@@ -7,17 +7,19 @@ import { getMigrations } from "better-auth/db/migration";
 import { createAuth } from "../src/auth";
 import { createApp } from "../src/app";
 import { readConfig } from "../src/config";
+import { createPool } from "../src/database";
 import { internalHandler, migrateInternal } from "../src/internal";
 
 const config = readConfig(process.env);
 const rootDatabase = new Pool({ connectionString: config.databaseURL });
 const schema = `test_${randomBytes(8).toString("hex")}`;
 await rootDatabase.query(`CREATE SCHEMA ${schema}`);
-const database = new Pool({
+const applicationName = `yapper-${schema}`;
+const database = createPool({
   connectionString: config.databaseURL,
   options: `-c search_path=${schema}`,
+  application_name: applicationName,
   max: 2,
-  connectionTimeoutMillis: 3000,
 });
 const internalSecret = randomBytes(32).toString("hex");
 const auth = createAuth(config, database);
@@ -197,6 +199,28 @@ try {
   console.info(
     "PASS: bounded concurrent provisioning, live session checks and Unicode credentials.",
   );
+  // PostgreSQL closes every connection when it restarts: idle ones and one in use.
+  const held = await database.connect();
+  await Promise.all([held.query("BEGIN"), sessionCheck()]);
+  const closedConnections = await rootDatabase.query(
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1",
+    [applicationName],
+  );
+  if (closedConnections.rowCount !== 2)
+    throw new Error("Expected one idle and one used connection");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  if (
+    await held.query("SELECT 1").then(
+      () => true,
+      () => false,
+    )
+  )
+    throw new Error("A closed connection still accepted a query");
+  held.release();
+  const afterRestart = await sessionCheck();
+  if (!afterRestart.ok || !((await afterRestart.json()) as { active: boolean }).active)
+    throw new Error("AUTH did not recover after PostgreSQL closed its connections");
+  console.info("PASS: AUTH survives PostgreSQL closing idle and used connections.");
   const deniedInternal = await fetch(`${address}/internal/session-check`, {
     method: "POST",
   });
