@@ -199,4 +199,4 @@ The [dependency refresh record](evidence/dependency-refresh-2026-12-22.md) lists
 
 ## Repository review fixes on 2026-12-22
 
-The [P0 review record](evidence/review-p0-2026-12-22.md) lists the reliability fixes, the checks that ran, and what remains unverified. The [P1 review record](evidence/review-p1-2026-12-22.md) does the same for connection, chat, startup, and maintenance improvements.
+The [P0 review record](evidence/review-p0-2026-12-22.md) lists the reliability fixes, the checks that ran, and what remains unverified. The [P1 review record](evidence/review-p1-2026-12-22.md) does the same for connection, chat, startup, and maintenance improvements. The [external review follow-up](evidence/review-followup-2026-12-22.md) covers drafts, password reset records, checks during maintenance, and session checks.
