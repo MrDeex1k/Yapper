@@ -43,6 +43,8 @@ enum Action {
         after: String,
     },
     Search,
+    Password,
+    SignOutEverywhere,
     Change {
         path: String,
         method: Method,
@@ -51,11 +53,24 @@ enum Action {
     },
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Edit {
     None,
     Name,
+    Password,
     Confirm,
+}
+
+impl Edit {
+    /// The longest text that this entry accepts, or `None` when it takes no text.
+    fn limit(self) -> Option<usize> {
+        match self {
+            Self::Name => Some(64),
+            // One more than the server allows, so a longer password is refused and not cut.
+            Self::Password => Some(129),
+            Self::None | Self::Confirm => None,
+        }
+    }
 }
 
 fn item(label: impl Into<String>, action: Action) -> Choice {
@@ -83,6 +98,14 @@ fn change(
     )
 }
 
+/// How the administration screen ended.
+pub(crate) enum Outcome {
+    Closed,
+    Changed,
+    SignedOut,
+    Quit,
+}
+
 pub(crate) async fn manage(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
@@ -91,15 +114,15 @@ pub(crate) async fn manage(
     member: &Membership,
     voice: &tokio::sync::watch::Receiver<Status>,
     selected: Option<Uuid>,
-) -> io::Result<Option<bool>> {
-    let mut choices = root(member, &voice.borrow(), selected, lang);
-    let mut error = None;
+) -> io::Result<Outcome> {
+    let mut choices = root(member, &voice.borrow(), selected, session, lang);
+    let mut notice = None;
     loop {
-        let Some(event) = choose(terminal, input, lang, &choices, error.take()).await? else {
-            return Ok(None);
+        let Some(event) = choose(terminal, input, lang, &choices, notice.take()).await? else {
+            return Ok(Outcome::Quit);
         };
         let choice = match event {
-            Pick::Close => return Ok(Some(false)),
+            Pick::Close => return Ok(Outcome::Closed),
             Pick::Select(index) => choices.remove(index),
         };
         match choice.action {
@@ -115,13 +138,13 @@ pub(crate) async fn manage(
             Action::Voice { channel, identity } => {
                 let request = voice_actions(session, member, channel, &identity, lang);
                 let Some(result) = wait(terminal, input, lang, request).await? else {
-                    return Ok(None);
+                    return Ok(Outcome::Quit);
                 };
                 match result {
                     Ok(rows) => choices = rows,
                     Err(problem) => {
-                        error = Some(problem);
-                        choices = root(member, &voice.borrow(), selected, lang);
+                        notice = Some(lang.error(problem));
+                        choices = root(member, &voice.borrow(), selected, session, lang);
                     }
                 }
             }
@@ -134,8 +157,10 @@ pub(crate) async fn manage(
                     Entry::Text(search) => {
                         choices = role_filters(search, lang);
                     }
-                    Entry::Cancel => choices = root(member, &voice.borrow(), selected, lang),
-                    Entry::Quit => return Ok(None),
+                    Entry::Cancel => {
+                        choices = root(member, &voice.borrow(), selected, session, lang)
+                    }
+                    Entry::Quit => return Ok(Outcome::Quit),
                 }
             }
             Action::Roles {
@@ -145,13 +170,65 @@ pub(crate) async fn manage(
             } => {
                 let request = roles(session, &search, filter, &after, lang);
                 let Some(result) = wait(terminal, input, lang, request).await? else {
-                    return Ok(None);
+                    return Ok(Outcome::Quit);
                 };
                 match result {
                     Ok(rows) => choices = rows,
                     Err(problem) => {
-                        error = Some(problem);
-                        choices = root(member, &voice.borrow(), selected, lang);
+                        notice = Some(lang.error(problem));
+                        choices = root(member, &voice.borrow(), selected, session, lang);
+                    }
+                }
+            }
+            Action::Password => {
+                notice = match read_passwords(terminal, input, lang).await? {
+                    Passwords::Quit => return Ok(Outcome::Quit),
+                    Passwords::Cancel => None,
+                    Passwords::Rejected(problem) => Some(lang.error(problem)),
+                    Passwords::Ready {
+                        current,
+                        replacement,
+                    } => {
+                        let request = session.change_password(&current, &replacement);
+                        match wait(terminal, input, lang, request).await? {
+                            None => return Ok(Outcome::Quit),
+                            Some(Err(problem)) => Some(lang.error(problem)),
+                            Some(Ok(())) => Some(lang.text(
+                                "Password changed. Your other sessions were ended.",
+                                "Hasło zmienione. Pozostałe sesje zostały zakończone.",
+                            )),
+                        }
+                    }
+                };
+                choices = root(member, &voice.borrow(), selected, session, lang);
+            }
+            Action::SignOutEverywhere => {
+                let label = format!(
+                    "{}\n{}",
+                    choice.label,
+                    lang.text(
+                        "This ends every session of your account, including this one.",
+                        "To zakończy wszystkie sesje Twojego konta, łącznie z tą.",
+                    )
+                );
+                match read_field(terminal, input, &label, Edit::Confirm).await? {
+                    Entry::Text(_) => {}
+                    Entry::Cancel => {
+                        choices = root(member, &voice.borrow(), selected, session, lang);
+                        continue;
+                    }
+                    Entry::Quit => return Ok(Outcome::Quit),
+                }
+                let Some(result) =
+                    wait(terminal, input, lang, session.sign_out_everywhere()).await?
+                else {
+                    return Ok(Outcome::Quit);
+                };
+                match result {
+                    Ok(()) => return Ok(Outcome::SignedOut),
+                    Err(problem) => {
+                        notice = Some(lang.error(problem));
+                        choices = root(member, &voice.borrow(), selected, session, lang);
                     }
                 }
             }
@@ -169,22 +246,22 @@ pub(crate) async fn manage(
                             }
                         }
                         Entry::Cancel => {
-                            choices = root(member, &voice.borrow(), selected, lang);
+                            choices = root(member, &voice.borrow(), selected, session, lang);
                             continue;
                         }
-                        Entry::Quit => return Ok(None),
+                        Entry::Quit => return Ok(Outcome::Quit),
                     }
                 }
                 let body_identity = body["mediaIdentity"].as_str().map(str::to_owned);
                 let request = session.staff_mutation(method, &path, body);
                 let Some(result) = wait(terminal, input, lang, request).await? else {
-                    return Ok(None);
+                    return Ok(Outcome::Quit);
                 };
                 match result {
-                    Ok(()) => return Ok(Some(true)),
+                    Ok(()) => return Ok(Outcome::Changed),
                     Err(problem) => {
-                        error = Some(problem);
-                        choices = root(member, &voice.borrow(), selected, lang);
+                        notice = Some(lang.error(problem));
+                        choices = root(member, &voice.borrow(), selected, session, lang);
                         if problem == Error::VoiceTargetGone
                             && let Some(identity) = body_identity
                         {
@@ -195,6 +272,66 @@ pub(crate) async fn manage(
             }
         }
     }
+}
+
+enum Passwords {
+    Ready {
+        current: String,
+        replacement: String,
+    },
+    Rejected(Error),
+    Cancel,
+    Quit,
+}
+
+async fn read_passwords(
+    terminal: &mut DefaultTerminal,
+    input: &mut Input,
+    lang: Language,
+) -> io::Result<Passwords> {
+    let labels = [
+        format!(
+            "{}\n{}",
+            lang.text("Current password", "Obecne hasło"),
+            lang.text(
+                "This device stays signed in. Your other sessions end.",
+                "To urządzenie pozostanie zalogowane. Pozostałe sesje zostaną zakończone.",
+            )
+        ),
+        format!(
+            "{}\n{}",
+            lang.text("New password", "Nowe hasło"),
+            lang.text("Use 12–128 characters.", "Użyj 12–128 znaków.")
+        ),
+        lang.text("Repeat new password", "Powtórz nowe hasło")
+            .to_owned(),
+    ];
+    let mut entries = [const { String::new() }; 3];
+    for (label, entry) in labels.iter().zip(&mut entries) {
+        match read_field(terminal, input, label, Edit::Password).await? {
+            Entry::Text(text) => *entry = text,
+            Entry::Cancel => return Ok(Passwords::Cancel),
+            Entry::Quit => return Ok(Passwords::Quit),
+        }
+    }
+    let [current, replacement, repeated] = entries;
+    Ok(match check_replacement(&replacement, &repeated) {
+        Ok(()) => Passwords::Ready {
+            current,
+            replacement,
+        },
+        Err(problem) => Passwords::Rejected(problem),
+    })
+}
+
+fn check_replacement(replacement: &str, repeated: &str) -> Result<(), Error> {
+    if replacement != repeated {
+        return Err(Error::PasswordMismatch);
+    }
+    if !(12..=128).contains(&replacement.chars().count()) {
+        return Err(Error::NewPassword);
+    }
+    Ok(())
 }
 
 /// Waits for a request and shows that it is running, unless the user quits first.
@@ -230,6 +367,7 @@ fn root(
     member: &Membership,
     voice: &Status,
     selected: Option<Uuid>,
+    session: &Session,
     lang: Language,
 ) -> Vec<Choice> {
     let mut choices = Vec::new();
@@ -315,6 +453,16 @@ fn root(
         choices.push(item(
             format!("{kind} · {}", safe_text(&channel.name)),
             Action::Channel(channel.id),
+        ));
+    }
+    if session.is_account() {
+        choices.push(item(
+            lang.text("Change password", "Zmień hasło"),
+            Action::Password,
+        ));
+        choices.push(item(
+            lang.text("Sign out everywhere", "Wyloguj się wszędzie"),
+            Action::SignOutEverywhere,
         ));
     }
     choices
@@ -563,7 +711,7 @@ async fn choose(
     input: &mut Input,
     lang: Language,
     choices: &[Choice],
-    error: Option<Error>,
+    notice: Option<&str>,
 ) -> io::Result<Option<Pick>> {
     let mut cursor = 0usize;
     loop {
@@ -597,13 +745,10 @@ async fn choose(
             }
             frame.render_widget(Paragraph::new(lines.join("\n")), main);
             frame.render_widget(
-                Paragraph::new(error.map_or(
-                    lang.text(
-                        "↑ ↓ Select · Enter Open · Esc Close",
-                        "↑ ↓ Wybierz · Enter Otwórz · Esc Zamknij",
-                    ),
-                    |problem| lang.error(problem),
-                )),
+                Paragraph::new(notice.unwrap_or(lang.text(
+                    "↑ ↓ Select · Enter Open · Esc Close",
+                    "↑ ↓ Wybierz · Enter Otwórz · Esc Zamknij",
+                ))),
                 footer,
             );
         })?;
@@ -642,22 +787,49 @@ async fn read_field(
                 Paragraph::new(label).style(Style::default().fg(Color::Cyan).bold()),
                 heading,
             );
-            if edit == Edit::Name {
-                draw_value(frame, value, &field, true, false);
+            if edit.limit().is_some() {
+                draw_value(frame, value, &field, true, edit == Edit::Password);
             } else {
                 frame.render_widget(Paragraph::new("Enter / Esc"), value);
             }
         })?;
         match read_event(input, InputMode::Normal).await? {
             None => return Ok(Entry::Quit),
-            Some(Event::Key(key)) => match key.code {
-                KeyCode::Esc => return Ok(Entry::Cancel),
-                KeyCode::Enter => return Ok(Entry::Text(field.text)),
-                _ if edit == Edit::Name => field.edit(key, 64),
+            Some(Event::Key(key)) => match (key.code, edit.limit()) {
+                (KeyCode::Esc, _) => return Ok(Entry::Cancel),
+                (KeyCode::Enter, _) => return Ok(Entry::Text(field.text)),
+                (_, Some(limit)) => field.edit(key, limit),
                 _ => {}
             },
-            Some(Event::Paste(text)) if edit == Edit::Name => field.paste(&text, 64),
+            Some(Event::Paste(text)) => {
+                if let Some(limit) = edit.limit() {
+                    field.paste(&text, limit);
+                }
+            }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_password_must_match_and_have_an_allowed_length() {
+        let longest = "ż".repeat(128);
+        for (replacement, repeated, expected) in [
+            ("twelve chars", "twelve chars", Ok(())),
+            (longest.as_str(), longest.as_str(), Ok(())),
+            ("eleven char", "eleven char", Err(Error::NewPassword)),
+            ("twelve chars", "twelve charz", Err(Error::PasswordMismatch)),
+        ] {
+            assert_eq!(check_replacement(replacement, repeated), expected);
+        }
+        let too_long = "a".repeat(129);
+        assert_eq!(
+            check_replacement(&too_long, &too_long),
+            Err(Error::NewPassword)
+        );
     }
 }

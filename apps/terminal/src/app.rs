@@ -22,6 +22,7 @@ use crate::{
     settings::Settings,
     shortcut_view,
     shortcuts::{Binding, Shortcut, Shortcuts},
+    staff::{self, Outcome},
     voice,
     workspace::{Action, Delivery, Snapshot, Workspace},
 };
@@ -97,10 +98,11 @@ async fn interact(
                     Some(Shortcut::Microphone) => voice.microphone(),
                     Some(Shortcut::Leave) => voice.leave(),
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
-                        match crate::staff::manage(terminal, input, language, session, &snapshot.membership, &work.voice, model.cursor).await? {
-                            Some(true) => { let _ = work.actions.send(Action::Refresh); }
-                            Some(false) => {}
-                            None => return Ok(false),
+                        match staff::manage(terminal, input, language, session, &snapshot.membership, &work.voice, model.cursor).await? {
+                            Outcome::Changed => { let _ = work.actions.send(Action::Refresh); }
+                            Outcome::Closed => {}
+                            Outcome::SignedOut => return Ok(true),
+                            Outcome::Quit => return Ok(false),
                         }
                     }
                     action => model.key(key, action, &snapshot, work),

@@ -48,6 +48,22 @@ impl Language {
                 "Sign-in failed. Check your credentials.",
                 "Logowanie nie powiodło się. Sprawdź dane.",
             ),
+            Error::TooManyAttempts => self.text(
+                "Too many attempts. Wait up to 15 minutes and try again.",
+                "Zbyt wiele prób. Odczekaj do 15 minut i spróbuj ponownie.",
+            ),
+            Error::WrongPassword => self.text(
+                "The current password is incorrect.",
+                "Obecne hasło jest nieprawidłowe.",
+            ),
+            Error::NewPassword => self.text(
+                "Enter a password with 12–128 characters.",
+                "Wpisz hasło zawierające 12–128 znaków.",
+            ),
+            Error::PasswordMismatch => self.text(
+                "The new passwords do not match.",
+                "Nowe hasła nie są takie same.",
+            ),
             Error::Banned => self.text(
                 "This identity is banned from the server.",
                 "Ta tożsamość jest zbanowana na serwerze.",

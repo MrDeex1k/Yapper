@@ -22,6 +22,10 @@ pub(crate) enum Error {
     Setup,
     Denied,
     Credentials,
+    TooManyAttempts,
+    WrongPassword,
+    NewPassword,
+    PasswordMismatch,
     Banned,
     AddressBlocked,
     Invitation,
@@ -323,6 +327,7 @@ impl Server {
             .await
             .map_err(|error| match error {
                 Error::Denied | Error::Invalid => Error::Credentials,
+                Error::RateLimit => Error::TooManyAttempts,
                 error => error,
             })?;
         let key = if self.origin.scheme() == "https" {
@@ -404,6 +409,8 @@ impl Server {
             Some("invalid_message") => Error::MessageText,
             Some("not_configured") => Error::Setup,
             Some("invalid_nickname") => Error::Nickname,
+            Some("wrong_password") => Error::WrongPassword,
+            Some("invalid_password") => Error::NewPassword,
             Some("invitation_denied" | "invalid_invitation") => Error::Invitation,
             Some("channel_archived") => Error::Archived,
             Some("media_unavailable") => Error::VoiceUnavailable,
@@ -473,6 +480,36 @@ impl Session {
             );
             let _ = tokio::time::timeout(SIGN_OUT_LIMIT, request).await;
         }
+    }
+
+    /// Changes the account password. The server keeps this session and ends the others.
+    pub async fn change_password(&self, current: &str, replacement: &str) -> Result<(), Error> {
+        self.server
+            .send(
+                Method::POST,
+                "/api/auth/account/password",
+                Some(&self.cookie),
+                Some(json!({"currentPassword":current,"newPassword":replacement})),
+            )
+            .await
+            .map(drop)
+            .map_err(|error| match error {
+                Error::RateLimit => Error::TooManyAttempts,
+                error => error,
+            })
+    }
+
+    /// Ends every session of this account, including this one.
+    pub async fn sign_out_everywhere(&self) -> Result<(), Error> {
+        self.server
+            .send(
+                Method::POST,
+                "/api/auth/revoke-sessions",
+                Some(&self.cookie),
+                Some(json!({})),
+            )
+            .await
+            .map(drop)
     }
 
     async fn send(
@@ -733,6 +770,61 @@ mod tests {
         (origin, requests)
     }
 
+    async fn account_session(origin: &str) -> Session {
+        let account = Account::default();
+        *account.0.lock().await = Some((Instant::now(), HeaderValue::from_static("Bearer stale")));
+        Session {
+            server: Server {
+                origin: origin.parse().unwrap(),
+                client: Client::new(),
+            },
+            cookie: HeaderValue::from_static("session=secret"),
+            account: Some(Arc::new(account)),
+        }
+    }
+
+    #[tokio::test]
+    async fn account_changes_report_the_reason_of_a_rejection() {
+        const PASSWORD: &str = "/api/auth/account/password";
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        for (reply, expected) in [
+            ("200 OK\n{\"saved\":true}", Ok(())),
+            (
+                "400 Bad Request\n{\"code\":\"wrong_password\"}",
+                Err(Error::WrongPassword),
+            ),
+            (
+                "400 Bad Request\n{\"code\":\"invalid_password\"}",
+                Err(Error::NewPassword),
+            ),
+            (
+                "429 Too Many Requests\n{\"code\":\"try_later\"}",
+                Err(Error::TooManyAttempts),
+            ),
+            (
+                "401 Unauthorized\n{\"code\":\"access_denied\"}",
+                Err(Error::Denied),
+            ),
+        ] {
+            let (origin, requests) = serve(vec![reply]);
+            let result = account_session(&origin)
+                .await
+                .change_password("current password", "replacement password")
+                .await;
+            assert_eq!(result, expected, "reply {reply:?}");
+            assert_eq!(requests.join().unwrap(), [PASSWORD]);
+        }
+        for (reply, expected) in [
+            ("200 OK\n{\"status\":true}", Ok(())),
+            ("503 Service Unavailable\n{}", Err(Error::Network)),
+        ] {
+            let (origin, requests) = serve(vec![reply]);
+            let result = account_session(&origin).await.sign_out_everywhere().await;
+            assert_eq!(result, expected, "reply {reply:?}");
+            assert_eq!(requests.join().unwrap(), ["/api/auth/revoke-sessions"]);
+        }
+    }
+
     #[tokio::test]
     async fn a_rejected_account_token_is_refreshed_once() {
         const TOKEN: &str = "200 OK\n{\"token\":\"fresh\"}";
@@ -761,17 +853,7 @@ mod tests {
             (vec![BANNED], Err(Error::Banned), vec![LEAVE]),
         ] {
             let (origin, requests) = serve(replies);
-            let account = Account::default();
-            *account.0.lock().await =
-                Some((Instant::now(), HeaderValue::from_static("Bearer stale")));
-            let session = Session {
-                server: Server {
-                    origin: origin.parse().unwrap(),
-                    client: Client::new(),
-                },
-                cookie: HeaderValue::from_static("session=secret"),
-                account: Some(Arc::new(account)),
-            };
+            let session = account_session(&origin).await;
             assert_eq!(session.leave("identity").await, expected);
             assert_eq!(requests.join().unwrap(), paths);
         }
