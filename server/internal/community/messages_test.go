@@ -66,9 +66,9 @@ func TestMessageLifecycle(t *testing.T) {
 	if _, err := s.EditMessage(ctx, author.ID, channel, legacyID, "stale edit", 0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale edit: %v", err)
 	}
-	current, fresh, err := s.Send(ctx, author.ID, channel, requestID, "original")
-	if err != nil || fresh || current.ID != legacyID || current.Body != "edited" || current.EditedAt == nil {
-		t.Fatalf("retry original send after edit: %+v %v %v", current, fresh, err)
+	current, created, err := s.Send(ctx, author.ID, channel, requestID, "original")
+	if err != nil || created != nil || current.ID != legacyID || current.Body != "edited" || current.EditedAt == nil {
+		t.Fatalf("retry original send after edit: %+v %v %v", current, created, err)
 	}
 	if _, _, err := s.Send(ctx, author.ID, channel, requestID, "edited"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed delivery retry accepted: %v", err)

@@ -140,7 +140,7 @@ pub(crate) struct Channel {
     pub category_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Message {
     pub id: Uuid,
     pub sequence: i64,
@@ -149,6 +149,16 @@ pub(crate) struct Message {
     pub body: String,
     #[serde(default, rename = "createdAt", deserialize_with = "timestamp")]
     pub created_at: Option<DateTime<Utc>>,
+}
+
+/// A new message as the live event announces it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreatedMessage {
+    #[serde(flatten)]
+    pub message: Message,
+    /// The revision of the channel's last change before this message.
+    pub previous_revision: i64,
 }
 
 /// Reads a time. A message without a valid one is still worth showing.

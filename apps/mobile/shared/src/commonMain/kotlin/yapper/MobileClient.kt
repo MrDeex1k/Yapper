@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -349,13 +350,27 @@ class MobileClient internal constructor(
             "catalog.changed", "members.changed" -> refreshMember()
             "message.created", "messages.changed" -> {
                 val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull
-                if (channelId == null || channelId == state.channel?.id) return syncChat()
+                if (channelId == null || channelId == state.channel?.id) {
+                    if (!receiveMessage(event)) syncChat()
+                    return
+                }
                 val authorId = event.payload["authorId"]?.jsonPrimitive?.contentOrNull
                 if (event.type == "message.created" && authorId != state.membership?.participant?.id) {
                     set(state.copy(unread = state.unread + channelId))
                 }
             }
         }
+    }
+
+    private fun receiveMessage(event: Event): Boolean {
+        val payload = event.payload ?: return false
+        val target = history ?: return false
+        // Older servers do not name the previous revision.
+        val previous = payload["previousRevision"]?.jsonPrimitive?.longOrNull ?: return false
+        val message = runCatching { wire.decodeFromJsonElement<Message>(payload) }.getOrNull() ?: return false
+        if (!target.receive(message, previous)) return false
+        publish(target)
+        return true
     }
 
     /** Stops all work until the user reconnects: the server ended this identity's access. */

@@ -128,7 +128,7 @@ pub struct Channel {
     pub archived: bool,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
@@ -139,6 +139,16 @@ pub struct Message {
     pub body: String,
     #[serde(default, deserialize_with = "timestamp")]
     pub created_at: Option<Timestamp>,
+}
+
+/// A new message as the live event announces it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedMessage {
+    #[serde(flatten)]
+    pub message: Message,
+    /// The revision of the channel's last change before this message.
+    pub previous_revision: i64,
 }
 
 /// Reads a time. A message without a readable time still belongs in the history.

@@ -31,6 +31,12 @@ type HistoryPage struct {
 	Revision int64     `json:"revision"`
 }
 
+// CreatedMessage is a stored message and the revision its channel had before it.
+type CreatedMessage struct {
+	Message
+	PreviousRevision int64 `json:"previousRevision"`
+}
+
 type MessageChange struct {
 	ID       string   `json:"id"`
 	Revision int64    `json:"revision"`
@@ -97,13 +103,26 @@ func channelDenial(ctx context.Context, db rowQuerier, channel, kind string) err
 	return ErrDenied
 }
 
-func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string) (Message, bool, error) {
+// Send stores a message, or returns the one that an earlier attempt with the same request stored.
+// The second result is set only for a new message, which the caller has to announce.
+func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string) (Message, *CreatedMessage, error) {
+	// The batch is one implicit transaction. Its first statement waits for the channel, so the
+	// snapshot of the second one contains every earlier change of that channel.
+	batch := &pgx.Batch{}
+	batch.Queue(`WITH actor AS (
+		SELECT id FROM participants WHERE id=$2 AND NOT banned FOR SHARE
+	) SELECT FROM actor CROSS JOIN channels c
+		WHERE c.id=$1 AND c.kind='text' AND NOT c.archived FOR UPDATE OF c`, channel, actor)
+	var previous int64
+	batch.Queue("SELECT COALESCE(max(revision),0) FROM messages WHERE channel_id=$1", channel).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&previous) })
 	// Feed the locked channel into the insert so both cursors are allocated
 	// after admission, and the channel stays locked through the implicit commit.
 	// DO SELECT returns a competing insert even if it committed after this
 	// statement took its snapshot. Only the inserting caller may broadcast.
 	var fresh bool
-	r, err := readMessage(s.Pool.QueryRow(ctx, `WITH actor AS (
+	var r messageRecord
+	batch.Queue(`WITH actor AS (
 		SELECT id,nickname FROM participants WHERE id=$3 AND NOT banned FOR SHARE
 	), writable AS (
 		SELECT c.id,actor.id AS author_id FROM actor CROSS JOIN channels c
@@ -113,30 +132,35 @@ func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string
 		SELECT $1,id,author_id,$4,$5,nextval('message_revisions') FROM writable
 		ON CONFLICT(author_id,request_id) DO SELECT RETURNING *,OLD.id IS NULL AS fresh
 	) SELECT `+messageFields+`,m.fresh FROM delivery m JOIN actor p ON p.id=m.author_id`,
-		uuid.New().String(), channel, actor, requestID, body), &fresh)
+		uuid.New().String(), channel, actor, requestID, body).QueryRow(func(row pgx.Row) error {
+		var err error
+		r, err = readMessage(row, &fresh)
+		return err
+	})
+	err := s.Pool.SendBatch(ctx, batch).Close()
 	if err == nil && fresh {
-		return r.Message, true, nil
+		return r.Message, &CreatedMessage{Message: r.Message, PreviousRevision: previous}, nil
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Message{}, false, channelDenial(ctx, s.Pool, channel, "text")
+		return Message{}, nil, channelDenial(ctx, s.Pool, channel, "text")
 	}
 	if err != nil {
-		return Message{}, false, err
+		return Message{}, nil, err
 	}
 	if r.ChannelID != channel {
-		return Message{}, false, ErrConflict
+		return Message{}, nil, ErrConflict
 	}
 	if r.deleted {
-		return Message{}, false, ErrMessageGone
+		return Message{}, nil, ErrMessageGone
 	}
 	hash := r.originalHash
 	if hash == nil {
 		hash = digest(r.Body)
 	}
 	if !bytes.Equal(hash, digest(body)) {
-		return Message{}, false, ErrConflict
+		return Message{}, nil, ErrConflict
 	}
-	return r.Message, false, nil
+	return r.Message, nil, nil
 }
 
 func (s *Store) History(ctx context.Context, channel string, after int64) ([]Message, error) {

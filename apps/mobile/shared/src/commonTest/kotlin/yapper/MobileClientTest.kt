@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -536,6 +537,42 @@ class MobileClientTest {
             runCurrent()
             assertEquals("general", client.state.channel?.id)
             assertEquals(listOf("general", "alternate"), backend.timelines)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun anAnnouncedMessageAppearsWithoutARequestUnlessAnEarlierChangeIsMissing() = runTest {
+        val backend = Fixture()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        backend.onEvents = { notify ->
+            notify(Event(1, "ready"))
+            for (event in events) notify(event)
+        }
+        val example = wire.decodeFromString<List<Event>>(EVENT_EXAMPLES).single { it.type == "message.created" }
+        fun announce(id: String, revision: Long, previous: Long) = events.trySend(
+            example.copy(payload = JsonObject(example.payload.orEmpty() + buildJsonObject {
+                put("id", id)
+                put("channelId", "general")
+                put("sequence", revision)
+                put("revision", revision)
+                put("previousRevision", previous)
+            })),
+        )
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            val reads = backend.deltas
+            announce("first", 1, 0)
+            announce("second", 2, 1)
+            runCurrent()
+            assertEquals(listOf("first", "second"), client.state.messages?.map { it.id })
+            assertEquals("Zażółć", client.state.messages?.first()?.nickname)
+            assertEquals(reads, backend.deltas)
+            announce("fourth", 4, 3)
+            runCurrent()
+            assertEquals(reads + 1, backend.deltas)
+            assertEquals(listOf("first", "second"), client.state.messages?.map { it.id })
         } finally { client.dispose() }
     }
 

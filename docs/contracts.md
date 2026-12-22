@@ -19,7 +19,7 @@ A message send includes a client-generated UUID request ID. The unique key is `(
 
 Request a single-use ticket from `POST /api/v1/events/ticket`, then upgrade `GET /api/v1/events` with the installation Origin and subprotocols `yapper.v1` and `yapper.ticket.<ticket>`. Tickets expire after 10 seconds. Obtain a fresh ticket on reconnect.
 
-WebSocket envelopes use `{ "version": 1, "type": "...", "payload": {...} }`. Stage 1 events are `ready` and `message.created`. Stage 2 adds catalog and member invalidation events. Revocation closes the connection. Durable message state is reconciled from HTTP history on reconnect; presence is replaced by a fresh snapshot. Bound frames, write queues and idle time. Disconnect slow consumers instead of accumulating unbounded buffers.
+WebSocket envelopes use `{ "version": 1, "type": "...", "payload": {...} }`. The `Event` schema in the OpenAPI document describes each event type. [`packages/api/event-examples.json`](../packages/api/event-examples.json) holds one example per type; tests of the server, Web, mobile core, Windows/Linux client and terminal read the same file. Revocation closes the connection. Durable message state is reconciled from HTTP history on reconnect; presence is replaced by a fresh snapshot. Bound frames, write queues and idle time. Disconnect slow consumers instead of accumulating unbounded buffers.
 
 The server sends a protocol ping every 20 seconds and closes a stream whose peer does not answer within 10 seconds. It also sends a `heartbeat` event every 20 seconds, because browsers do not expose protocol pings. `ready` announces this with `"heartbeat": 20`. A client that saw that field treats a stream without any event for more than two intervals as lost and opens a new one. Clients ignore unknown event types.
 
@@ -65,7 +65,11 @@ After permanent deletion, the channel disappears from `/api/v1/me`. For a valid 
 
 The original `GET /channels/{id}/messages?after={sequence}` returns live messages. Use `GET /channels/{id}/timeline` for the newest 50 in chronological order. Pass its `before` sequence to load older messages exclusively of that item. A zero `before` means there is no older page. The initial page and its concurrent-safe `revision` are read together.
 
-After the initial page, fetch `/channels/{id}/messages/changes?after={revision}` on `ready`, `message.created`, or `messages.changed` for that channel. The latter event contains only `channelId`. Each change carries the current message or a `null` tombstone. Consume batches of 100 until there are fewer and advance to the last revision. Read older pages and changes in sequence to prevent a stale page from resurrecting a deletion. The feed collapses multiple changes to the same message into its latest state.
+After the initial page, fetch `/channels/{id}/messages/changes?after={revision}` on `ready`, `message.created`, or `messages.changed` for that channel. The latter event contains only `channelId`. Each change carries the current message or a `null` tombstone. Consume batches of 100 until there are fewer and advance to the last revision.
+
+`message.created` carries the whole message and `previousRevision`, the revision of the channel's last change before it. A client whose known revision equals `previousRevision` adds the message and advances to its `revision` without a request. In every other case, including an older server that omits the field, it reads the changes. A response that was already on its way must not move the known revision back.
+
+Read older pages and changes in sequence to prevent a stale page from resurrecting a deletion. The feed collapses multiple changes to the same message into its latest state.
 
 Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the last read revision. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and sends. Edits preserve the message ID and creation sequence. In a writable channel, an identical send retry after an edit returns the current message with the original ID. A retry after message deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.
 

@@ -9,7 +9,7 @@ use uuid::Uuid;
 use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL};
 
 use crate::{
-    api::{Change, Error, Kind, Membership, Message, Session, Timeline},
+    api::{Change, CreatedMessage, Error, Kind, Membership, Message, Session, Timeline},
     events::{self, Hint, Link},
     voice::{self, Call},
 };
@@ -85,6 +85,17 @@ impl History {
             self.messages
                 .retain(|message| message.id != change.id || message.revision > change.revision);
         }
+    }
+
+    /// Returns whether no change is missing between the known revision and the new message.
+    fn is_followed_by(&self, created: &CreatedMessage) -> bool {
+        self.loaded && created.previous_revision == self.revision
+    }
+
+    /// Adds a new message that directly follows the known revision.
+    fn receive(&mut self, message: Message) {
+        self.revision = message.revision;
+        self.upsert(message);
     }
 
     fn upsert(&mut self, message: Message) {
@@ -408,12 +419,22 @@ impl Worker {
             Hint::Chat(channel) if self.snapshot.history.channel == Some(channel) => {
                 self.load_latest();
             }
-            Hint::Message { channel, .. } if self.snapshot.history.channel == Some(channel) => {
-                self.load_latest();
+            Hint::Message {
+                channel, created, ..
+            } if self.snapshot.history.channel == Some(channel) => {
+                if let Some(created) =
+                    created.filter(|created| self.snapshot.history.is_followed_by(created))
+                {
+                    Arc::make_mut(&mut self.snapshot.history).receive(created.message);
+                } else {
+                    self.load_latest();
+                }
             }
             // Other channels catch up when the user opens them.
             Hint::Chat(_) => {}
-            Hint::Message { channel, author } => {
+            Hint::Message {
+                channel, author, ..
+            } => {
                 if author != Some(self.snapshot.membership.participant.id)
                     && !self.snapshot.unread.contains(&channel)
                 {
@@ -797,8 +818,33 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, History, Message, Timeline};
+    use super::{Change, CreatedMessage, History, Message, Timeline};
     use uuid::Uuid;
+
+    #[test]
+    fn a_new_message_follows_only_the_known_revision() {
+        let mut history = History {
+            revision: 9,
+            ..History::default()
+        };
+        let created = CreatedMessage {
+            message: Message {
+                id: Uuid::new_v4(),
+                sequence: 1,
+                revision: 10,
+                nickname: "Ada".into(),
+                body: "Hi".into(),
+                created_at: None,
+            },
+            previous_revision: 9,
+        };
+        assert!(!history.is_followed_by(&created), "nothing is loaded yet");
+        history.loaded = true;
+        assert!(history.is_followed_by(&created));
+        history.receive(created.message.clone());
+        assert_eq!((history.messages.len(), history.revision), (1, 10));
+        assert!(!history.is_followed_by(&created));
+    }
 
     #[test]
     fn history_merges_sends_edits_and_tombstones_without_duplicates() {

@@ -1178,6 +1178,36 @@ test("SDK playback without a status event cannot restore deafened remote audio",
   }
 });
 
+test("an announced message appears without a request unless an earlier change is missing", async () => {
+  const { view, open, close } = mountConversation();
+  const second = { ...sample, id: "second", sequence: 2, revision: 2, body: "second" };
+  const third = { ...sample, id: "third", sequence: 3, revision: 4, body: "third" };
+  const announce = (message: typeof sample, previousRevision: number) =>
+    act(async () =>
+      TestSocket.last.emit("message.created", { ...message, channelId: "a", previousRevision }),
+    );
+  changes = [];
+  try {
+    await open("a");
+    await act(async () => TestSocket.last.emit("ready"));
+    calls.length = 0;
+    await announce(second, 1);
+    expect(view.current.messages.map(({ body }) => body)).toEqual([sample.body, "second"]);
+    expect(calls).toEqual([]);
+
+    changes = [
+      { id: sample.id, revision: 3, message: null },
+      { id: third.id, revision: 4, message: third },
+    ];
+    await announce(third, 3);
+    expect(view.current.messages.map(({ body }) => body)).toEqual(["second", "third"]);
+    expect(calls).toHaveLength(1);
+  } finally {
+    changes = [];
+    await close();
+  }
+});
+
 test("another channel is marked unread until it opens, except for this person's own messages", async () => {
   const { view, open, close } = mountConversation();
   const announce = (channelId: string, authorId: string) =>

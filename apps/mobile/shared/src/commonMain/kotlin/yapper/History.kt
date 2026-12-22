@@ -26,6 +26,14 @@ internal class History(val channelId: String) {
         messages = (messages.orEmpty().filter { it.id != message.id } + message).sortedBy { it.sequence }
     }
 
+    /** Adds an announced message. Returns false if an earlier change is missing, so a read is needed. */
+    fun receive(message: Message, previousRevision: Long): Boolean {
+        if (sync?.isActive == true || revision != previousRevision) return false
+        add(message)
+        revision = message.revision
+        return true
+    }
+
     fun cancel() {
         sync?.cancel()
         older?.cancel()

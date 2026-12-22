@@ -1,3 +1,4 @@
+import type { LiveEvent } from "@yapper/api";
 import { api, APIError } from "./api";
 
 export type ConnectionState =
@@ -6,9 +7,8 @@ export type ConnectionState =
   | "reconnecting"
   | "disconnected"
   | "kicked";
-type EventPayload = { channelId?: string; authorId?: string; heartbeat?: number };
 type EventsObserver = {
-  onEvent: (type: string, payload: EventPayload) => void;
+  onEvent: (event: LiveEvent) => void;
   onStatus: (status: ConnectionState) => void;
   onError: (error: unknown) => void;
 };
@@ -67,22 +67,22 @@ export function subscribeEvents(observer: EventsObserver) {
   }
   function receive(event: MessageEvent) {
     lastDataAt = performance.now();
-    let envelope: { type: string; payload?: EventPayload };
+    let envelope: LiveEvent;
     try {
-      envelope = JSON.parse(String(event.data)) as typeof envelope;
+      envelope = JSON.parse(String(event.data)) as LiveEvent;
     } catch {
       return;
     }
     if (envelope.type === "ready") {
       readyAt = lastDataAt;
       // Older servers do not announce heartbeats, so their silence proves nothing.
-      silenceMs = (envelope.payload?.heartbeat ?? 0) * 2500;
+      silenceMs = ((envelope.payload as { heartbeat?: number } | undefined)?.heartbeat ?? 0) * 2500;
       setStatus("connected");
       observer.onError(null);
     }
     if (silenceMs > 0) expectData(silenceMs);
     else clearTimeout(watchdog);
-    observer.onEvent(envelope.type, envelope.payload ?? {});
+    observer.onEvent(envelope);
   }
   async function connect() {
     if (requesting || socket || signal.aborted) return;

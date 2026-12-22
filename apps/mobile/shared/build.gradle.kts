@@ -4,6 +4,19 @@ plugins {
     id("com.android.kotlin.multiplatform.library")
 }
 
+/** Native tests cannot read files of the repository, so the shared examples become a constant. */
+val eventExamples = tasks.register("generateEventExamples") {
+    val source = layout.projectDirectory.file("../../../packages/api/event-examples.json")
+    val target = layout.buildDirectory.dir("generated/eventExamples")
+    inputs.file(source)
+    outputs.dir(target)
+    doLast {
+        val json = source.asFile.readText().replace("$", "\${'$'}")
+        target.get().file("EventExamples.kt").asFile
+            .writeText("package yapper\n\ninternal const val EVENT_EXAMPLES = \"\"\"$json\"\"\"\n")
+    }
+}
+
 kotlin {
     android {
         namespace = "pl.yapper.mobile.shared"
@@ -28,9 +41,12 @@ kotlin {
         }
         androidMain.dependencies { implementation("io.ktor:ktor-client-okhttp:3.6.3") }
         iosMain.dependencies { implementation("io.ktor:ktor-client-darwin:3.6.3") }
-        commonTest.dependencies {
-            implementation(kotlin("test"))
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+        commonTest {
+            kotlin.srcDir(eventExamples)
+            dependencies {
+                implementation(kotlin("test"))
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+            }
         }
     }
 }

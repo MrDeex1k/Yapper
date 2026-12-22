@@ -258,11 +258,11 @@ func TestMessageRetryAndHistory(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
-			_, fresh, err := s.Send(t.Context(), owner.ID, channel, request, "hello")
+			_, message, err := s.Send(t.Context(), owner.ID, channel, request, "hello")
 			if err != nil {
 				t.Error(err)
 			}
-			if fresh {
+			if message != nil {
 				created.Add(1)
 			}
 		})
@@ -300,7 +300,7 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	request := uuid.New().String()
 	type result struct {
 		message Message
-		fresh   bool
+		created *CreatedMessage
 		err     error
 	}
 	results := make(chan result, 2)
@@ -309,8 +309,8 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	for _, channel := range []string{first, second} {
 		wg.Go(func() {
 			<-start
-			message, fresh, err := s.Send(ctx, owner.ID, channel, request, "hello")
-			results <- result{message, fresh, err}
+			message, created, err := s.Send(ctx, owner.ID, channel, request, "hello")
+			results <- result{message, created, err}
 		})
 	}
 	close(start)
@@ -321,9 +321,9 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	conflicts := 0
 	for result := range results {
 		switch {
-		case result.err == nil && result.fresh:
+		case result.err == nil && result.created != nil:
 			winner = result.message
-		case errors.Is(result.err, ErrConflict) && !result.fresh:
+		case errors.Is(result.err, ErrConflict) && result.created == nil:
 			conflicts++
 		default:
 			t.Fatalf("unexpected send: %+v", result)
@@ -332,9 +332,48 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	if winner.ID == "" || winner.Nickname != owner.Nickname || conflicts != 1 {
 		t.Fatalf("winner=%+v conflicts=%d", winner, conflicts)
 	}
-	retry, fresh, err := s.Send(ctx, owner.ID, winner.ChannelID, request, "hello")
-	if err != nil || fresh || retry != winner {
-		t.Fatalf("retry=%+v fresh=%v err=%v", retry, fresh, err)
+	retry, created, err := s.Send(ctx, owner.ID, winner.ChannelID, request, "hello")
+	if err != nil || created != nil || retry != winner {
+		t.Fatalf("retry=%+v created=%v err=%v", retry, created, err)
+	}
+}
+
+// A client applies a message without a read when it knows the previous revision, so a wrong one
+// would hide the message that a concurrent sender stored in between.
+func TestConcurrentSendsFormOneChainOfRevisions(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	channel := uuid.New().String()
+	if _, err := s.Pool.Exec(ctx, "INSERT INTO channels(id,name,kind) VALUES($1,'busy','text')", channel); err != nil {
+		t.Fatal(err)
+	}
+	const senders, each = 8, 10
+	created := make(chan *CreatedMessage, senders*each)
+	var wg sync.WaitGroup
+	for range senders {
+		wg.Go(func() {
+			for range each {
+				_, message, err := s.Send(ctx, owner.ID, channel, uuid.New().String(), "hello")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				created <- message
+			}
+		})
+	}
+	wg.Wait()
+	close(created)
+	next := map[int64]int64{}
+	for message := range created {
+		next[message.PreviousRevision] = message.Revision
+	}
+	revision, length := int64(0), 0
+	for ; next[revision] != 0; length++ {
+		revision = next[revision]
+	}
+	if length != senders*each {
+		t.Fatalf("chain of %d messages, want %d", length, senders*each)
 	}
 }
 

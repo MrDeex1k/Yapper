@@ -1,5 +1,5 @@
 use super::Yapper;
-use crate::server::{Failure, Message, MessageChange, Timeline};
+use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
 use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window, px};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -127,6 +127,23 @@ impl Chat {
         true
     }
 
+    /// Adds an announced message that directly follows the known revision.
+    ///
+    /// Returns `false` when an earlier change is missing, so the changes must be read.
+    fn receive(&mut self, created: CreatedMessage) -> bool {
+        let (Some(messages), Some(revision)) = (&mut self.messages, self.revision) else {
+            return false;
+        };
+        if created.previous_revision != revision {
+            return false;
+        }
+        self.revision = Some(created.message.revision);
+        let shown = versions(messages);
+        upsert(messages, created.message);
+        self.update_history(&shown);
+        true
+    }
+
     fn apply(&mut self, update: HistoryRead) -> bool {
         let messages = self.messages.get_or_insert_default();
         let shown = versions(messages);
@@ -146,7 +163,8 @@ impl Chat {
             HistoryRead::Changes(changes) => {
                 read_more = changes.len() == 100;
                 for change in changes {
-                    self.revision = Some(change.revision);
+                    // An announced message may have moved the revision past this response.
+                    self.revision = self.revision.max(Some(change.revision));
                     match change.message {
                         None => messages.retain(|message| message.id != change.id),
                         Some(message) if message.sequence >= self.before => {
@@ -387,6 +405,11 @@ impl Yapper {
         for chat in self.chat.iter().chain(self.inactive_chats.values()) {
             chat.history.remeasure();
         }
+    }
+
+    /// Shows an announced message of the open channel, or returns `false` if a read is needed.
+    pub(super) fn show_created(&mut self, created: CreatedMessage) -> bool {
+        self.chat.as_mut().is_some_and(|chat| chat.receive(created))
     }
 
     pub(super) fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -680,6 +703,29 @@ mod tests {
             HISTORY_HEADER + 3,
             "the message with sequence 7 stays at the top"
         );
+    }
+
+    #[test]
+    fn an_announced_message_needs_no_read_unless_a_change_is_missing() {
+        let mut chat = Chat::new("general".to_owned());
+        let created = |sequence, previous_revision| CreatedMessage {
+            message: message(sequence, sequence),
+            previous_revision,
+        };
+        assert!(!chat.receive(created(10, 9)), "nothing is loaded yet");
+        chat.apply(HistoryRead::Page(0, page(7..=9, 7)));
+        assert!(chat.receive(created(10, 9)));
+        assert!(!chat.receive(created(12, 11)));
+        assert_eq!(chat.history.item_count(), HISTORY_HEADER + 4);
+        assert_eq!(chat.revision, Some(10));
+
+        // A response from before the announcement must not move the revision back.
+        chat.apply(HistoryRead::Changes(vec![MessageChange {
+            id: "9".to_owned(),
+            revision: 9,
+            message: None,
+        }]));
+        assert_eq!(chat.revision, Some(10));
     }
 
     #[test]

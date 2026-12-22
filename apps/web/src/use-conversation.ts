@@ -119,23 +119,30 @@ function openSession(
       observer.setStatus(status);
     },
     onError: observer.setError,
-    onEvent(type, { channelId, authorId }) {
-      if (
-        type === "message.created" &&
-        channelId &&
-        channelId !== current?.channelId &&
-        authorId !== participantId
-      )
-        observer.setUnread(channelId);
-      if (type === "ready" || type === "members.changed") observer.membersChanged();
-      if (type === "ready" || type === "members.changed" || type === "catalog.changed")
-        void updateCommunity();
-      if (
-        type === "ready" ||
-        ((type === "message.created" || type === "messages.changed") &&
-          channelId === current?.channelId)
-      )
-        current?.timeline.sync();
+    onEvent(event) {
+      switch (event.type) {
+        case "ready":
+          observer.membersChanged();
+          void updateCommunity();
+          current?.timeline.sync();
+          break;
+        case "members.changed":
+          observer.membersChanged();
+          void updateCommunity();
+          break;
+        case "catalog.changed":
+          void updateCommunity();
+          break;
+        case "messages.changed":
+          if (event.payload.channelId === current?.channelId) current.timeline.sync();
+          break;
+        case "message.created": {
+          const { previousRevision, ...message } = event.payload;
+          if (message.channelId === current?.channelId)
+            current.timeline.receive(message, previousRevision);
+          else if (message.authorId !== participantId) observer.setUnread(message.channelId);
+        }
+      }
     },
   });
   return {

@@ -47,9 +47,17 @@ impl Yapper {
                                 app.chat_refresh.notify_one();
                             }
                         }
-                        Hint::Message { channel, author } => {
+                        Hint::Message {
+                            channel,
+                            author,
+                            created,
+                        } => {
                             if app.shows_channel(&channel) {
-                                app.chat_refresh.notify_one();
+                                if created.is_some_and(|created| app.show_created(*created)) {
+                                    cx.notify();
+                                } else {
+                                    app.chat_refresh.notify_one();
+                                }
                             } else if author.is_some_and(|author| app.is_other(&author))
                                 && app.unread.insert(channel)
                             {

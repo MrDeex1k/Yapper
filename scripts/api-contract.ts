@@ -66,6 +66,16 @@ export const checkResponse = (method: string, url: string, status: number, data:
   if (status < 400) answered.add(route.operation);
 };
 
+const validateEvent = ajv.compile({ $ref: `${contractId}#/components/schemas/Event` });
+
+/** Throws when an event of the live stream differs from `packages/api/openapi.json`. */
+export const checkEvent = (event: unknown) => {
+  if (!validateEvent(event))
+    throw new Error(
+      `the event differs from the API contract: ${ajv.errorsText(validateEvent.errors)}`,
+    );
+};
+
 /** Reports which operations returned a checked success. */
 export const contractCoverage = () => ({
   checked: answered.size,

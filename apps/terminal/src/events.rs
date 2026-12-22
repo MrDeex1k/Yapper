@@ -18,7 +18,7 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 use yapper_event_policy::{Backoff, Ending, OPENING_LIMIT, silence_limit};
 
-use crate::api::{Error, Session};
+use crate::api::{CreatedMessage, Error, Session};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(8);
 /// How often the client checks a connection to an older server, which sends no heartbeat.
@@ -39,7 +39,7 @@ pub(crate) enum Link {
     Removed(Error),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Hint {
     /// The server confirmed the connection and, unless it is older, its heartbeat interval.
     Ready {
@@ -50,6 +50,8 @@ pub(crate) enum Hint {
     Message {
         channel: Uuid,
         author: Option<Uuid>,
+        /// Missing when the server is older and announces no previous revision.
+        created: Option<Box<CreatedMessage>>,
     },
     /// Existing messages of the channel changed.
     Chat(Uuid),
@@ -201,7 +203,8 @@ fn parse_hint(text: &str) -> Option<Hint> {
         version: u8,
         #[serde(rename = "type")]
         kind: String,
-        payload: Option<Payload>,
+        #[serde(default)]
+        payload: serde_json::Value,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -211,26 +214,29 @@ fn parse_hint(text: &str) -> Option<Hint> {
         heartbeat: Option<u64>,
     }
     let envelope: Envelope = serde_json::from_str(text).ok()?;
+    let payload = Payload::deserialize(&envelope.payload).ok();
     if envelope.version != 1 {
         return None;
     }
     match envelope.kind.as_str() {
         "ready" => Some(Hint::Ready {
-            heartbeat: envelope
-                .payload
+            heartbeat: payload
                 .and_then(|payload| payload.heartbeat)
                 .map(Duration::from_secs),
         }),
         "catalog.changed" | "members.changed" => Some(Hint::Catalog),
         "message.created" => {
-            let payload = envelope.payload?;
+            let payload = payload?;
             Some(Hint::Message {
                 channel: payload.channel_id?.parse().ok()?,
                 author: payload.author_id.and_then(|author| author.parse().ok()),
+                created: CreatedMessage::deserialize(envelope.payload)
+                    .ok()
+                    .map(Box::new),
             })
         }
         "messages.changed" => {
-            let channel = envelope.payload?.channel_id?;
+            let channel = payload?.channel_id?;
             Some(Hint::Chat(channel.parse().ok()?))
         }
         _ => None,
@@ -270,6 +276,7 @@ mod tests {
                 Some(Hint::Message {
                     channel,
                     author: Some(author),
+                    created: None,
                 }),
             ),
             (
@@ -277,6 +284,7 @@ mod tests {
                 Some(Hint::Message {
                     channel,
                     author: None,
+                    created: None,
                 }),
             ),
             (chat.as_str(), Some(Hint::Chat(channel))),
@@ -285,6 +293,36 @@ mod tests {
         ] {
             assert_eq!(parse_hint(text), hint, "{text}");
         }
+    }
+
+    #[test]
+    fn the_shared_examples_become_hints() {
+        let examples: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../packages/api/event-examples.json"))
+                .expect("the examples are JSON");
+        let mut created = 0;
+        for example in examples {
+            let kind = example["type"].as_str().expect("an event has a type");
+            let hint = parse_hint(&example.to_string());
+            match kind {
+                "message.created" => {
+                    let Some(Hint::Message {
+                        created: Some(message),
+                        ..
+                    }) = hint
+                    else {
+                        panic!("{kind} became {hint:?}");
+                    };
+                    assert_eq!(message.message.nickname, "Zażółć");
+                    assert_eq!(message.message.revision, 57);
+                    assert_eq!(message.previous_revision, 55);
+                    created += 1;
+                }
+                "heartbeat" => assert_eq!(hint, None),
+                _ => assert!(hint.is_some(), "{kind} was ignored"),
+            }
+        }
+        assert_eq!(created, 1);
     }
 
     #[test]

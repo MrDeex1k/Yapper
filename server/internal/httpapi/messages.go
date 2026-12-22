@@ -124,7 +124,7 @@ func (a *CommunityAPI) messageResult(w http.ResponseWriter, channel string, chan
 }
 
 func (a *CommunityAPI) messagesChanged(channel string) {
-	a.broadcast("messages.changed", map[string]string{"channelId": channel})
+	a.broadcast("messages.changed", messagesChangedPayload{ChannelID: channel})
 }
 
 func (a *CommunityAPI) messageRetention(w http.ResponseWriter, r *http.Request) {

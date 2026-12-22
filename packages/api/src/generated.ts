@@ -572,6 +572,81 @@ export interface components {
       /** Format: int64 */
       revision: number;
     };
+    CreatedMessage: {
+      /** Format: uuid */
+      id: string;
+      /** Format: int64 */
+      sequence: number;
+      /** Format: uuid */
+      channelId: string;
+      /** Format: uuid */
+      authorId: string;
+      nickname: string;
+      /** Format: uuid */
+      requestId: string;
+      body: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: date-time */
+      editedAt?: string;
+      /** Format: int64 */
+      revision: number;
+      /**
+       * Format: int64
+       * @description The revision of the channel before this message. A client that already holds this revision can add the message without reading the changes.
+       */
+      previousRevision: number;
+    };
+    /** @description An event of `GET /api/v1/events`. Clients ignore types that they do not know. */
+    Event:
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "ready";
+          payload: {
+            reconcile: boolean;
+            /** @description Seconds between two heartbeat events. */
+            heartbeat: number;
+          };
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "heartbeat";
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "message.created";
+          payload: components["schemas"]["CreatedMessage"];
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "messages.changed";
+          payload: {
+            /** Format: uuid */
+            channelId: string;
+          };
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "catalog.changed";
+          payload: Record<string, never>;
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "members.changed";
+          payload: Record<string, never>;
+        };
     SetupInput: {
       token: string;
       username: string;

@@ -110,6 +110,16 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
       controller.abort();
       clearTimeout(retry);
     },
+    /** Adds an announced message, and reads the changes only if some of them are missing here. */
+    receive(message: Message, previousRevision: number) {
+      if (queued || revision === null || revision !== previousRevision) {
+        sync();
+        return;
+      }
+      messages.set(message.id, message);
+      revision = message.revision;
+      publish();
+    },
     /** Shows a sent message without waiting for the event that announces it. */
     add(message: Message) {
       // Changes up to the known revision are applied already, possibly with its deletion.

@@ -281,6 +281,11 @@ final class CommunityClient {
             let type: String
             let payload: Payload?
         }
+        struct Announcement: Decodable {
+            struct Payload: Decodable { let previousRevision: Int64 }
+            let payload: Payload
+        }
+        struct Announced: Decodable { let payload: Message }
         let ticket = try await JSONDecoder().decode(Ticket.self, from: request("/api/v1/events/ticket", body: [:], using: owner))
         try Task.checkCancellation()
         let stream = try transport.events(origin: owner.origin, ticket: ticket.ticket)
@@ -335,7 +340,15 @@ final class CommunityClient {
                 syncChat()
             case "catalog.changed", "members.changed": refreshMember()
             case "message.created", "messages.changed":
-                guard let channelId = event.payload?.channelId, channelId != state.channel?.id else { syncChat(); break }
+                guard let channelId = event.payload?.channelId, channelId != state.channel?.id else {
+                    if event.type == "message.created", let history, history.channelId == event.payload?.channelId,
+                       let previous = try? JSONDecoder().decode(Announcement.self, from: data).payload.previousRevision,
+                       let message = try? JSONDecoder().decode(Announced.self, from: data).payload,
+                       history.receive(message, after: previous) {
+                        publish(history)
+                    } else { syncChat() }
+                    break
+                }
                 if event.type == "message.created" && event.payload?.authorId != state.membership?.participant.id {
                     state.unread.insert(channelId)
                 }
@@ -520,7 +533,7 @@ final class CommunityClient {
                     if message.sequence >= target.before { items[change.id] = message }
                 } else { items.removeValue(forKey: change.id) }
             }
-            target.revision = latest
+            target.revision = max(latest, target.revision ?? 0)
             target.messages = items.values.sorted { $0.sequence < $1.sequence }
             publish(target)
             if changes.count < 100 { return }
@@ -750,6 +763,14 @@ private final class History {
         // Changes up to the known revision are applied already, possibly with its deletion.
         guard let revision, message.revision > revision else { return }
         messages = ((messages ?? []).filter { $0.id != message.id } + [message]).sorted { $0.sequence < $1.sequence }
+    }
+
+    /// Adds an announced message if it directly follows the known revision. Otherwise the changes must be read.
+    func receive(_ message: Message, after previous: Int64) -> Bool {
+        guard revision == previous else { return false }
+        add(message)
+        revision = message.revision
+        return true
     }
 
     func stopSync() {

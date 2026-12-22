@@ -364,13 +364,13 @@ func (a *CommunityAPI) send(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_message")
 		return
 	}
-	m, fresh, err := a.store.Send(r.Context(), p.participant.ID, id, body.RequestID, body.Body)
+	m, created, err := a.store.Send(r.Context(), p.participant.ID, id, body.RequestID, body.Body)
 	if err != nil {
 		resultError(w, err)
 		return
 	}
-	if fresh {
-		a.broadcast("message.created", m)
+	if created != nil {
+		a.broadcast("message.created", created)
 	}
 	writeJSON(w, 200, m)
 }
@@ -410,7 +410,6 @@ const (
 
 var (
 	errRestarting = errors.New("server is restarting")
-	heartbeat     = []byte(`{"version":1,"type":"heartbeat"}`)
 )
 
 // keepAlive finds connections that died without a closing handshake.
@@ -498,10 +497,7 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	access, deny := context.WithCancelCause(ctx)
 	defer deny(nil)
 	s := &stream{connection: conn, queue: make(chan []byte, eventQueue), who: t.who, deny: deny, confirmed: confirmed}
-	initial, _ := json.Marshal(map[string]any{"version": 1, "type": "ready", "payload": map[string]any{
-		"reconcile": true, "heartbeat": int(heartbeatInterval / time.Second),
-	}})
-	s.queue <- initial
+	s.queue <- readyEvent()
 	if !a.register(s) {
 		_ = conn.Close(websocket.StatusServiceRestart, "restarting")
 		return
@@ -560,7 +556,7 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (a *CommunityAPI) broadcast(kind string, payload any) {
-	data, err := json.Marshal(map[string]any{"version": 1, "type": kind, "payload": payload})
+	data, err := encodeEvent(kind, payload)
 	if err != nil {
 		return
 	}
