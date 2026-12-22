@@ -153,7 +153,9 @@ final class CommunityClient {
             let key = (staff ? "staff:" : "guest:") + origin
             let name = cookieName(origin, staff: staff)
             let saved = staff ? nil : store.readSecret(key: key).flatMap { validSecret($0) ? $0 : nil }
-            let (_, response) = try await transport.exchange(origin, path, body: body, cookie: saved.map { name + "=" + $0 })
+            let response: HTTPURLResponse
+            do { (_, response) = try await transport.exchange(origin, path, body: body, cookie: saved.map { name + "=" + $0 }) }
+            catch let error as ServiceError where staff { throw error.forPassword }
             guard let url = response.url else { throw ServiceError("network_error") }
             let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": response.value(forHTTPHeaderField: "Set-Cookie") ?? ""], for: url)
             guard let secret = cookies.first(where: { $0.name == name })?.value ?? saved, validSecret(secret) else { throw ServiceError("access_denied") }
@@ -635,6 +637,32 @@ final class CommunityClient {
                 do { try await request("/api/auth/sign-out", body: [:], using: owner) }
                 catch { state.error = "remote_sign_out_unconfirmed" }
             }
+        }
+    }
+
+    /// Reports the outcome to the form, which stays open after an error.
+    func changePassword(current: String, replacement: String, repeated: String, completion: @escaping (String?) -> Void) {
+        guard replacement == repeated else { completion("passwordMismatch"); return }
+        guard (12...128).contains(replacement.unicodeScalars.count) else { completion("invalid_password"); return }
+        action { [self] in
+            do {
+                try await request("/api/auth/account/password", body: ["currentPassword": current, "newPassword": replacement])
+                completion(nil)
+            } catch { completion(Self.code((error as? ServiceError)?.forPassword ?? error)) }
+        }
+    }
+
+    /// Keeps this session when the server cannot end the others, so the person can try again.
+    func signOutEverywhere() {
+        action { [self] in
+            guard let owner = session else { return }
+            do { try await request("/api/auth/revoke-sessions", body: [:], using: owner) }
+            catch let error as ServiceError where error.status == 401 { }
+            store.removeSecret(key: "staff:" + owner.origin)
+            let installation = state.installation
+            reset()
+            state.origin = owner.origin
+            state.installation = installation
         }
     }
 

@@ -6,6 +6,8 @@ struct ServiceError: Error {
     init(_ code: String, status: Int = 0) { self.code = code; self.status = status }
     /// The server uses the same reply for a rejected account token and a missing permission.
     var mayRejectToken: Bool { status == 401 || status == 403 && code == "access_denied" }
+    /// Password attempts wait up to 15 minutes, much longer than other limited requests.
+    var forPassword: ServiceError { status == 429 ? ServiceError("sign_in_limited", status: status) : self }
 }
 
 final class CommunityTransport: NSObject, URLSessionTaskDelegate {

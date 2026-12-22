@@ -168,6 +168,16 @@
 "newPassword" = "New password";
 "passwordResetNotice" = "This ends all current sessions of this account. Share the new password privately.";
 "invalid_password" = "Use a password with 12–128 characters.";
+"changePassword" = "Change password";
+"changePasswordNotice" = "This device stays signed in. Your other sessions end.";
+"currentPassword" = "Current password";
+"repeatPassword" = "Repeat new password";
+"passwordMismatch" = "The new passwords do not match.";
+"passwordChanged" = "Password changed. Your other sessions were ended.";
+"signOutEverywhere" = "Sign out everywhere";
+"signOutEverywhereNotice" = "This ends every session of your account, including this one.";
+"wrong_password" = "The current password is incorrect.";
+"sign_in_limited" = "Too many attempts. Wait up to 15 minutes and try again.";
 "audit:reset_password" = "Moderator password reset";
 "outcome:unknown" = "Outcome unconfirmed. It may have taken effect.";
 "outcome:failed" = "Not carried out";

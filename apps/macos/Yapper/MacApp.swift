@@ -77,6 +77,8 @@ struct DesktopWorkspace: View {
     let member: Membership
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var staff = false
+    @State private var passwordForm = false
+    @State private var signOutEverywhere = false
     @State private var voiceStaffTarget: VoiceStaffTarget?
     @State private var audio = false
     @AppStorage("foregroundPushToTalk") private var pushToTalk = false
@@ -116,7 +118,9 @@ struct DesktopWorkspace: View {
                         }
                         Button(t("changeServer")) { model.leaveVoice(); model.client.switchServer() }
                         if member.account {
+                            Button(t("changePassword")) { passwordForm = true }
                             Button(t("signOut")) { model.leaveVoice(); model.client.signOut() }
+                            Button(t("signOutEverywhere")) { signOutEverywhere = true }
                         }
                     } label: { Image(systemName: "gearshape") }
                     .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
@@ -175,9 +179,10 @@ struct DesktopWorkspace: View {
         }
         .sheet(item: $voiceStaffTarget) { StaffSettings(voiceTarget: $0).yapperFont(.body).frame(minWidth: 490, minHeight: 420) }
         .sheet(isPresented: $staff) { StaffSettings().yapperFont(.body).frame(minWidth: 490, minHeight: 420) }
+        .accountDialogs(passwordForm: $passwordForm, signOutEverywhere: $signOutEverywhere)
         .sheet(isPresented: $audio) { DesktopAudioSettings(pushToTalk: $pushToTalk).yapperFont(.body).frame(minWidth: 410, minHeight: 290) }
         .background(PushToTalkKey(enabled: pushToTalk && state.voice?.connected == true && state.voice?.canPublish == true
-                                  && state.voice?.deafened == false && !composerFocused && !audio && !staff && voiceStaffTarget == nil,
+                                  && state.voice?.deafened == false && !composerFocused && !audio && !staff && !passwordForm && voiceStaffTarget == nil,
                                   setHeld: model.setPushToTalkHeld))
     }
 

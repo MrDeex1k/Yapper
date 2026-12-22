@@ -168,6 +168,16 @@
 "newPassword" = "Nowe hasło";
 "passwordResetNotice" = "Zakończy to wszystkie bieżące sesje tego konta. Nowe hasło przekaż prywatnie.";
 "invalid_password" = "Użyj hasła o długości od 12 do 128 znaków.";
+"changePassword" = "Zmień hasło";
+"changePasswordNotice" = "To urządzenie pozostanie zalogowane. Pozostałe sesje zostaną zakończone.";
+"currentPassword" = "Obecne hasło";
+"repeatPassword" = "Powtórz nowe hasło";
+"passwordMismatch" = "Nowe hasła nie są takie same.";
+"passwordChanged" = "Hasło zmienione. Pozostałe sesje zostały zakończone.";
+"signOutEverywhere" = "Wyloguj się wszędzie";
+"signOutEverywhereNotice" = "To zakończy wszystkie sesje Twojego konta, łącznie z tą.";
+"wrong_password" = "Obecne hasło jest nieprawidłowe.";
+"sign_in_limited" = "Zbyt wiele prób. Odczekaj do 15 minut i spróbuj ponownie.";
 "audit:reset_password" = "Zresetowano hasło moderatora";
 "outcome:unknown" = "Wynik niepotwierdzony. Zmiana mogła zostać wprowadzona.";
 "outcome:failed" = "Nie wykonano";
