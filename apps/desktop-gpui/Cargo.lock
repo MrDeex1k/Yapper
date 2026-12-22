@@ -8627,6 +8627,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "jiff 1.1.1",
  "keyring",
  "livekit",
  "livekit-net",
@@ -8639,8 +8640,13 @@ dependencies = [
  "url",
  "uuid",
  "yapper-event-policy",
+ "yapper-message-text",
  "yapper-voice-policy",
 ]
+
+[[package]]
+name = "yapper-message-text"
+version = "0.1.0"
 
 [[package]]
 name = "yapper-voice-policy"

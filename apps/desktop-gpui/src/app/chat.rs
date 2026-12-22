@@ -1,6 +1,6 @@
 use super::Yapper;
 use crate::server::{Failure, Message, MessageChange, Timeline};
-use gpui::{Context, ScrollHandle, Window, px};
+use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window, px};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -8,6 +8,12 @@ use uuid::Uuid;
 use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL};
 
 pub(super) const MAX_MESSAGE_LENGTH: usize = 2000;
+
+/// The history list starts with one item for the button or note above the messages.
+pub(super) const HISTORY_HEADER: usize = 1;
+
+/// Older messages load once this many items or fewer remain above the visible ones.
+const OLDER_THRESHOLD: usize = 5;
 
 pub(super) struct Chat {
     pub(super) channel_id: String,
@@ -17,7 +23,7 @@ pub(super) struct Chat {
     pub(super) send_error: Option<Failure>,
     pub(super) action_error: Option<Failure>,
     pub(super) sending: bool,
-    pub(super) scroll: ScrollHandle,
+    pub(super) history: ListState,
     pub(super) before: i64,
     pub(super) loading_older: bool,
     pub(super) edit: Option<Edit>,
@@ -45,6 +51,8 @@ enum HistoryRead {
 
 impl Chat {
     fn new(channel_id: String) -> Self {
+        let history = ListState::new(HISTORY_HEADER, ListAlignment::Top, px(400.));
+        history.set_follow_mode(FollowMode::Tail);
         Self {
             channel_id,
             generation: Uuid::new_v4(),
@@ -53,7 +61,7 @@ impl Chat {
             send_error: None,
             action_error: None,
             sending: false,
-            scroll: ScrollHandle::new(),
+            history,
             before: 0,
             loading_older: false,
             edit: None,
@@ -111,18 +119,17 @@ impl Chat {
             return false;
         };
         if message.revision > revision && message.sequence >= self.before {
+            let shown = versions(messages);
             upsert(messages, message);
-            messages.sort_unstable_by_key(|message| message.sequence);
-            self.scroll.scroll_to_bottom();
+            self.update_history(&shown);
+            self.history.set_follow_mode(FollowMode::Tail);
         }
         true
     }
 
     fn apply(&mut self, update: HistoryRead) -> bool {
-        if self.messages.is_none() {
-            self.scroll.scroll_to_bottom();
-        }
-        let messages = self.messages.get_or_insert_with(Vec::new);
+        let messages = self.messages.get_or_insert_default();
+        let shown = versions(messages);
         let mut read_more = false;
         match update {
             HistoryRead::Page(cursor, page) => {
@@ -138,11 +145,6 @@ impl Chat {
             }
             HistoryRead::Changes(changes) => {
                 read_more = changes.len() == 100;
-                if self.scroll.max_offset().y + self.scroll.offset().y < px(32.)
-                    && !changes.is_empty()
-                {
-                    self.scroll.scroll_to_bottom();
-                }
                 for change in changes {
                     self.revision = Some(change.revision);
                     match change.message {
@@ -155,9 +157,65 @@ impl Chat {
                 }
             }
         }
-        messages.sort_unstable_by_key(|message| message.sequence);
+        self.update_history(&shown);
         read_more
     }
+
+    /// Sorts the messages and tells the list which of its items changed.
+    ///
+    /// The messages on screen keep their place when others appear or disappear above them.
+    fn update_history(&mut self, shown: &[(String, i64)]) {
+        let Some(messages) = &mut self.messages else {
+            return;
+        };
+        messages.sort_unstable_by_key(|message| message.sequence);
+        let start = shown
+            .iter()
+            .zip(messages.iter())
+            .take_while(|((id, _), message)| *id == message.id)
+            .count();
+        let end = shown[start..]
+            .iter()
+            .rev()
+            .zip(messages[start..].iter().rev())
+            .take_while(|((id, _), message)| *id == message.id)
+            .count();
+        let removed = shown.len() - start - end;
+        let added = messages.len() - start - end;
+        let at_top = self.history.logical_scroll_top().item_ix < HISTORY_HEADER;
+        if removed + added > 0 {
+            let first = HISTORY_HEADER + start;
+            self.history.splice(first..first + removed, added);
+            if at_top && start == 0 && end > 0 && !self.history.is_following_tail() {
+                // Without this, the list would jump to the oldest of the added messages.
+                self.history.scroll_to(ListOffset {
+                    item_ix: first + added,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        for (index, message) in messages.iter().enumerate() {
+            let previous = if index < start {
+                shown.get(index)
+            } else if index >= start + added {
+                shown.get(index + removed - added)
+            } else {
+                None
+            };
+            if previous.is_some_and(|(_, revision)| *revision != message.revision) {
+                let item = HISTORY_HEADER + index;
+                self.history.remeasure_items(item..item + 1);
+            }
+        }
+    }
+}
+
+/// Lists what is on screen, to compare with the messages after a change.
+fn versions(messages: &[Message]) -> Vec<(String, i64)> {
+    messages
+        .iter()
+        .map(|message| (message.id.clone(), message.revision))
+        .collect()
 }
 
 fn record_chat_action_result(
@@ -251,6 +309,18 @@ impl Yapper {
             .remove(&id)
             .unwrap_or_else(|| Chat::new(id.clone()));
         let generation = chat.generation;
+        let app = cx.weak_entity();
+        chat.history.set_scroll_handler(move |event, _, cx| {
+            if event.is_scrolled && event.visible_range.start <= OLDER_THRESHOLD {
+                let _ = app.update(cx, |app, cx| {
+                    // After a failure, the button is the way to try again.
+                    if app.chat.as_ref().is_some_and(|chat| chat.error.is_none()) {
+                        app.load_older(cx);
+                    }
+                });
+            }
+        });
+        self.unread.remove(&id);
         self.chat = Some(chat);
 
         let refresh = self.chat_refresh.clone();
@@ -310,6 +380,13 @@ impl Yapper {
             }
         }));
         cx.notify();
+    }
+
+    /// Forgets message heights after a change of the text size.
+    pub(super) fn remeasure_history(&self) {
+        for chat in self.chat.iter().chain(self.inactive_chats.values()) {
+            chat.history.remeasure();
+        }
     }
 
     pub(super) fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -564,6 +641,77 @@ impl Yapper {
 mod tests {
     use super::*;
 
+    fn message(sequence: i64, revision: i64) -> Message {
+        Message {
+            id: sequence.to_string(),
+            author_id: "author".to_owned(),
+            sequence,
+            revision,
+            nickname: "Ada".to_owned(),
+            body: "text".to_owned(),
+            created_at: None,
+        }
+    }
+
+    fn page(messages: impl IntoIterator<Item = i64>, before: i64) -> Timeline {
+        Timeline {
+            messages: messages
+                .into_iter()
+                .map(|sequence| message(sequence, sequence))
+                .collect(),
+            before,
+            revision: 9,
+        }
+    }
+
+    #[test]
+    fn older_messages_leave_the_visible_ones_in_place() {
+        let mut chat = Chat::new("general".to_owned());
+        chat.apply(HistoryRead::Page(0, page(7..=9, 7)));
+        assert_eq!(chat.history.item_count(), HISTORY_HEADER + 3);
+        assert!(chat.history.is_following_tail());
+
+        chat.history.set_follow_mode(FollowMode::Normal);
+        chat.history.scroll_to(ListOffset::default());
+        chat.apply(HistoryRead::Page(7, page(4..=6, 4)));
+        assert_eq!(chat.history.item_count(), HISTORY_HEADER + 6);
+        assert_eq!(
+            chat.history.logical_scroll_top().item_ix,
+            HISTORY_HEADER + 3,
+            "the message with sequence 7 stays at the top"
+        );
+    }
+
+    #[test]
+    fn the_history_list_follows_changes() {
+        let mut chat = Chat::new("general".to_owned());
+        chat.apply(HistoryRead::Page(0, page(1..=5, 0)));
+        chat.apply(HistoryRead::Changes(vec![
+            MessageChange {
+                id: "2".to_owned(),
+                revision: 10,
+                message: None,
+            },
+            MessageChange {
+                id: "4".to_owned(),
+                revision: 11,
+                message: Some(message(4, 11)),
+            },
+            MessageChange {
+                id: "6".to_owned(),
+                revision: 12,
+                message: Some(message(6, 12)),
+            },
+        ]));
+        let versions = versions(chat.messages.as_deref().unwrap_or_default());
+        assert_eq!(
+            versions,
+            [(1, 1), (3, 3), (4, 11), (5, 5), (6, 12)]
+                .map(|(id, revision): (i32, i64)| (id.to_string(), revision))
+        );
+        assert_eq!(chat.history.item_count(), HISTORY_HEADER + versions.len());
+    }
+
     #[test]
     fn editing_does_not_replace_an_uncertain_send_retry() {
         let mut chat = Chat::new("general".to_owned());
@@ -603,14 +751,6 @@ mod tests {
 
     #[test]
     fn a_sent_message_appears_without_hiding_earlier_changes() {
-        let message = |sequence: i64, revision| Message {
-            id: sequence.to_string(),
-            author_id: "author".to_owned(),
-            sequence,
-            revision,
-            nickname: "Ada".to_owned(),
-            body: "text".to_owned(),
-        };
         let mut chat = Chat::new("general".to_owned());
         assert!(!chat.show_sent(message(2, 2)), "the history is not loaded");
 

@@ -115,6 +115,8 @@ struct Yapper {
     inactive_chats: HashMap<String, chat::Chat>,
     chat_task: Option<Task<()>>,
     chat_refresh: Arc<Notify>,
+    /// Channels with messages from others that arrived while another channel was open.
+    unread: HashSet<String>,
     microphone_mode: MicrophoneMode,
     channels_open: bool,
     show_sign_in_form: bool,
@@ -134,7 +136,6 @@ struct Call {
     microphones: Vec<RecordingDeviceInfo>,
     outputs: Vec<PlayoutDeviceInfo>,
     deafened: bool,
-    muted_peers: HashSet<String>,
     state: CallState,
     can_publish: bool,
     microphone_active: bool,
@@ -157,6 +158,7 @@ impl Yapper {
             Some("pl") => Language::Polish,
             _ => Language::English,
         };
+        let microphone_mode = MicrophoneMode::saved(&preferences);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("voice.example.com"));
         let nickname = cx.new(|cx| InputState::new(window, cx));
         let invitation = cx.new(|cx| InputState::new(window, cx).masked(true));
@@ -233,7 +235,8 @@ impl Yapper {
             inactive_chats: HashMap::new(),
             chat_task: None,
             chat_refresh: Arc::new(Notify::new()),
-            microphone_mode: MicrophoneMode::Manual,
+            unread: HashSet::new(),
+            microphone_mode,
             channels_open: false,
             show_sign_in_form: false,
             switching_server: false,
@@ -263,12 +266,10 @@ impl Yapper {
         }
         self.session_request_pending = true;
         self.error = None;
-        let result = self.runtime.spawn(async move {
-            let (server, installation) = Server::connect(&address).await?;
-            // Fresh admission can replace a saved credential. Keep the chooser open on restore errors.
-            let admission = server.restore().await?;
-            Ok::<_, Failure>((server, installation, admission))
-        });
+        // Fresh admission can replace a saved credential. Keep the chooser open on restore errors.
+        let result = self
+            .runtime
+            .spawn(async move { Server::open(&address).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await.unwrap_or(Err(Failure::Network));
             let _ = this.update_in(cx, |app, window, cx| {
@@ -443,14 +444,20 @@ impl Yapper {
             microphones: Vec::new(),
             outputs: Vec::new(),
             deafened: false,
-            muted_peers: HashSet::new(),
             state: CallState::Joining,
             can_publish: false,
             microphone_active: false,
             microphone_return: MicrophoneReturn::default(),
         });
-        self.runtime
-            .spawn(voice::run(session, id, receive, desired_microphone, send));
+        let settings = self.preferences.voice.clone();
+        self.runtime.spawn(voice::run(
+            session,
+            id,
+            settings,
+            receive,
+            desired_microphone,
+            send,
+        ));
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.recv().await {
                 let ended = matches!(&event, Event::Ended(_));
@@ -602,6 +609,7 @@ impl Yapper {
         self.chat_task = None;
         self.chat = None;
         self.inactive_chats.clear();
+        self.unread.clear();
         self.message_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.channels_open = false;

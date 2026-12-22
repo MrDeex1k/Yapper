@@ -10,7 +10,7 @@ use super::{
 use crate::{
     copy::Language,
     server::{Admission, Channel, Session},
-    voice::Command,
+    voice::{self, Command},
 };
 use gpui::prelude::*;
 use gpui::{Anchor, App, Context, Div, Entity, Focusable, FontWeight, Window, div, px, rgb};
@@ -628,8 +628,8 @@ impl Yapper {
                         .border_l_1()
                         .border_color(rgb(LINE))
                         .children(call.peers.iter().map(|peer| {
-                            let id = peer.identity.clone();
-                            let muted = call.muted_peers.contains(&id);
+                            let id = voice::participant(&peer.identity).to_owned();
+                            let muted = self.preferences.voice.muted.contains(&id);
                             let copy = self.language.copy();
                             div()
                                 .flex()
@@ -689,17 +689,19 @@ impl Yapper {
                                                 .into_any_element(),
                                             )
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                if let Some(call) = &mut app.call
+                                                if let Some(call) = &app.call
                                                     && call
                                                         .commands
                                                         .send(Command::MutePeer(id.clone(), !muted))
                                                         .is_ok()
                                                 {
+                                                    let saved = &mut app.preferences.voice.muted;
                                                     if muted {
-                                                        call.muted_peers.remove(&id);
+                                                        saved.remove(&id);
                                                     } else {
-                                                        call.muted_peers.insert(id.clone());
+                                                        saved.insert(id.clone());
                                                     }
+                                                    app.preferences.save();
                                                     cx.notify();
                                                 }
                                             })),
@@ -1058,6 +1060,7 @@ impl Yapper {
         let can_publish = call.can_publish;
         let push_to_talk = self.microphone_mode.is_push_to_talk();
         let microphone_on_join = self.preferences.microphone_on_join;
+        let chosen = self.preferences.voice.clone();
         let microphones = call.microphones.clone();
         let outputs = call.outputs.clone();
         let commands = call.commands.clone();
@@ -1107,21 +1110,53 @@ impl Yapper {
             );
             for device in &microphones {
                 let sender = commands.clone();
+                let app = app.clone();
                 let id = device.id.clone();
+                let saved = voice::Device {
+                    id: id.as_str().to_owned(),
+                    name: device.name.clone(),
+                };
                 menu = menu.item(
                     PopupMenuItem::new(format!("{} · {}", copy.microphone_devices, device.name))
-                        .on_click(move |_, _, _| {
+                        .checked(
+                            chosen
+                                .microphone
+                                .as_ref()
+                                .is_some_and(|chosen| chosen.is(&saved.id, &saved.name)),
+                        )
+                        .on_click(move |_, _, cx| {
                             let _ = sender.send(Command::SelectMicrophone(id.clone()));
+                            let _ = app.update(cx, |app, cx| {
+                                app.preferences.voice.microphone = Some(saved.clone());
+                                app.preferences.save();
+                                cx.notify();
+                            });
                         }),
                 );
             }
             for device in &outputs {
                 let sender = commands.clone();
+                let app = app.clone();
                 let id = device.id.clone();
+                let saved = voice::Device {
+                    id: id.as_str().to_owned(),
+                    name: device.name.clone(),
+                };
                 menu = menu.item(
                     PopupMenuItem::new(format!("{} · {}", copy.output_devices, device.name))
-                        .on_click(move |_, _, _| {
+                        .checked(
+                            chosen
+                                .output
+                                .as_ref()
+                                .is_some_and(|chosen| chosen.is(&saved.id, &saved.name)),
+                        )
+                        .on_click(move |_, _, cx| {
                             let _ = sender.send(Command::Output(id.clone()));
+                            let _ = app.update(cx, |app, cx| {
+                                app.preferences.voice.output = Some(saved.clone());
+                                app.preferences.save();
+                                cx.notify();
+                            });
                         }),
                 );
             }
@@ -1155,6 +1190,7 @@ impl Yapper {
                                         app.preferences.message_size = Some(size);
                                         app.preferences.save();
                                         super::appearance::apply_message_size(size, cx);
+                                        app.remeasure_history();
                                         cx.refresh_windows();
                                     });
                                 }),

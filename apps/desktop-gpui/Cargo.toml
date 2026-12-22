@@ -12,6 +12,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui-component = "=1.1.0"
 keyring = "=4.2.0"
+jiff = "=1.1.1"
 livekit = "=0.15.0"
 livekit-net = { version = "=0.2.1", features = ["native"] }
 reqwest = { version = "=0.13.5", default-features = false, features = [
@@ -34,4 +35,5 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 url = "=2.5.9"
 uuid = { version = "=1.29.3", features = ["v4"] }
 yapper-event-policy = { path = "../../crates/event-policy" }
+yapper-message-text = { path = "../../crates/message-text" }
 yapper-voice-policy = { path = "../../crates/voice-policy" }

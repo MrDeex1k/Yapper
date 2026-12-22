@@ -1,4 +1,4 @@
-use super::{Call, CallState, Yapper};
+use super::{Call, CallState, Yapper, preferences::Preferences};
 use gpui::{Context, Focusable, KeyDownEvent, KeyUpEvent, Modifiers, Window};
 use gpui_component::WindowExt;
 
@@ -10,6 +10,14 @@ pub(super) enum MicrophoneMode {
 }
 
 impl MicrophoneMode {
+    pub(super) fn saved(preferences: &Preferences) -> Self {
+        if preferences.push_to_talk {
+            Self::PushToTalk
+        } else {
+            Self::Manual
+        }
+    }
+
     pub(super) fn is_push_to_talk(self) -> bool {
         self != Self::Manual
     }
@@ -36,6 +44,8 @@ impl Yapper {
         } else {
             MicrophoneMode::PushToTalk
         };
+        self.preferences.push_to_talk = self.microphone_mode.is_push_to_talk();
+        self.preferences.save();
         if let Some(call) = &mut self.call {
             call.set_microphone_intent(false);
         }

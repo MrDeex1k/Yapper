@@ -30,7 +30,13 @@ pub enum Hint {
         heartbeat: Option<Duration>,
     },
     Catalog,
+    /// Messages in this channel changed.
     Chat(String),
+    /// This channel has a new message. Older servers may leave the author out.
+    Message {
+        channel: String,
+        author: Option<String>,
+    },
     Reconnecting,
     Removed(Failure),
 }
@@ -189,6 +195,7 @@ fn parse_hint(text: &str) -> Option<Hint> {
     #[serde(rename_all = "camelCase")]
     struct Payload {
         channel_id: Option<String>,
+        author_id: Option<String>,
         heartbeat: Option<u64>,
     }
     let envelope: Envelope = serde_json::from_str(text).ok()?;
@@ -200,7 +207,14 @@ fn parse_hint(text: &str) -> Option<Hint> {
                 .map(Duration::from_secs),
         }),
         "catalog.changed" | "members.changed" => Some(Hint::Catalog),
-        "message.created" | "messages.changed" => Some(Hint::Chat(envelope.payload?.channel_id?)),
+        "messages.changed" => Some(Hint::Chat(envelope.payload?.channel_id?)),
+        "message.created" => {
+            let payload = envelope.payload?;
+            Some(Hint::Message {
+                channel: payload.channel_id?,
+                author: payload.author_id,
+            })
+        }
         _ => None,
     }
 }
@@ -225,6 +239,23 @@ mod tests {
             assert_eq!(parse_hint(text), Some(Hint::Ready { heartbeat }), "{text}");
         }
         assert_eq!(parse_hint(r#"{"version":1,"type":"heartbeat"}"#), None);
+    }
+
+    #[test]
+    fn a_new_message_names_its_author() {
+        assert_eq!(
+            parse_hint(
+                r#"{"version":1,"type":"message.created","payload":{"id":"m","channelId":"c","authorId":"a","body":"Hi"}}"#
+            ),
+            Some(Hint::Message {
+                channel: "c".to_owned(),
+                author: Some("a".to_owned()),
+            })
+        );
+        assert_eq!(
+            parse_hint(r#"{"version":1,"type":"messages.changed","payload":{"channelId":"c"}}"#),
+            Some(Hint::Chat("c".to_owned()))
+        );
     }
 
     #[test]

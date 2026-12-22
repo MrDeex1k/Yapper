@@ -4,6 +4,19 @@ use gpui::{Context, Window};
 use tokio::sync::mpsc;
 
 impl Yapper {
+    fn shows_channel(&self, channel: &str) -> bool {
+        self.chat
+            .as_ref()
+            .is_some_and(|chat| chat.channel_id == channel)
+    }
+
+    /// Returns whether the participant is someone else than the user of this window.
+    fn is_other(&self, participant: &str) -> bool {
+        self.admission
+            .as_ref()
+            .is_some_and(|admission| admission.membership.participant.id != participant)
+    }
+
     pub(super) fn watch_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self
             .admission
@@ -30,12 +43,17 @@ impl Yapper {
                         }
                         Hint::Catalog => app.catalog_refresh.notify_one(),
                         Hint::Chat(channel) => {
-                            if app
-                                .chat
-                                .as_ref()
-                                .is_some_and(|chat| chat.channel_id == channel)
-                            {
+                            if app.shows_channel(&channel) {
                                 app.chat_refresh.notify_one();
+                            }
+                        }
+                        Hint::Message { channel, author } => {
+                            if app.shows_channel(&channel) {
+                                app.chat_refresh.notify_one();
+                            } else if author.is_some_and(|author| app.is_other(&author))
+                                && app.unread.insert(channel)
+                            {
+                                cx.notify();
                             }
                         }
                         Hint::Reconnecting => {

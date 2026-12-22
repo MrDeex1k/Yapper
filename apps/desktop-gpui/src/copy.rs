@@ -80,6 +80,8 @@ pub struct Copy {
     pub mute_playback: &'static str,
     pub unmute_playback: &'static str,
     pub load_older: &'static str,
+    pub unread: &'static str,
+    pub copy_message: &'static str,
     pub moderate_participant: &'static str,
     pub edit_message: &'static str,
     pub save_edit: &'static str,
@@ -189,6 +191,8 @@ const EN: Copy = Copy {
     mute_playback: "Mute playback",
     unmute_playback: "Unmute playback",
     load_older: "Load older messages",
+    unread: "New messages",
+    copy_message: "Copy message",
     moderate_participant: "Moderate participant",
     edit_message: "Edit message",
     save_edit: "Save",
@@ -298,6 +302,8 @@ const PL: Copy = Copy {
     mute_playback: "Wycisz uczestnika u siebie",
     unmute_playback: "Przywróć odsłuch uczestnika",
     load_older: "Wczytaj starsze wiadomości",
+    unread: "Nowe wiadomości",
+    copy_message: "Kopiuj wiadomość",
     moderate_participant: "Moderuj uczestnika",
     edit_message: "Edytuj wiadomość",
     save_edit: "Zapisz",
@@ -458,6 +464,15 @@ impl Language {
         match self {
             Self::English => en,
             Self::Polish => pl,
+        }
+    }
+}
+
+impl From<Language> for yapper_message_text::Language {
+    fn from(language: Language) -> Self {
+        match language {
+            Language::English => Self::English,
+            Language::Polish => Self::Polish,
         }
     }
 }

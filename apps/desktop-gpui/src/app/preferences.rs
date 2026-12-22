@@ -1,3 +1,4 @@
+use crate::voice;
 use serde::{Deserialize, Serialize};
 use std::{env, fs, path::PathBuf};
 use uuid::Uuid;
@@ -16,6 +17,10 @@ pub(super) struct Preferences {
     pub(super) message_size: Option<u8>,
     #[serde(default)]
     pub(super) microphone_on_join: bool,
+    #[serde(default)]
+    pub(super) push_to_talk: bool,
+    #[serde(default)]
+    pub(super) voice: voice::Settings,
     #[serde(default)]
     pub(super) servers: Vec<SavedServer>,
     /// The server to open at start. It is empty after the user chose to change the server.
@@ -108,5 +113,24 @@ mod tests {
         );
         assert_eq!(saved(r#","last_server":"""#).last_server(), None);
         assert_eq!(Preferences::default().last_server(), None);
+    }
+
+    #[test]
+    fn older_files_load_and_voice_choices_survive_a_restart() {
+        let mut preferences: Preferences =
+            serde_json::from_str(r#"{"servers":[]}"#).expect("a file from an older version");
+        assert!(!preferences.push_to_talk);
+        assert_eq!(preferences.voice, voice::Settings::default());
+
+        preferences.push_to_talk = true;
+        preferences.voice.muted.insert("ada".to_owned());
+        preferences.voice.output = Some(voice::Device {
+            id: "{speakers}".to_owned(),
+            name: "Speakers".to_owned(),
+        });
+        let text = serde_json::to_string(&preferences).expect("preferences serialize");
+        let restored: Preferences = serde_json::from_str(&text).expect("the saved file");
+        assert!(restored.push_to_talk);
+        assert_eq!(restored.voice, preferences.voice);
     }
 }

@@ -1,8 +1,9 @@
+use jiff::Timestamp;
 use reqwest::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue, ORIGIN, SET_COOKIE};
 use reqwest::{Client, Method, Response, StatusCode, Url, redirect::Policy};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{pin::pin, sync::Arc, time::Duration};
 
 mod account;
 pub(crate) mod events;
@@ -136,6 +137,14 @@ pub struct Message {
     pub revision: i64,
     pub nickname: String,
     pub body: String,
+    #[serde(default, deserialize_with = "timestamp")]
+    pub created_at: Option<Timestamp>,
+}
+
+/// Reads a time. A message without a readable time still belongs in the history.
+fn timestamp<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Timestamp>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    Ok(text.and_then(|text| text.parse().ok()))
 }
 
 #[derive(Deserialize)]
@@ -209,22 +218,55 @@ impl PendingAdmission {
     }
 }
 
+/// Waits for both reads, but ends early when the installation fails.
+async fn installation_first<S, A>(
+    installation: impl Future<Output = Result<S, Failure>>,
+    admission: impl Future<Output = Result<A, Failure>>,
+) -> Result<(S, A), Failure> {
+    let mut installation = pin!(installation);
+    let mut admission = pin!(admission);
+    tokio::select! {
+        state = &mut installation => Ok((state?, admission.await?)),
+        restored = &mut admission => Ok((installation.await?, restored?)),
+    }
+}
+
 impl Server {
+    /// Reads the installation and restores the saved session at the same time.
+    ///
+    /// A failure of the installation is reported first and does not wait for the session.
+    pub async fn open(address: &str) -> Result<(Self, Installation, Option<Admission>), Failure> {
+        let server = Self::new(address)?;
+        let (installation, admission) =
+            installation_first(server.installation(), server.restore()).await?;
+        Ok((server, installation, admission))
+    }
+
+    #[cfg(test)]
     pub async fn connect(address: &str) -> Result<(Self, Installation), Failure> {
+        let server = Self::new(address)?;
+        let installation = server.installation().await?;
+        Ok((server, installation))
+    }
+
+    fn new(address: &str) -> Result<Self, Failure> {
         let origin = parse_origin(address, cfg!(debug_assertions))?;
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| Failure::Network)?;
-        let server = Self { origin, client };
-        let state: Installation = server
+        Ok(Self { origin, client })
+    }
+
+    async fn installation(&self) -> Result<Installation, Failure> {
+        let state: Installation = self
             .request(Method::GET, "/api/v1/state", None, None)
             .await?;
         if !state.configured {
             return Err(Failure::Setup);
         }
-        Ok((server, state))
+        Ok(state)
     }
 
     pub async fn restore(&self) -> Result<Option<Admission>, Failure> {
@@ -633,6 +675,23 @@ fn parse_origin(address: &str, allow_loopback_http: bool) -> Result<Url, Failure
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unreachable_installation_does_not_wait_for_the_session() {
+        let opened = installation_first(
+            async { Err::<(), _>(Failure::Network) },
+            std::future::pending::<Result<(), Failure>>(),
+        );
+        assert_eq!(opened.await, Err(Failure::Network));
+        let refused = installation_first(
+            async {
+                tokio::task::yield_now().await;
+                Err::<(), _>(Failure::Address)
+            },
+            async { Err::<(), _>(Failure::CredentialStore) },
+        );
+        assert_eq!(refused.await, Err(Failure::Address));
+    }
 
     /// Answers one connection per reply and returns the requested paths.
     /// The first line of a reply is its status, the rest is its JSON body.

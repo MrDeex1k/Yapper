@@ -1,7 +1,8 @@
 use crate::server::{Failure, Grant, Session};
 use livekit::{options::TrackPublishOptions, prelude::*};
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::BTreeSet,
     ops::ControlFlow,
     time::{Duration, Instant},
 };
@@ -14,7 +15,45 @@ pub enum Command {
     SelectMicrophone(RecordingDeviceId),
     Output(PlayoutDeviceId),
     Deafen(bool),
+    /// Turns the sound of a participant off or on.
     MutePeer(String, bool),
+}
+
+/// Voice choices that stay on this computer between calls.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Settings {
+    pub microphone: Option<Device>,
+    pub output: Option<Device>,
+    /// Participants the user does not want to hear.
+    pub muted: BTreeSet<String>,
+}
+
+/// An audio device as the system reported it when the user chose it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+impl Device {
+    /// Returns whether a present device is the chosen one.
+    ///
+    /// Some Linux systems only number their devices, so the name decides there.
+    pub fn is(&self, id: &str, name: &str) -> bool {
+        if id.is_empty() || id.starts_with("index:") {
+            self.name == name
+        } else {
+            self.id == id
+        }
+    }
+}
+
+/// Returns the participant of a voice identity, which also names the voice session.
+pub fn participant(identity: &str) -> &str {
+    identity
+        .split_once(':')
+        .map_or(identity, |(participant, _)| participant)
 }
 
 pub struct Peer {
@@ -95,20 +134,20 @@ impl Recovery {
 #[derive(Default)]
 struct Playback {
     deafened: bool,
-    muted_peers: HashSet<String>,
+    muted_peers: BTreeSet<String>,
 }
 
 impl Playback {
-    fn mute_peer(&mut self, identity: String, mute: bool) {
+    fn mute_peer(&mut self, participant: String, mute: bool) {
         if mute {
-            self.muted_peers.insert(identity);
+            self.muted_peers.insert(participant);
         } else {
-            self.muted_peers.remove(&identity);
+            self.muted_peers.remove(&participant);
         }
     }
 
     fn muted(&self, identity: &ParticipantIdentity) -> bool {
-        self.deafened || self.muted_peers.contains(&identity.to_string())
+        self.deafened || self.muted_peers.contains(participant(identity.as_str()))
     }
 
     fn apply(&self, room: &Room) {
@@ -130,15 +169,22 @@ impl Playback {
 struct VoiceCommands {
     receiver: mpsc::UnboundedReceiver<Command>,
     playback: Playback,
+    saved_microphone: Option<Device>,
+    saved_output: Option<Device>,
     recording_device: Option<RecordingDeviceId>,
     playout_device: Option<PlayoutDeviceId>,
 }
 
 impl VoiceCommands {
-    fn new(receiver: mpsc::UnboundedReceiver<Command>) -> Self {
+    fn new(receiver: mpsc::UnboundedReceiver<Command>, settings: Settings) -> Self {
         Self {
             receiver,
-            playback: Playback::default(),
+            playback: Playback {
+                deafened: false,
+                muted_peers: settings.muted,
+            },
+            saved_microphone: settings.microphone,
+            saved_output: settings.output,
             recording_device: None,
             playout_device: None,
         }
@@ -208,9 +254,22 @@ impl VoiceCommands {
     fn apply_devices(&mut self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
         if let Some(id) = self.recording_device.take() {
             self.select_recording_device(id, audio, events);
+        } else if let Some(saved) = &self.saved_microphone
+            && let Some(device) = audio
+                .recording_devices()
+                .find(|device| saved.is(device.id.as_str(), &device.name))
+        {
+            // The system device stays in use when the saved one is absent or refuses.
+            let _ = audio.switch_recording_device(&device.id);
         }
         if let Some(id) = self.playout_device.take() {
             self.select_playout_device(id, audio, events);
+        } else if let Some(saved) = &self.saved_output
+            && let Some(device) = audio
+                .playout_devices()
+                .find(|device| saved.is(device.id.as_str(), &device.name))
+        {
+            let _ = audio.switch_playout_device(&device.id);
         }
     }
 }
@@ -218,11 +277,12 @@ impl VoiceCommands {
 pub async fn run(
     session: Session,
     channel: String,
+    settings: Settings,
     commands: mpsc::UnboundedReceiver<Command>,
     mut desired_microphone: watch::Receiver<Option<ConnectionGeneration>>,
     events: mpsc::UnboundedSender<Event>,
 ) {
-    let mut controls = VoiceCommands::new(commands);
+    let mut controls = VoiceCommands::new(commands, settings);
     if controls.drain().is_break() {
         let _ = events.send(Event::Ended(None));
         return;
@@ -519,6 +579,33 @@ mod tests {
         assert!(!recovery.next_attempt());
     }
 
+    #[test]
+    fn a_saved_device_is_found_by_name_only_without_a_stable_id() {
+        let saved = |id: &str| Device {
+            id: id.to_owned(),
+            name: "Headset".to_owned(),
+        };
+        assert!(saved("{a}").is("{a}", "Headset (2)"));
+        assert!(!saved("{a}").is("{b}", "Headset"));
+        assert!(saved("index:0").is("index:3", "Headset"));
+        assert!(!saved("index:0").is("index:0", "Speakers"));
+    }
+
+    #[test]
+    fn a_saved_mute_covers_every_voice_session_of_a_participant() {
+        let playback = VoiceCommands::new(
+            mpsc::unbounded_channel().1,
+            Settings {
+                muted: BTreeSet::from(["ada".to_owned()]),
+                ..Settings::default()
+            },
+        )
+        .playback;
+        assert!(playback.muted(&"ada:1".to_owned().into()));
+        assert!(playback.muted(&"ada:2".to_owned().into()));
+        assert!(!playback.muted(&"ben:1".to_owned().into()));
+    }
+
     #[tokio::test]
     async fn delayed_microphone_intent_is_rejected_after_reconnection() {
         let (intent, mut desired) = watch::channel(None);
@@ -543,7 +630,7 @@ mod tests {
     #[tokio::test]
     async fn reconnection_keeps_playback_and_device_commands_while_waiting() {
         let (send, receive) = mpsc::unbounded_channel();
-        let mut controls = VoiceCommands::new(receive);
+        let mut controls = VoiceCommands::new(receive, Settings::default());
         let (finish, completion) = tokio::sync::oneshot::channel();
         let recording = RecordingDeviceId::from_index(1);
         let playout = PlayoutDeviceId::from_index(2);
@@ -570,7 +657,7 @@ mod tests {
     #[test]
     fn commands_queued_before_reconnection_apply_the_latest_mute_state() {
         let (send, receive) = mpsc::unbounded_channel();
-        let mut controls = VoiceCommands::new(receive);
+        let mut controls = VoiceCommands::new(receive, Settings::default());
         for command in [
             Command::Deafen(true),
             Command::MutePeer("unmuted-again".to_owned(), true),
@@ -584,7 +671,7 @@ mod tests {
         assert!(!controls.playback.deafened);
         assert_eq!(
             controls.playback.muted_peers,
-            HashSet::from(["still-muted".to_owned()])
+            BTreeSet::from(["still-muted".to_owned()])
         );
     }
 
@@ -592,7 +679,7 @@ mod tests {
     async fn leave_and_sender_drop_end_a_pending_connection() {
         for leave in [true, false] {
             let (send, receive) = mpsc::unbounded_channel();
-            let mut controls = VoiceCommands::new(receive);
+            let mut controls = VoiceCommands::new(receive, Settings::default());
             let mut waiting = std::pin::pin!(controls.wait_for(std::future::pending::<()>()));
             assert!(futures_util::poll!(&mut waiting).is_pending());
             send.send(Command::RefreshDevices).unwrap();
