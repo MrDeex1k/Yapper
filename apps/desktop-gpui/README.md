@@ -52,6 +52,8 @@ Sign in with an owner or moderator account and use the ellipsis beside a channel
 
 Open **Manage channels** to create channels or categories. Owners can also open **Members and roles** from that menu to search by nickname or participant UUID and grant or revoke moderator access. Permanent channel deletion is available to owners in the channel's menu.
 
+Open **Account** beside your name to change your password, sign out, or sign out everywhere. Leave voice before signing out.
+
 ## Integration smoke test
 
 Set `YAPPER_GPUI_TEST_SERVER` and `YAPPER_GPUI_TEST_INVITATION` in a local, private environment for a disposable Yapper installation. Run the ignored native smoke case with the pinned toolchain.

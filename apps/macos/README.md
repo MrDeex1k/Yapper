@@ -27,6 +27,8 @@ Use the ellipsis beside a channel in the sidebar for channel actions. In the act
 
 From the gear beside your name, open **Settings** for the full catalog in **Manage channels**, including archived channels. Owners can permanently delete channels and use **Members and roles** to find registered users by nickname or participant UUID and grant or revoke moderator access. Owners can also set a new password for a moderator there; that signs the moderator out everywhere.
 
+The same gear menu lets staff change their own password or sign out everywhere.
+
 ## Local chat smoke test
 
 Use an existing disposable, open-admission loopback server with a writable default text channel. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, and opening the last server again. It also checks origin normalization and message limits.

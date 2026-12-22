@@ -37,7 +37,7 @@ Owners and moderators can archive text and voice channels. Permanent deletion is
 
 Owners can initiate permanent deletion in Web, Electron, Android, iOS/iPadOS, macOS, Windows/Linux GPUI, and the terminal. The [validation record](validation.md#contextual-server-management) tracks platform acceptance of these controls.
 
-A one-time setup token obtained on the host authorizes creation of the first owner. The initial login uses a username and password without mandatory SMTP. Owner recovery is a host-side operation. Custom roles and per-channel permission matrices are deferred.
+A one-time setup token obtained on the host authorizes creation of the first owner. The initial login uses a username and password without mandatory SMTP. Owners and moderators can change their own password or sign out everywhere in every client. Recovery of a lost owner password is a host-side operation. Custom roles and per-channel permission matrices are deferred.
 
 Bans target persistent identities. Optional IP blocking and admission/message rate limits supplement them. An anonymous participant on an open server may evade an identity ban by clearing client data; IP blocking can affect unrelated users sharing an address. Operators can switch to invitations when needed. Permanent identification of anonymous people is not promised.
 

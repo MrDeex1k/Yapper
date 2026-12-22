@@ -122,6 +122,10 @@ docker compose --env-file .env up -d --wait
 
 The command changes the bootstrapped owner's credential for the existing account, deletes its existing sessions in the same transaction, and records an operator audit event with the revoked session count. The community API, event streams and voice grants enforce active sessions. The signature-check endpoint `/api/v1/identity` can still identify a signed token until expiry and grants no community privileges. The maintenance stops disconnect existing calls and prevent new sign-ins during the change.
 
+Use this command when the owner's password is lost. An owner who knows the current password can change it in any client.
+
+AUTH allows 10 sign-in attempts for one account from one address and 100 for one account from all addresses in 15 minutes. After that, sign-in returns 429 until the period passes.
+
 Signing keys rotate lazily on token issuance after a 30-day lifetime. AUTH publishes retired public keys for a further 10 minutes, covering the maximum five-minute JWT lifetime and normal verifier refresh. AUTH queries only keys still within their lifetime or grace period. Concurrent issuance shares one live key per signing algorithm. Migration assigns an expiry to existing keys without one. Preserve the AUTH secret and database together across restore. Test the overlap and retirement against both AUTH and Go. Go refreshes its JWKS on a new key and rate-limits refresh attempts to protect AUTH.
 
 ## Diagnostics and request limits

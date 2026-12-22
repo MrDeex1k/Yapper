@@ -62,6 +62,8 @@ Guests use a server-issued opaque credential and a persistent participant ID. Te
 
 Registered users authenticate with Better Auth. Its JWT plugin issues a short-lived token for Go to verify using JWKS. Validate the configured issuer, intended audience, signature algorithm, expiry, and subject. Fetch keys only from the installation's configured trusted issuer. A token-provided URL must never choose the trust source.
 
+A password change ends every other session of the account. "Sign out everywhere" also ends the current one. Go sees both through the same session check that covers a normal sign-out. AUTH removes expired sessions when it starts and every hour.
+
 Cache JWKS with bounded refresh and planned key overlap during rotation. Unknown keys or invalid tokens fail closed. Established guest chat and voice must continue during AUTH downtime. Valid registered-user tokens may continue within their expiry and cached-key policy; new login and refresh depend on AUTH availability. Test and document these boundaries.
 
 JWT verification establishes identity; Go checks current roles, bans, and channel access at each privileged operation. Token expiry is not a substitute for immediate moderation or account revocation. Stage 1 defines and tests account/session revocation propagation from AUTH to Go, including active WebSocket connections. Keep this integration behind a small interface.
