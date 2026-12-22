@@ -1092,7 +1092,7 @@ impl Yapper {
                     }),
                 );
             }
-            for key in GlobalKey::ALL.into_iter().filter(|_| offers_global_key) {
+            for key in GlobalKey::ALL.iter().copied().filter(|_| offers_global_key) {
                 let app = app.clone();
                 let checked = chosen_global_key == Some(key);
                 let mut label =

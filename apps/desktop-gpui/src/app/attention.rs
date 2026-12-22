@@ -1,7 +1,10 @@
 //! Tells the user about new messages while they look at something else.
 
 use super::Yapper;
-use gpui::{Context, SystemNotification, Window};
+use gpui::{App, Context, SystemNotification, Window};
+#[cfg(target_os = "windows")]
+use std::time::Duration;
+use std::{cell::RefCell, collections::HashSet, mem, rc::Rc};
 
 /// Identifies the app to Windows, which keeps the notification settings of each app.
 pub(super) const APP_ID: &str = "pl.yapper.gpui";
@@ -16,8 +19,100 @@ fn title(waiting: usize) -> String {
     }
 }
 
+/// The channels with a notification from this run, shared with the code that runs at exit.
+#[derive(Clone, Default)]
+pub(super) struct Announced(Rc<RefCell<HashSet<String>>>);
+
+impl Announced {
+    fn show(&self, channel: &str, title: String, body: &'static str, cx: &App) {
+        self.0.borrow_mut().insert(channel.to_owned());
+        cx.show_system_notification(SystemNotification {
+            tag: channel.to_owned().into(),
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+    }
+
+    pub(super) fn withdraw(&self, channel: &str, cx: &App) {
+        if self.0.borrow_mut().remove(channel) {
+            cx.dismiss_system_notification(channel).detach();
+        }
+    }
+
+    pub(super) fn withdraw_all(&self, cx: &App) {
+        for channel in mem::take(&mut *self.0.borrow_mut()) {
+            cx.dismiss_system_notification(&channel).detach();
+        }
+    }
+}
+
+/// How often Windows is asked which app is in front.
+#[cfg(target_os = "windows")]
+const FOREGROUND_CHECK: Duration = Duration::from_secs(1);
+
+/// Returns whether the user can see and use the window now.
+pub(super) fn is_in_use(window: &Window) -> bool {
+    window.is_window_active() && is_foreground_app()
+}
+
+/// A window that opens on a locked Windows desktop is active, but the lock screen is in front.
+#[cfg(target_os = "windows")]
+fn is_foreground_app() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    let mut process = 0;
+    // SAFETY: Both calls accept any window handle, also null or a closed one, and the pointer is
+    // valid for the call.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &raw mut process) };
+    process == std::process::id()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_foreground_app() -> bool {
+    true
+}
+
 impl Yapper {
-    pub(super) fn watch_attention(window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn watch_activity(window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_activation(window, Self::update_activity)
+            .detach();
+
+        // Locking and unlocking the screen does not always change the active window.
+        #[cfg(target_os = "windows")]
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FOREGROUND_CHECK).await;
+                if this.update_in(cx, Self::update_activity).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn update_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = is_in_use(window);
+        if self.window_active == active {
+            return;
+        }
+        self.window_active = active;
+        if active {
+            self.events_wake.notify_one();
+            self.schedule_report(cx);
+            self.note_seen(cx);
+        } else {
+            self.release_push_to_talk(cx);
+        }
+    }
+
+    pub(super) fn watch_attention(
+        announced: Announced,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.set_app_identity(APP_ID, NAME);
         window.set_window_title(NAME);
 
@@ -33,8 +128,15 @@ impl Yapper {
             });
         });
 
+        // The window and this entity are gone by then, so only the shared list is left.
+        App::on_app_quit(cx, move |cx| {
+            announced.withdraw_all(cx);
+            async {}
+        })
+        .detach();
+
         cx.observe_in(&cx.entity(), window, |app, _, window, _| {
-            let waiting = app.unread.channels().count() + usize::from(app.missed);
+            let waiting = app.unread.channels().count() + usize::from(app.missed.is_some());
             if app.titled != waiting {
                 app.titled = waiting;
                 window.set_window_title(&title(waiting));
@@ -57,12 +159,18 @@ impl Yapper {
     ///
     /// Each channel has one notification, and a newer one replaces it. The text stays in the app.
     /// Linux is the exception: GPUI cannot replace or withdraw a notification there, so it expires.
-    pub(super) fn note_unseen(&mut self, channel: &str, cx: &mut Context<Self>) {
+    pub(super) fn note_unseen(
+        &mut self,
+        channel: &str,
+        sequence: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
         if self.window_active {
             return;
         }
         if self.shows_channel(channel) {
-            self.missed = true;
+            // Any later read covers a message without a known position.
+            self.missed = self.missed.max(Some(sequence.unwrap_or_default()));
             cx.notify();
         }
         if !self.preferences.message_notifications {
@@ -75,19 +183,33 @@ impl Yapper {
         let Some(name) = name.map(|channel| format!("# {}", channel.name)) else {
             return;
         };
-        cx.show_system_notification(SystemNotification {
-            tag: channel.to_owned().into(),
-            title: name.into(),
-            body: self.language.copy().new_message.into(),
-            actions: Vec::new(),
-        });
+        self.announced
+            .show(channel, name, self.language.copy().new_message, cx);
+    }
+
+    /// Withdraws what the user has already read on another device.
+    pub(super) fn note_read_elsewhere(
+        &mut self,
+        channel: String,
+        sequence: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let read = if self.shows_channel(&channel) {
+            self.missed.take_if(|missed| *missed <= sequence).is_some()
+        } else {
+            self.unread.read_elsewhere(channel.clone(), sequence)
+        };
+        if read {
+            self.announced.withdraw(&channel, cx);
+            cx.notify();
+        }
     }
 
     /// Withdraws what the user no longer needs after they return to the open channel.
     pub(super) fn note_seen(&mut self, cx: &mut Context<Self>) {
-        self.missed = false;
+        self.missed = None;
         if let Some(chat) = &self.chat {
-            cx.dismiss_system_notification(&chat.channel_id).detach();
+            self.announced.withdraw(&chat.channel_id, cx);
         }
         cx.notify();
     }

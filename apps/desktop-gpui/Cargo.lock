@@ -8678,6 +8678,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "url",
  "uuid",
+ "windows-sys 0.101.0",
  "yapper-event-policy",
  "yapper-message-text",
  "yapper-voice-policy",

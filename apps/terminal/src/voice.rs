@@ -273,11 +273,9 @@ async fn call(
         connected = connection => connected.map_err(|_| Error::Voice)?.map_err(|_| Error::Voice)?,
     };
     let result = use_room(&room, events, &audio, grant.can_publish, inputs, status).await;
-    let closed = timeout(Duration::from_secs(5), room.close())
-        .await
-        .map_err(|_| Error::Voice)
-        .and_then(|result| result.map_err(|_| Error::Voice));
-    result.and(closed)
+    // The call is over either way, so an error here must not fail a requested leave.
+    let _ = timeout(Duration::from_secs(5), room.close()).await;
+    result
 }
 
 fn refresh_peers(room: &Room, status: &watch::Sender<Status>) {

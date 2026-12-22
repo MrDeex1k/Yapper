@@ -111,9 +111,20 @@ impl Yapper {
             }));
         })
         .detach();
+
+        // A window closed right after a move leaves no time for the delayed save.
+        let app = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = app.update(cx, |app, cx| app.save_placement(window, cx));
+            true
+        });
     }
 
     fn save_placement(&mut self, window: &Window, cx: &App) {
+        // A minimized window does not report whether it was maximized.
+        if cfg!(target_os = "windows") && !window.visibility().is_visible() {
+            return;
+        }
         let display = window
             .display(cx)
             .and_then(|display| display.uuid().ok())

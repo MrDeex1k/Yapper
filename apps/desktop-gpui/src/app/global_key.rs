@@ -18,7 +18,15 @@ pub(super) enum GlobalKey {
 }
 
 impl GlobalKey {
-    pub(super) const ALL: [Self; 3] = [Self::ControlShiftSpace, Self::ControlAltSpace, Self::F13];
+    /// The keys to choose from.
+    ///
+    /// Windows reports the right Alt key of many layouts, the Polish one too, as Ctrl+Alt. That
+    /// combination would take the no-break space from other apps there.
+    pub(super) const ALL: &[Self] = if cfg!(target_os = "windows") {
+        &[Self::ControlShiftSpace, Self::F13]
+    } else {
+        &[Self::ControlShiftSpace, Self::ControlAltSpace, Self::F13]
+    };
 
     pub(super) fn label(self, space: &str) -> String {
         match self {
@@ -117,9 +125,9 @@ impl Yapper {
     /// The key to listen for now. Outside a call the key belongs to other apps.
     fn wanted_global_key(&self) -> Option<GlobalKey> {
         let can_speak = self.call.as_ref().is_some_and(|call| call.can_speak());
-        self.preferences
-            .global_key
-            .filter(|_| can_speak && self.microphone_mode.is_push_to_talk())
+        self.preferences.global_key.filter(|key| {
+            can_speak && self.microphone_mode.is_push_to_talk() && GlobalKey::ALL.contains(key)
+        })
     }
 
     /// Another app or the system keeps the chosen key.
@@ -172,7 +180,7 @@ mod tests {
 
     #[test]
     fn every_key_has_its_own_name_and_registration() {
-        for (index, key) in GlobalKey::ALL.into_iter().enumerate() {
+        for (index, key) in GlobalKey::ALL.iter().enumerate() {
             for other in &GlobalKey::ALL[index + 1..] {
                 assert_ne!(key.label("Space"), other.label("Space"));
                 assert_ne!(key.hot_key().id(), other.hot_key().id());

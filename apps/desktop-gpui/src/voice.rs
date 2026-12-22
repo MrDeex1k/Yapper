@@ -390,7 +390,8 @@ async fn call(
         .map_err(|_| Failure::Voice)?
         .map_err(|_| Failure::Voice)?;
     if controls.drain().is_break() {
-        return room.close().await.map_err(|_| Failure::Voice);
+        let _ = room.close().await;
+        return Ok(());
     }
     let mut microphone: Option<LocalAudioTrack> = None;
     let mut enabled = false;
@@ -530,8 +531,9 @@ async fn call(
     if let Some(track) = microphone {
         track.mute();
     }
-    let closed = room.close().await.map_err(|_| Failure::Voice);
-    result.and(closed)
+    // The call is over either way. An error here would turn a requested leave into a rejoin.
+    let _ = room.close().await;
+    result
 }
 
 fn publish_devices(audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {

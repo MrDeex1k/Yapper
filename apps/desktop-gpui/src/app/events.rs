@@ -56,7 +56,7 @@ impl Yapper {
                         } => {
                             let from_other = author.is_some_and(|author| app.is_other(&author));
                             if from_other {
-                                app.note_unseen(&channel, cx);
+                                app.note_unseen(&channel, sequence, cx);
                             }
                             if app.shows_channel(&channel) {
                                 if created.is_some_and(|created| app.show_created(*created)) {
@@ -70,10 +70,7 @@ impl Yapper {
                             }
                         }
                         Hint::Read { channel, sequence } => {
-                            if app.unread.read_elsewhere(channel.clone(), sequence) {
-                                cx.dismiss_system_notification(&channel).detach();
-                                cx.notify();
-                            }
+                            app.note_read_elsewhere(channel, sequence, cx);
                         }
                         Hint::Reconnecting => {
                             if app.events_connected {

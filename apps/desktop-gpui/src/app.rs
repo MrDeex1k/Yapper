@@ -119,7 +119,8 @@ struct Yapper {
     report_task: Option<Task<()>>,
     window_active: bool,
     /// The open channel got a message from someone else while the window was in the background.
-    missed: bool,
+    missed: Option<i64>,
+    announced: attention::Announced,
     /// The number of channels in the window title.
     titled: usize,
     placement_task: Option<Task<()>>,
@@ -164,7 +165,8 @@ impl Yapper {
         runtime: Handle,
         preferences: Preferences,
     ) -> Self {
-        Self::watch_attention(window, cx);
+        let announced = attention::Announced::default();
+        Self::watch_attention(announced.clone(), window, cx);
         Self::watch_placement(window, cx);
         Self::watch_global_key(cx);
         appearance::apply_message_size(preferences.message_size(), cx);
@@ -216,17 +218,7 @@ impl Yapper {
             }
         })
         .detach();
-        cx.observe_window_activation(window, |app, window, cx| {
-            app.window_active = window.is_window_active();
-            if app.window_active {
-                app.events_wake.notify_one();
-                app.schedule_report(cx);
-                app.note_seen(cx);
-            } else {
-                app.release_push_to_talk(cx);
-            }
-        })
-        .detach();
+        Self::watch_activity(window, cx);
         Self {
             runtime,
             language,
@@ -257,8 +249,9 @@ impl Yapper {
             chat_refresh: Arc::new(Notify::new()),
             unread: Unread::default(),
             report_task: None,
-            window_active: window.is_window_active(),
-            missed: false,
+            window_active: attention::is_in_use(window),
+            missed: None,
+            announced,
             titled: 0,
             placement_task: None,
             microphone_mode,
@@ -636,7 +629,8 @@ impl Yapper {
         self.chat = None;
         self.inactive_chats.clear();
         self.unread = Unread::default();
-        self.missed = false;
+        self.missed = None;
+        self.announced.withdraw_all(cx);
         self.report_task = None;
         self.message_input
             .update(cx, |input, cx| input.set_value("", window, cx));
