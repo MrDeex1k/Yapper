@@ -16,6 +16,22 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+    // LiveKit carries native code for every processor. A phone needs only its own.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
+    }
     buildFeatures { compose = true; buildConfig = true }
 }
 

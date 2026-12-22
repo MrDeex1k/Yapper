@@ -13,7 +13,7 @@ From this directory:
 xcodebuild -project ios/Yapper.xcodeproj -scheme Yapper -configuration Debug -sdk iphonesimulator build
 ```
 
-The APK is at `android/build/outputs/apk/debug/android-debug.apk`. Select an iPhone or iPad simulator or a signed device target in Xcode to run the Apple client. The Android minimum SDK is 26 and the iOS deployment target is 17.0. The Apple build targets arm64 devices and simulators.
+The APKs are in `android/build/outputs/apk/debug`: one per processor (`android-arm64-v8a-debug.apk` for current phones) and `android-universal-debug.apk`. Release builds are shrunk with R8. Select an iPhone or iPad simulator or a signed device target in Xcode to run the Apple client. The Android minimum SDK is 26 and the iOS deployment target is 17.0. The Apple build targets arm64 devices and simulators.
 
 The workspace fills the available window. At 760 dp on Android or 760 points on iOS and iPadOS, the sidebar scales with the window and chat fills the remaining width. Narrower windows use the same channel drawer as phones.
 

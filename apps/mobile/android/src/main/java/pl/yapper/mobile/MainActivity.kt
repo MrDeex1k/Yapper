@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -80,11 +81,17 @@ internal val LocalCopy = compositionLocalOf { "en" }
 @Composable internal fun copy(key: String) = mobileText(LocalCopy.current, key)
 
 class MainActivity : ComponentActivity() {
+    private val model by lazy { ViewModelProvider(this)[MobileModel::class.java] }
+
+    override fun onStart() {
+        super.onStart()
+        model.client.foregrounded()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        val model = ViewModelProvider(this)[MobileModel::class.java]
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Accent, onPrimary = Navigation, surface = Background,
@@ -249,7 +256,8 @@ private fun Workspace(model: MobileModel) {
     val microphonePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(), model::microphonePermissionResult,
     )
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // The app has no background audio, so a locked screen would end the call.
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (state.voice != null) Modifier.keepScreenOn() else Modifier)) {
         val expanded = maxWidth >= 760.dp
         val sidebarWidth = (maxWidth * 0.24f).coerceIn(240.dp, 320.dp)
         val drawerHeight = minOf(310.dp, maxHeight * 0.46f)
@@ -412,7 +420,7 @@ private fun WorkspaceChannels(
 ) {
     val state = model.state
     var options by remember { mutableStateOf(false) }
-    val channelsEnabled = !state.busy && state.connectionProblem == null
+    val connectionAllowed = state.connectionProblem == null
     LazyColumn(modifier.background(Navigation)) {
         item(key = "server") {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -453,14 +461,14 @@ private fun WorkspaceChannels(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
                             ChannelRow(channel, state.channel?.id == channel.id || state.voice?.channel?.id == channel.id,
-                                enabled = channelsEnabled) {
+                                enabled = connectionAllowed && (kind == "text" || !state.joiningVoice)) {
                                 if (kind == "text") model.client.select(channel) else model.joinVoice(channel)
                                 onChannelSelected()
                             }
                         }
                         if (member.participant.role in setOf("owner", "moderator")) {
                             val channelActionsLabel = "${copy("channelActions")} · ${channel.name}"
-                            IconButton(enabled = channelsEnabled, onClick = {
+                            IconButton(enabled = connectionAllowed && !state.busy, onClick = {
                                 model.openStaffPanel()
                                 model.staffPanel?.channel = channel
                             }) { Text("⋯", Modifier.semantics { contentDescription = channelActionsLabel }) }
@@ -492,7 +500,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     val channel = state.channel
     val me = state.membership?.participant
     val list = key(channel?.id) { rememberLazyListState() }
-    var draft by rememberSaveable(channel?.id) { mutableStateOf("") }
+    val draft = model.draft
     var delete by remember(channel?.id) { mutableStateOf<Message?>(null) }
     val messages = state.messages
     var previousLatest by remember(list) { mutableLongStateOf(0L) }
@@ -556,7 +564,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                     }
                 }
                 if (state.hasOlder) item {
-                    TextButton(onClick = model.client::loadOlder, enabled = actionsAllowed, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = model.client::loadOlder, enabled = !state.loadingOlder && state.connectionProblem == null, modifier = Modifier.fillMaxWidth()) {
                         Text(copy("loadOlder"))
                     }
                 }
@@ -572,13 +580,12 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         } else if (channel != null) {
             HorizontalDivider(color = Line)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(draft, { draft = it }, placeholder = { Text(copy("messagePlaceholder")) },
+                OutlinedTextField(draft, model::changeDraft, placeholder = { Text(copy("messagePlaceholder")) },
                     enabled = state.connectionProblem == null, modifier = Modifier.weight(1f), maxLines = 4,
                     shape = RoundedCornerShape(9.dp), isError = messageLength(draft) > 2000,
                     supportingText = if (messageLength(draft) > 2000) ({ Text(copy("invalid_message")) }) else null)
-                IconButton(enabled = validMessage(draft) && actionsAllowed, onClick = {
-                    val sent = draft
-                    model.client.send(sent) { success -> if (success && draft == sent) draft = "" }
+                IconButton(enabled = validMessage(draft) && !state.sending && state.connectionProblem == null, onClick = {
+                    model.sendDraft { list.requestScrollToItem(0) }
                 }) { Glyph(R.drawable.yapper_arrow_right, Accent, copy("send")) }
             }
         }

@@ -5,6 +5,7 @@ import kotlin.test.assertTrue
 import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 
 class MobileContractTest {
     @Test
@@ -45,6 +46,17 @@ class MobileContractTest {
     }
 
     @Test
+    fun everyServerErrorHasItsOwnText() {
+        // The codes of packages/api/openapi.json, except the generic one.
+        val codes = listOf("access_denied", "channel_archived", "conflict", "invalid_invitation", "invalid_message",
+            "invalid_nickname", "invalid_request", "ip_blocked", "ip_unavailable", "media_unavailable", "message_gone",
+            "not_configured", "origin_denied", "participant_banned", "request_too_large", "setup_denied", "try_later",
+            "unauthorized", "unsupported_media")
+        for (locale in listOf("en", "pl")) for (code in codes)
+            assertNotEquals(mobileText(locale, "service_unavailable"), mobileText(locale, code), "$locale $code")
+    }
+
+    @Test
     fun microphoneDisableInvalidatesPendingEnable() {
         val intent = MicrophoneIntent()
         intent.update(true)
@@ -52,6 +64,31 @@ class MobileContractTest {
         intent.update(false)
         assertFalse(intent.enabled)
         assertTrue(intent.revision > pending)
+    }
+
+    @Test
+    fun microphoneReturnsOnlyAfterAShortGap() {
+        val intent = MicrophoneIntent()
+        intent.update(true)
+        intent.interrupt(now = 0, live = true)
+        assertFalse(intent.enabled)
+        // A repeated interruption belongs to the same gap.
+        intent.interrupt(now = 5_000, live = false)
+        assertTrue(intent.resume(10_000))
+        assertFalse(intent.resume(10_000))
+
+        intent.update(true)
+        intent.interrupt(now = 0, live = true)
+        assertFalse(intent.resume(10_001))
+
+        intent.update(true)
+        intent.interrupt(now = 0, live = true)
+        intent.update(false)
+        assertFalse(intent.resume(1), "deafened during the gap")
+
+        intent.update(true)
+        intent.interrupt(now = 0, live = false)
+        assertFalse(intent.resume(1), "muted by a moderator before the gap")
     }
 
     @Test

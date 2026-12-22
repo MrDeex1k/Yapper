@@ -119,6 +119,7 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
                             password = field.kind == "password",
                             keyboard = if (field.kind == "number") KeyboardType.Number else KeyboardType.Text)
                     }
+                    if (action.key == "resetPassword") Text(copy("passwordResetNotice"), color = Muted, fontSize = 13.sp)
                     if (action.key in setOf("archiveChannel", "deleteChannel")) {
                         Text(model.state.membership?.channels?.firstOrNull { it.id == action.subject }?.name.orEmpty())
                         Text(copy(if (action.key == "deleteChannel") "deleteChannelWarning" else "archiveChannelWarning"))

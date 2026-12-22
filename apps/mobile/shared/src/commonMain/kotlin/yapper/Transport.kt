@@ -27,6 +27,8 @@ internal expect fun createHttpClient(configure: HttpClientConfig<*>.() -> Unit):
 
 internal val wire = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
+internal const val SERVER_RESTART = "server_restart"
+
 internal class ServerError(val code: String, val status: Int = 0) : Exception(code) {
     /** The server uses the same reply for a rejected account token and a missing permission. */
     val mayRejectToken get() = status == 401 || status == 403 && code == "access_denied"
@@ -108,7 +110,10 @@ internal class Transport : MobileTransport {
                 val envelope = runCatching { wire.decodeFromString<Event>(data) }.getOrNull()
                 if (envelope?.version == 1) event(envelope)
             }
-            if (closeReason.await()?.code?.toInt() == 4001) throw ServerError("kicked", 403)
+            when (closeReason.await()?.code?.toInt()) {
+                4001 -> throw ServerError("kicked", 403)
+                1012 -> throw ServerError(SERVER_RESTART)
+            }
         }
     }
 

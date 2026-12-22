@@ -109,6 +109,9 @@ data class MobileState(
     val connected: Boolean = false,
     val connectionProblem: String? = null,
     val busy: Boolean = false,
+    val sending: Boolean = false,
+    val loadingOlder: Boolean = false,
+    val joiningVoice: Boolean = false,
     val error: String? = null,
 ) {
     val screen: String

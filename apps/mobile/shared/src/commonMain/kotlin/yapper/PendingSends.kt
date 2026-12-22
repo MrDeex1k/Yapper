@@ -26,8 +26,9 @@ internal class PendingSends(private val store: DeviceStore) {
     }
 }
 
-fun messageLength(body: String): Int {
-    val text = body.trim()
+fun messageLength(body: String): Int = codePoints(body.trim())
+
+internal fun codePoints(text: String): Int {
     // Each valid surrogate pair represents one Unicode code point on both targets.
     var count = 0
     var index = 0
