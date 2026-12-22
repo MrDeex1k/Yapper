@@ -13,6 +13,9 @@ import (
 const messageFields = `m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,
 	m.request_id::text,m.body,m.created_at,m.edited_at,m.revision,m.original_body_hash`
 const messageRows = ` FROM messages m JOIN participants p ON p.id=m.author_id `
+
+// A deleted channel is gone for readers before its messages are purged.
+const channelExists = " AND EXISTS(SELECT FROM channels WHERE id=$1)"
 const pageSize = 50
 const changeBatch = 100
 
@@ -138,7 +141,7 @@ func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string
 
 func (s *Store) History(ctx context.Context, channel string, after int64) ([]Message, error) {
 	rows, err := s.Pool.Query(ctx, "SELECT "+messageFields+messageRows+
-		" WHERE m.channel_id=$1 AND m.body IS NOT NULL AND m.sequence>$2 ORDER BY m.sequence LIMIT 100", channel, after)
+		" WHERE m.channel_id=$1 AND m.body IS NOT NULL AND m.sequence>$2"+channelExists+" ORDER BY m.sequence LIMIT 100", channel, after)
 	if err != nil {
 		return nil, err
 	}
@@ -148,11 +151,11 @@ func (s *Store) History(ctx context.Context, channel string, after int64) ([]Mes
 func (s *Store) HistoryPage(ctx context.Context, channel string, before int64) (HistoryPage, error) {
 	var page HistoryPage
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, "SELECT COALESCE(max(revision),0) FROM messages WHERE channel_id=$1", channel).Scan(&page.Revision)
+		err := tx.QueryRow(ctx, "SELECT COALESCE(max(revision),0) FROM messages WHERE channel_id=$1"+channelExists, channel).Scan(&page.Revision)
 		if err != nil {
 			return err
 		}
-		query := "SELECT " + messageFields + messageRows + " WHERE m.channel_id=$1 AND m.body IS NOT NULL"
+		query := "SELECT " + messageFields + messageRows + " WHERE m.channel_id=$1 AND m.body IS NOT NULL" + channelExists
 		args := []any{channel, pageSize + 1}
 		if before != 0 {
 			// Keep the cursor as an index bound even in a generic prepared plan.
@@ -176,7 +179,7 @@ func (s *Store) HistoryPage(ctx context.Context, channel string, before int64) (
 
 func (s *Store) MessageChanges(ctx context.Context, channel string, after int64) ([]MessageChange, error) {
 	rows, err := s.Pool.Query(ctx, "SELECT "+messageFields+messageRows+
-		" WHERE m.channel_id=$1 AND m.revision>$2 ORDER BY m.revision LIMIT $3", channel, after, changeBatch)
+		" WHERE m.channel_id=$1 AND m.revision>$2"+channelExists+" ORDER BY m.revision LIMIT $3", channel, after, changeBatch)
 	if err != nil {
 		return nil, err
 	}

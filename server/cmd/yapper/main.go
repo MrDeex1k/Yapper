@@ -57,6 +57,7 @@ func run() error {
 	if password, ok := os.LookupEnv("DATABASE_PASSWORD"); ok {
 		config.ConnConfig.Password = password
 	}
+	community.ConfigurePool(config)
 	pool, err := pgxpool.NewWithConfig(startup, config)
 	if err != nil {
 		return errors.New("invalid database configuration")
@@ -67,7 +68,10 @@ func run() error {
 	}
 	store := &community.Store{Pool: pool}
 	if len(os.Args) == 2 && os.Args[1] == "migrate" {
-		return store.Migrate(startup)
+		// Rebuilding an index of a large history takes longer than a normal start.
+		update, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		return store.Migrate(update)
 	}
 	expires, err := time.Parse(time.RFC3339, os.Getenv("SETUP_TOKEN_EXPIRES_AT"))
 	if err != nil {
@@ -111,7 +115,7 @@ func run() error {
 	defer stop()
 	var workers sync.WaitGroup
 	workers.Go(func() { mediaService.Reconcile(ctx) })
-	workers.Go(func() { api.RunMessageRetention(ctx) })
+	workers.Go(func() { api.RunMessageCleanup(ctx) })
 	workers.Go(func() { api.RunEventAccess(ctx) })
 	defer func() { stop(); workers.Wait() }()
 	done := make(chan error, 1)

@@ -174,7 +174,7 @@ func TestInvitationMigrationRetainsLegacyCodes(t *testing.T) {
 		VALUES($1,$2,1,now()+interval '24 hours')`, uuid.New().String(), digest(token)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(ctx); err != nil {
+	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
 	items, err := s.Invitations(ctx, owner.ID)

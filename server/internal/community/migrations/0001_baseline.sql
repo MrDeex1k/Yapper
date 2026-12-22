@@ -1,3 +1,6 @@
+-- The schema that releases without numbered migrations applied on every start. It
+-- stays idempotent, because their databases run it once more. Add new files instead
+-- of changing this one.
 CREATE TABLE IF NOT EXISTS installation (
   singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
   name text NOT NULL DEFAULT 'Yapper',

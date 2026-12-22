@@ -62,9 +62,12 @@ type CommunityAPI struct {
 	streams      map[*stream]struct{}
 	closing      bool // guarded by mu
 	serving      sync.WaitGroup
+	purge        chan struct{} // wakes the maintenance worker after a channel deletion
 	guestLimit   requestLimit
 	messageLimit requestLimit
 }
+
+const eventsPath = "/api/v1/events"
 
 func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *identity.AuthClient, config CommunityConfig) (*CommunityAPI, error) {
 	u, err := url.Parse(config.Origin)
@@ -74,7 +77,7 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	if len(config.SetupToken) < 32 || config.SetupExpires.IsZero() {
 		return nil, errors.New("setup token and expiry required")
 	}
-	a := &CommunityAPI{store: store, verifier: verifier, auth: auth, config: config, mux: http.NewServeMux(), tickets: map[string]ticket{}, streams: map[*stream]struct{}{}}
+	a := &CommunityAPI{store: store, verifier: verifier, auth: auth, config: config, mux: http.NewServeMux(), tickets: map[string]ticket{}, streams: map[*stream]struct{}{}, purge: make(chan struct{}, 1)}
 	a.mux.HandleFunc("POST /api/v1/voice/grant", a.voiceGrant)
 	a.mux.HandleFunc("POST /api/v1/voice/leave", a.voiceLeave)
 	if config.Media != nil {
@@ -97,7 +100,7 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	a.moderationRoutes()
 	a.messageRoutes()
 	a.mux.HandleFunc("POST /api/v1/events/ticket", a.issueTicket)
-	a.mux.HandleFunc("GET /api/v1/events", a.events)
+	a.mux.HandleFunc("GET "+eventsPath, a.events)
 	a.mux.Handle("/", New(verifier))
 	return a, nil
 }
@@ -301,8 +304,11 @@ func (a *CommunityAPI) join(w http.ResponseWriter, r *http.Request) {
 		resultError(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: a.cookieName(), Value: secret, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(a.config.Origin, "https:"), SameSite: http.SameSiteStrictMode, MaxAge: 365 * 24 * 3600})
+	a.setGuestCookie(w, secret)
 	writeJSON(w, 201, p)
+}
+func (a *CommunityAPI) setGuestCookie(w http.ResponseWriter, secret string) {
+	http.SetCookie(w, &http.Cookie{Name: a.cookieName(), Value: secret, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(a.config.Origin, "https:"), SameSite: http.SameSiteStrictMode, MaxAge: 365 * 24 * 3600})
 }
 func (a *CommunityAPI) me(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.require(w, r)
@@ -313,6 +319,12 @@ func (a *CommunityAPI) me(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		resultError(w, err)
 		return
+	}
+	// Guests cannot sign in again, so every start extends the life of their identity.
+	if p.account == nil {
+		if cookie, err := r.Cookie(a.cookieName()); err == nil {
+			a.setGuestCookie(w, cookie.Value)
+		}
 	}
 	writeJSON(w, 200, currentUser{Participant: p.participant, Account: p.account != nil, Catalog: catalog})
 }
@@ -431,6 +443,25 @@ func (a *CommunityAPI) current(ctx context.Context, p principal) error {
 	}
 	return nil
 }
+
+// admit confirms the ticket's holder at the address that opens the stream.
+func (a *CommunityAPI) admit(r *http.Request, who *principal, observedAt time.Time) error {
+	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+	defer cancel()
+	if who.account == nil {
+		if err := a.store.CheckGuestAddress(ctx, who.address); err != nil {
+			return err
+		}
+		who.address = identity.ClientAddress(ctx)
+	}
+	if err := a.current(ctx, *who); err != nil {
+		return err
+	}
+	if who.account != nil {
+		return nil
+	}
+	return a.store.RecordGuestAddress(ctx, who.participant, who.address, observedAt)
+}
 func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	observedAt := time.Now()
 	if r.Header.Get("Origin") != a.config.Origin {
@@ -451,23 +482,10 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "access_denied")
 		return
 	}
-	if t.who.account == nil {
-		if err := a.store.CheckGuestAddress(r.Context(), t.who.address); err != nil {
-			resultError(w, err)
-			return
-		}
-		t.who.address = identity.ClientAddress(r.Context())
-	}
 	confirmed := time.Now()
-	if err := a.current(r.Context(), t.who); err != nil {
+	if err := a.admit(r, &t.who, observedAt); err != nil {
 		resultError(w, err)
 		return
-	}
-	if t.who.account == nil {
-		if err := a.store.RecordGuestAddress(r.Context(), t.who.participant, t.who.address, observedAt); err != nil {
-			resultError(w, err)
-			return
-		}
 	}
 	origin, _ := url.Parse(a.config.Origin)
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"yapper.v1"}, OriginPatterns: []string{origin.Host}})

@@ -32,7 +32,7 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 		ALTER TABLE media_sessions DROP COLUMN client_ip`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(ctx); err != nil {
+	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := s.GuestIdentity(ctx, targetKey, ip)

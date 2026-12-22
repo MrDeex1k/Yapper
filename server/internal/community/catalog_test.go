@@ -33,7 +33,7 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 	if _, err := s.Pool.Exec(ctx, "ALTER TABLE channels DROP COLUMN category_id, DROP COLUMN archived; DROP TABLE categories"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(ctx); err != nil {
+	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
 	after, err := s.Catalog(ctx)
@@ -136,6 +136,9 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 		text, voice = voice, text
 	}
 	if _, err := s.ProvisionModerator(ctx, owner.ID, "staff", func(context.Context) (string, error) {
+		if held := s.Pool.Stat().AcquiredConns(); held != 0 {
+			t.Errorf("%d database connections wait for AUTH", held)
+		}
 		return "moderator-subject", nil
 	}); err != nil {
 		t.Fatal(err)
@@ -165,9 +168,41 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Readers lose the channel at once, although its messages still wait for the purge.
 	history, err := s.MessageChanges(ctx, text.ID, 0)
 	if err != nil || len(history) != 0 {
 		t.Fatalf("deleted channel changes: %+v, %v", history, err)
+	}
+	if page, err := s.HistoryPage(ctx, text.ID, 0); err != nil || len(page.Messages) != 0 || page.Revision != 0 {
+		t.Fatalf("deleted channel page: %+v, %v", page, err)
+	}
+	// One full batch and a remainder, next to a channel that must stay.
+	if _, err := s.Pool.Exec(ctx, `INSERT INTO messages(id,channel_id,author_id,request_id,body,created_at)
+		SELECT gen_random_uuid(),$1,$2,gen_random_uuid(),'old',now()-interval '10 days' FROM generate_series(1,$3)`,
+		text.ID, owner.ID, purgeBatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveChannel(ctx, owner.ID, "", "kept", "text", ""); err != nil {
+		t.Fatal(err)
+	}
+	kept := channelNamed(t, s, "kept")
+	if _, _, err := s.Send(ctx, owner.ID, kept.ID, uuid.New().String(), "kept message"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMessageRetention(ctx, owner.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if channel, err := s.ExpireMessages(ctx); err != nil || channel != "" {
+		t.Fatalf("retention touched a deleted channel: %q, %v", channel, err)
+	}
+	for _, want := range []bool{true, true, false} {
+		if more, err := s.PurgeDeletedChannels(ctx); err != nil || more != want {
+			t.Fatalf("purge more=%v, want %v: %v", more, want, err)
+		}
+	}
+	var left int
+	if err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM messages").Scan(&left); err != nil || left != 1 {
+		t.Fatalf("messages after purge: %d, %v", left, err)
 	}
 	audit, err := s.Audit(ctx, owner.ID)
 	if err != nil || len(audit) != 2 || audit[0].Action != "delete_message" || audit[0].MessageID != nil {
@@ -190,7 +225,7 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if _, err := s.Pool.Exec(ctx, "INSERT INTO media_removals VALUES('pending',$1,$2)", moderator.ID, voice.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(ctx); err != nil {
+	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
 	removals, err := s.DeleteChannel(ctx, owner.ID, voice.ID)
@@ -206,7 +241,17 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if _, err := s.VoiceSession(ctx, session.Identity); !errors.Is(err, ErrDenied) {
 		t.Fatalf("deleted voice session: %v", err)
 	}
-	if channels, err := s.Channels(ctx); err != nil || len(channels) != 0 {
+	if channels, err := s.Channels(ctx); err != nil || len(channels) != 1 || channels[0].ID != kept.ID {
 		t.Fatalf("catalog after deletions: %+v, %v", channels, err)
 	}
+}
+
+func channelNamed(t *testing.T, s *Store, name string) Channel {
+	t.Helper()
+	channels, err := s.Channels(t.Context())
+	index := slices.IndexFunc(channels, func(c Channel) bool { return c.Name == name })
+	if err != nil || index < 0 {
+		t.Fatalf("channel %q: %+v, %v", name, channels, err)
+	}
+	return channels[index]
 }

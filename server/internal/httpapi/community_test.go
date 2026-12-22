@@ -182,6 +182,48 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 	if _, event, err := ws.Read(ctx); err != nil || !bytes.Contains(event, []byte(`"type":"catalog.changed"`)) {
 		t.Fatalf("catalog invalidation=%s, %v", event, err)
 	}
+	t.Run("reading the profile renews the guest cookie", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		renewed := w.Result().Cookies()
+		if w.Code != 200 || len(renewed) != 1 || renewed[0].Name != cookie.Name || renewed[0].Value != cookie.Value ||
+			renewed[0].MaxAge != cookie.MaxAge || !renewed[0].HttpOnly || renewed[0].SameSite != http.SameSiteStrictMode {
+			t.Fatalf("profile=%d cookies=%v", w.Code, renewed)
+		}
+	})
+	t.Run("a wake-up purges a deleted channel", func(t *testing.T) {
+		cleanupCtx, stop := context.WithCancel(t.Context())
+		var cleanup sync.WaitGroup
+		defer cleanup.Wait()
+		defer stop()
+		cleanup.Go(func() { api.RunMessageCleanup(cleanupCtx) })
+		if err := store.SaveChannel(t.Context(), owner.ID, "", "doomed", "text", ""); err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		if err := pool.QueryRow(t.Context(), "SELECT id::text FROM channels WHERE name='doomed'").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.Send(t.Context(), owner.ID, id, uuid.New().String(), "gone soon"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DeleteChannel(t.Context(), owner.ID, id); err != nil {
+			t.Fatal(err)
+		}
+		api.purge <- struct{}{}
+		for {
+			var left int
+			if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM messages WHERE channel_id=$1)+(SELECT count(*) FROM channel_purges)", id).Scan(&left); err != nil {
+				t.Fatal(err)
+			}
+			if left == 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	replay, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/v1/events", &websocket.DialOptions{HTTPHeader: header, Subprotocols: []string{"yapper.v1", "yapper.ticket." + issued.Ticket}})
 	if err == nil {
 		replay.CloseNow()

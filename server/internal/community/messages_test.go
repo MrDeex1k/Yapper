@@ -47,7 +47,7 @@ func TestMessageLifecycle(t *testing.T) {
 		legacyID, channel, author.ID, requestID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(ctx); err != nil {
+	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
 	initial, err := s.HistoryPage(ctx, channel, 0)

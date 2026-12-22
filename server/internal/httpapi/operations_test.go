@@ -232,3 +232,20 @@ func TestReadinessNamesUnavailableServices(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyEventStreamsMayOutliveTheRequestTimeout(t *testing.T) {
+	api := &CommunityAPI{mux: http.NewServeMux()}
+	var limited bool
+	probe := func(_ http.ResponseWriter, r *http.Request) {
+		deadline, ok := r.Context().Deadline()
+		limited = ok && time.Until(deadline) <= requestTimeout
+	}
+	api.mux.HandleFunc("GET /api/v1/me", probe)
+	api.mux.HandleFunc("GET "+eventsPath, probe)
+	for path, want := range map[string]bool{"/api/v1/me": true, eventsPath: false} {
+		api.serveRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+		if limited != want {
+			t.Errorf("%s limited=%v, want %v", path, limited, want)
+		}
+	}
+}

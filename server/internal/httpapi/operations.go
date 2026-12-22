@@ -75,6 +75,10 @@ func allowRequest(w http.ResponseWriter, limit *requestLimit, key string, perMin
 	return allowed
 }
 
+// requestTimeout ends database and AUTH work early enough to answer before the
+// server's write timeout.
+const requestTimeout = 12 * time.Second
+
 type loggedResponse struct {
 	http.ResponseWriter
 	status int
@@ -98,12 +102,19 @@ func (a *CommunityAPI) serveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
+	client := r.Context()
+	// An event stream stays open, so it bounds only its own admission checks.
+	if r.URL.Path != eventsPath {
+		bounded, cancel := context.WithTimeout(client, requestTimeout)
+		defer cancel()
+		r = r.WithContext(bounded)
+	}
 	logged := &loggedResponse{ResponseWriter: w}
 	a.mux.ServeHTTP(logged, r)
 	switch {
 	case logged.status == http.StatusServiceUnavailable:
 		// A client that went away also cancels its database and AUTH calls.
-		if r.Context().Err() == nil {
+		if client.Err() == nil {
 			slog.Error("request failed", "request_id", id, "route", r.Pattern, "status", logged.status,
 				"duration", time.Since(started), "error", logged.cause)
 		}

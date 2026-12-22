@@ -134,12 +134,17 @@ func (s *Store) Audit(ctx context.Context, actor string) ([]AuditEvent, error) {
 // existing community binding's privileges. Explicit role changes use Moderate.
 func (s *Store) ProvisionModerator(ctx context.Context, actor, username string, provision func(context.Context) (string, error)) (ModeratorAccount, error) {
 	var result ModeratorAccount
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := owner(ctx, tx, actor); err != nil {
-			return err
-		}
-		subject, err := provision(ctx)
-		if err != nil {
+	// Creating the account hashes a password in AUTH, so no transaction waits for it.
+	authorize := func(tx pgx.Tx) error { return owner(ctx, tx, actor) }
+	if err := pgx.BeginFunc(ctx, s.Pool, authorize); err != nil {
+		return result, err
+	}
+	subject, err := provision(ctx)
+	if err != nil {
+		return result, err
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := authorize(tx); err != nil {
 			return err
 		}
 		id := uuid.New().String()

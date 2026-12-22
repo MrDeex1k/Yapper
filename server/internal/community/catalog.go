@@ -201,7 +201,8 @@ func (s *Store) ArchiveChannel(ctx context.Context, actor, id string) ([]MediaSe
 	return sessions, err
 }
 
-// DeleteChannel purges live channel data and durably queues any remaining voice removals.
+// DeleteChannel hides the channel at once. It durably queues the purge of its messages
+// and any remaining voice removals.
 func (s *Store) DeleteChannel(ctx context.Context, actor, id string) ([]MediaSession, error) {
 	var removals []MediaSession
 	err := s.editCatalog(ctx, actor, true, func(tx pgx.Tx) error {
@@ -214,11 +215,7 @@ func (s *Store) DeleteChannel(ctx context.Context, actor, id string) ([]MediaSes
 			return err
 		}
 		if kind == "text" {
-			if _, err := tx.Exec(ctx, `UPDATE moderation_audit a SET message_id=NULL
-				FROM messages m WHERE a.message_id=m.id AND m.channel_id=$1`, id); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "DELETE FROM messages WHERE channel_id=$1", id); err != nil {
+			if _, err := tx.Exec(ctx, "INSERT INTO channel_purges(channel_id) VALUES($1)", id); err != nil {
 				return err
 			}
 		} else {
@@ -239,6 +236,42 @@ func (s *Store) DeleteChannel(ctx context.Context, actor, id string) ([]MediaSes
 		return err
 	})
 	return removals, err
+}
+
+// purgeBatch keeps each purge transaction short.
+const purgeBatch = 1000
+
+// PurgeDeletedChannels erases one batch of messages of a deleted channel. It reports
+// whether more work may remain.
+func (s *Store) PurgeDeletedChannels(ctx context.Context) (bool, error) {
+	more := true
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var channel string
+		err := tx.QueryRow(ctx, `SELECT channel_id::text FROM channel_purges
+			ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&channel)
+		if errors.Is(err, pgx.ErrNoRows) {
+			more = false
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Moderation records stay, without a reference to the erased message.
+		var erased int
+		err = tx.QueryRow(ctx, `WITH batch AS MATERIALIZED (
+			SELECT id FROM messages WHERE channel_id=$1 ORDER BY revision LIMIT $2
+		), detached AS (
+			UPDATE moderation_audit a SET message_id=NULL FROM batch WHERE a.message_id=batch.id
+		), erased AS (
+			DELETE FROM messages m USING batch WHERE m.id=batch.id RETURNING 1
+		) SELECT count(*) FROM erased`, channel, purgeBatch).Scan(&erased)
+		if err != nil || erased == purgeBatch {
+			return err
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM channel_purges WHERE channel_id=$1", channel)
+		return err
+	})
+	return more && err == nil, err
 }
 
 func collectChannelSessions(rows pgx.Rows) ([]MediaSession, error) {

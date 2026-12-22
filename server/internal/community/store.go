@@ -2,10 +2,10 @@
 package community
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -26,9 +26,6 @@ var (
 	ErrArchived      = fmt.Errorf("channel archived: %w", ErrDenied)
 	ErrInvitation    = fmt.Errorf("invitation not usable: %w", ErrDenied)
 )
-
-//go:embed schema.sql
-var schema string
 
 type Store struct{ Pool *pgxpool.Pool }
 type Participant struct {
@@ -63,20 +60,6 @@ type State struct {
 	OpenAdmission bool   `json:"openAdmission"`
 }
 
-func (s *Store) Migrate(ctx context.Context) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(743212)"); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, schema); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
 func (s *Store) State(ctx context.Context) (State, error) {
 	var state State
 	err := s.Pool.QueryRow(ctx, "SELECT name,configured,open_admission FROM installation WHERE singleton").Scan(&state.Name, &state.Configured, &state.OpenAdmission)
@@ -157,17 +140,35 @@ func (s *Store) Guest(ctx context.Context, nickname, invite string, address neti
 	}
 	return p, secret, nil
 }
+
+// addressRefresh limits how often an unchanged guest address is written again.
+const addressRefresh = time.Minute
+
+// GuestIdentity recognizes a guest with one read. It writes only when the address
+// changed or its last observation is older than addressRefresh.
 func (s *Store) GuestIdentity(ctx context.Context, secret string, address netip.Addr) (Participant, error) {
 	observedAt := time.Now()
 	if len(secret) != 64 {
 		return Participant{}, ErrDenied
 	}
-	if err := s.CheckGuestAddress(ctx, address); err != nil {
+	var known bool
+	var p Participant
+	var banned bool
+	err := s.Pool.QueryRow(ctx, `SELECT id::text,nickname,role,mic_muted,kick_generation,banned,
+		COALESCE(last_ip=$2 AND last_ip_observed_at>$3,false) FROM participants
+		WHERE credential_hash=$1 AND NOT EXISTS(SELECT FROM ip_blocks WHERE address=$2)`,
+		digest(secret), address, observedAt.Add(-addressRefresh)).
+		Scan(&p.ID, &p.Nickname, &p.Role, &p.MicMuted, &p.KickGeneration, &banned, &known)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// Explain the refusal: the address may be blocked or the credential unknown.
+		return Participant{}, cmp.Or(s.CheckGuestAddress(ctx, address), ErrDenied)
+	case err != nil:
 		return Participant{}, err
-	}
-	p, err := scanParticipant(s.Pool.QueryRow(ctx, "SELECT id::text,nickname,role,mic_muted,kick_generation,banned FROM participants WHERE credential_hash=$1", digest(secret)))
-	if err != nil || !address.IsValid() {
-		return p, err
+	case banned:
+		return p, ErrBanned
+	case known || !address.IsValid():
+		return p, nil
 	}
 	return p, s.RecordGuestAddress(ctx, p, address, observedAt)
 }

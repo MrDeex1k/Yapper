@@ -163,34 +163,57 @@ func (a *CommunityAPI) retentionResult(w http.ResponseWriter, days int, err erro
 	writeJSON(w, 200, map[string]int{"days": days})
 }
 
-// RunMessageRetention runs from startup and yields between bounded cleanup passes.
-func (a *CommunityAPI) RunMessageRetention(ctx context.Context) {
+// RunMessageCleanup purges deleted channels and expires old messages from startup.
+// It yields between bounded passes.
+func (a *CommunityAPI) RunMessageCleanup(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {
+		a.purgeChannels(ctx)
 		a.expireMessages(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-a.purge:
+		}
+	}
+}
+
+const cleanupPass = 15 * time.Second
+
+func (a *CommunityAPI) purgeChannels(ctx context.Context) {
+	pass, cancel := context.WithTimeout(ctx, cleanupPass)
+	defer cancel()
+	for more := true; more && pass.Err() == nil; {
+		var err error
+		if more, err = a.store.PurgeDeletedChannels(pass); err != nil && ctx.Err() == nil {
+			slog.Warn("deleted channel purge interrupted", "error", err)
 		}
 	}
 }
 
 func (a *CommunityAPI) expireMessages(ctx context.Context) {
-	pass, cancel := context.WithTimeout(ctx, 15*time.Second)
+	pass, cancel := context.WithTimeout(ctx, cleanupPass)
 	defer cancel()
+	// Clients fetch all changes of a channel at once, so one notice per pass is enough.
+	changed := map[string]struct{}{}
+	defer func() {
+		for channel := range changed {
+			a.messagesChanged(channel)
+		}
+	}()
 	for pass.Err() == nil {
 		channel, err := a.store.ExpireMessages(pass)
 		if err != nil {
 			if ctx.Err() == nil {
-				slog.Warn("message retention pass interrupted")
+				slog.Warn("message retention pass interrupted", "error", err)
 			}
 			return
 		}
 		if channel == "" {
 			return
 		}
-		a.messagesChanged(channel)
+		changed[channel] = struct{}{}
 	}
 }

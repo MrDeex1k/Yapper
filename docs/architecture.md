@@ -78,7 +78,11 @@ Persist messages before acknowledging delivery or broadcasting committed events.
 
 Go owns installations/settings, participants, account bindings, memberships, invitations, bans, categories, channels, messages, and moderation audit records. AUTH owns accounts, credentials, sessions, and signing-key persistence. Each service owns migrations for its own database and uses its own least-privilege database role.
 
-Use foreign keys and indexes suited to stable message pagination and participant references. Treat invite redemption and usage limits transactionally. Keep presence ephemeral; do not require Redis solely for presence on the initial single-node deployment. Evaluate any LiveKit Redis requirement against the pinned deployment version in Stage 0 and record the outcome.
+Go applies numbered SQL files from `server/internal/community/migrations` in one transaction and records each version in `schema_migrations`. Version 1 is an idempotent baseline, so a database from before numbered migrations upgrades the same way as an empty one. Go refuses a database whose recorded version is newer than the release. Add schema changes as the next numbered file and leave released files unchanged.
+
+Database sessions limit a statement to 10 seconds, a lock wait to 5 seconds, and an idle transaction to 30 seconds. A setting in the connection string takes precedence. An API request has 12 seconds for its database and AUTH work, except the event stream. Go logs statements of 500 ms or longer without their arguments.
+
+Use foreign keys and indexes suited to stable message pagination and participant references. Treat invite redemption and usage limits transactionally. Keep presence ephemeral; do not require Redis solely for presence on the initial single-node deployment. Deleting a text channel removes it from the catalog at once and queues its messages, which a background worker deletes in batches. Reads check that the channel still exists, so queued messages are not returned. Evaluate any LiveKit Redis requirement against the pinned deployment version in Stage 0 and record the outcome.
 
 ## Media admission and moderation
 
