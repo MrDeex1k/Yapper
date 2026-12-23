@@ -27,7 +27,7 @@ YAPPER_ANDROID_KEY_ALIAS=yapper YAPPER_ANDROID_KEY_PASSWORD=... \
   ./gradlew :android:assembleRelease
 ```
 
-Set the passwords from a password manager rather than in shell history. Without `YAPPER_ANDROID_KEYSTORE` the APKs are named `-release-unsigned.apk` and cannot be installed. Raise `versionCode` in `android/build.gradle.kts` for each distributed version.
+Set the passwords from a password manager rather than in shell history. Without `YAPPER_ANDROID_KEYSTORE` the APKs are named `-release-unsigned.apk` and cannot be installed. Raise `versionCode` in `android/build.gradle.kts` for each distributed version, together with `CURRENT_PROJECT_VERSION` in `../apple/iOS.xcconfig` and `../apple/macOS.xcconfig`, so that all three apps carry the same build number.
 
 ## Connect to a server
 
