@@ -8,7 +8,6 @@ Current monorepo layout; exact packages are listed by pnpm:
 
 ```text
 apps/web/             React application and administration UI
-apps/desktop/         Stage 1 Electron development shell and smoke tooling
 apps/desktop-gpui/    Rust/GPUI desktop app for Windows and Linux
 apps/terminal/        Rust/Ratatui terminal app for guest chat and voice
 apps/apple/           SwiftUI macOS, iPhone and iPad clients in one Xcode project
@@ -29,7 +28,7 @@ docs/                 Specifications, plans, and decision records
 
 Use pnpm workspaces and one committed `pnpm-lock.yaml` for JS/TS dependency installation. Bun runs AUTH, Turborepo orchestrates repository tasks, and Vite builds the React client. Cargo builds GPUI, the terminal client, and their shared voice policy. Gradle builds the Android app and shared Kotlin module. Xcode builds the Apple clients. See the [toolchain](toolchain.md#native-client-builds) and the client README files for local commands.
 
-Repository scripts and Astro configuration use TypeScript. Node 26 executes `.ts` scripts through native type stripping; `pnpm typecheck:scripts` checks them with strict types and `erasableSyntaxOnly`, and is included in `pnpm typecheck`/`pnpm check`. Type stripping does not perform type checking. Preload and native Electron smoke sources use `.cts` and are compiled to CommonJS for Electron. The smoke harness is emitted into ignored `.test-tools/`, outside the application's package allowlist; the preload is emitted into `dist/preload.cjs`. Both are checked by the desktop type-check command. Do not commit generated JavaScript.
+Repository scripts and Astro configuration use TypeScript. Node 26 executes `.ts` scripts through native type stripping; `pnpm typecheck:scripts` checks them with strict types and `erasableSyntaxOnly`, and is included in `pnpm typecheck`/`pnpm check`. Type stripping does not perform type checking. Do not commit generated JavaScript.
 
 ## Required skills and documentation
 
@@ -72,12 +71,12 @@ When repository configuration is implemented, enable squash merging, disable mer
 
 ## JavaScript and TypeScript quality
 
-- Run `pnpm lint` for AUTH, Web, Electron, shared packages, and supported landing source. It runs `bun lint` with warnings treated as errors and reads `.oxlintrc.json`. See the [Bun lint evaluation](evidence/dependency-refresh-2026-12-22.md#bun-lint-and-check).
+- Run `pnpm lint` for AUTH, Web, shared packages, and supported landing source. It runs `bun lint` with warnings treated as errors and reads `.oxlintrc.json`. See the [Bun lint evaluation](evidence/dependency-refresh-2026-12-22.md#bun-lint-and-check).
 - Run `pnpm format` to format files and `pnpm format:check` to check them. Both use `bun fmt` with the repository's existing formatting style. Standalone Oxfmt formats `.astro` files with `oxfmt.astro.json`, which enables Astro support through `@astrojs/compiler-rs` and keeps the 80-column width. The file has a non-default name so that `bun fmt` does not load it. Bun 1.5.0 cannot format `.astro` files itself.
 - `@shadcn/lint` enforces UI design-system rules through `bun lint`. It applies to UI consumers, not unrelated AUTH backend code.
 - Begin with centralized tokens, static classes, and component variants. Enable rules such as `no-restyle`, `no-raw-colors`, `no-arbitrary-values`, and `require-static-classes` after verifying compatible configuration. Scope exceptions to design-system internals where necessary.
 - Use shadcn/ui's Base UI variant consistently. Keep application-specific variants in the shared UI package.
-- Type checking is a separate check; lint and formatting do not replace it. `pnpm typecheck` runs `bun check --no-script`. Keep `--no-script`: without it, Bun runs a `check` script from `package.json` if one exists, as in the root. The landing uses `astro check`, and the Electron build still emits files with `tsc`.
+- Type checking is a separate check; lint and formatting do not replace it. `pnpm typecheck` runs `bun check --no-script`. Keep `--no-script`: without it, Bun runs a `check` script from `package.json` if one exists, as in the root. The landing uses `astro check`.
 - Enforce EN/PL translation-key parity and test language switching. Keep user-facing API errors represented by stable codes translated by clients.
 
 The [shadcn lint documentation](https://github.com/shadcn-ui/lint) inspected during planning requires Oxlint 1.80 or newer and describes its JS plugin API as alpha. Pin and test compatible versions rather than relying on floating upgrades.
@@ -158,14 +157,6 @@ docker --context orbstack run --rm --network host -v "$PWD:/workspace" -w /works
 ```
 
 The Firefox test profile enables loopback ICE and uses IP candidates because the local LiveKit fixture runs across a container network without multicast DNS.
-
-## Stage 1 Electron smoke test
-
-To reproduce the Stage 1 Electron development checks, run `pnpm build`, install the pinned Electron runtime, then run `pnpm test:desktop` on a desktop host with OS credential storage available. Supply `DESKTOP_TEST_SERVER` (an already configured disposable server origin) and `DESKTOP_TEST_INVITATION` (a fresh single-use invitation) through the environment. A private ignored environment file can be loaded with `node --env-file=.tmp/desktop-test.env scripts/test-desktop.ts`.
-
-The command starts the actual Electron entry point twice with an isolated temporary profile. The harness uses an Electron-version-specific application name so unsigned development runtimes do not share the generic Electron Keychain entry. It checks sandbox/context isolation, lack of renderer Node access, guest admission, cookie isolation, encrypted on-disk state, selected-server/identity restoration across process restart, and the rendered conversation after reload. Each process has a 30-second hard deadline. Temporary local credentials/profile files are removed on completion or failure; the admitted test participant remains on the disposable server.
-
-This explicit local test is not a cached Turbo task and is not part of `pnpm check`. It does not capture a microphone or prove packaging, signing, public HTTPS, real voice or Windows behavior when run on macOS. The test harness is outside the desktop package's `files` allowlist.
 
 ## TURN deployment test
 

@@ -20,7 +20,7 @@ function subscribeToPointer(change: () => void) {
 }
 
 function hasDesktopPointer() {
-  return Boolean(window.yapperDesktop) || window.matchMedia(desktopPointer).matches;
+  return window.matchMedia(desktopPointer).matches;
 }
 
 function useKeyboardAvailability() {

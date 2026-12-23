@@ -43,8 +43,6 @@ node_modules/
 
 # Generated build and packaging outputs.
 dist/
-/apps/desktop/out/
-/apps/desktop/release/
 /server/bin/
 /server/coverage.out
 *.test
@@ -96,9 +94,3 @@ Desktop.ini
 # Keep reproducibility inputs and project instructions versioned:
 # pnpm-lock.yaml, go.mod, go.sum, Cargo.lock, Package.resolved,
 # Gradle wrapper files, migrations, .github/, AGENTS.md, and docs/.
-
-# Compiled Node integration tests.
-.test-build/
-.test-tools/
-
-/apps/desktop/renderer/

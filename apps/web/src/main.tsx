@@ -72,7 +72,6 @@ function App() {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
-  const [needsServer, setNeedsServer] = useState(false);
   const t = messages[locale];
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -86,13 +85,6 @@ function App() {
     let active = true;
     void (async () => {
       try {
-        if (window.yapperDesktop && !(await window.yapperDesktop.getServer())) {
-          if (active) {
-            setNeedsServer(true);
-            setLoading(false);
-          }
-          return;
-        }
         const restored = restoreAccount();
         // A server that is not set up yet has no account to restore, so its answer decides first.
         restored.catch(() => undefined);
@@ -136,46 +128,6 @@ function App() {
       </select>
     </label>
   );
-  if (needsServer)
-    return (
-      <div className="entry-shell">
-        <header className="entry-header">
-          <Brand />
-          {language}
-        </header>
-        <main className="entry-main">
-          <section className="entry-content">
-            <h1>{t.chooseServer}</h1>
-            <p className="description">{t.serverAddressHint}</p>
-            <form
-              className="entry-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const form = new FormData(event.currentTarget);
-                void window.yapperDesktop
-                  ?.setServer(String(form.get("address") ?? ""))
-                  .then(() => location.reload())
-                  .catch(setError);
-              }}
-            >
-              <label>
-                {t.serverAddress}
-                <Input name="address" required maxLength={2048} placeholder="voice.example.com" />
-              </label>
-              {error !== null && (
-                <p className="error-message" role="alert">
-                  {t.errorInvalid}
-                </p>
-              )}
-              <Button type="submit">
-                {t.connectServer}
-                <ArrowRight size={18} />
-              </Button>
-            </form>
-          </section>
-        </main>
-      </div>
-    );
   if (loading)
     return (
       <main className="loading-screen">
@@ -309,7 +261,7 @@ function Entry({
             </span>
             <div className="entry-server-details">
               <strong>{state.name}</strong>
-              {!window.yapperDesktop && <span>{location.origin}</span>}
+              <span>{location.origin}</span>
             </div>
           </div>
         </aside>

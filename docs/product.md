@@ -36,7 +36,7 @@ Owners and moderators use local Better Auth accounts. Guests do not acquire priv
 
 Owners and moderators can archive text and voice channels. Permanent deletion is reserved for owners. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion hides the channel and its messages at once, then removes the stored messages from the live installation in the background. Older backups retain their original data until they expire under the installation's backup policy.
 
-Owners can initiate permanent deletion in Web, Electron, Android, iOS/iPadOS, macOS, Windows/Linux GPUI, and the terminal. The [validation record](evidence/contextual-server-management.md) tracks platform acceptance of these controls.
+Owners can initiate permanent deletion in Web, Android, iOS/iPadOS, macOS, Windows/Linux GPUI, and the terminal. The [validation record](evidence/contextual-server-management.md) tracks platform acceptance of these controls.
 
 A one-time setup token obtained on the host authorizes creation of the first owner. The initial login uses a username and password without mandatory SMTP. Owners and moderators can change their own password or sign out everywhere in every client. Recovery of a lost owner password is a host-side operation. Custom roles and per-channel permission matrices are deferred.
 

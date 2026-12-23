@@ -24,7 +24,6 @@
     "check:api": "node scripts/check-contract.ts",
     "test:containers": "node --env-file=.env scripts/test-containers.ts",
     "migrate:server": "node --env-file=.env scripts/migrate-server.ts",
-    "test:desktop": "node scripts/test-desktop.ts",
     "test:e2e": "node --env-file=.env test/e2e/run.ts",
     "test:turn": "node scripts/test-turn.ts"
   },

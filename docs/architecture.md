@@ -40,7 +40,7 @@ The diagram shows the architecture for the first private release. HTTP ingress a
 
 Rust and [GPUI](https://gpui.rs/) target Windows and Linux. GPUI renders the desktop interface. Native Rust code handles HTTP, WebSocket, session storage, and media integration. Web and all desktop clients share the versioned server contract and product behavior, including EN/PL copy. Go remains authoritative for application permissions and LiveKit continues to carry voice.
 
-Stage 2 validated a GPUI prototype and Stage 4 built the native client for Windows and Linux. The first private release baseline uses Web on macOS. The native Swift macOS client is implemented in Stage 7 and has its own acceptance checks. The Stage 1 Electron shell is a development reference. See the [desktop verification record](evidence/stage-4-desktop.md) and [macOS verification record](evidence/stage-7-macos.md).
+Stage 2 validated a GPUI prototype and Stage 4 built the native client for Windows and Linux. The first private release baseline uses Web on macOS. The native Swift macOS client is implemented in Stage 7 and has its own acceptance checks. The Stage 1 Electron development shell has been removed. See the [desktop verification record](evidence/stage-4-desktop.md) and [macOS verification record](evidence/stage-7-macos.md).
 
 ## Native mobile direction
 
@@ -58,7 +58,6 @@ Guests use a server-issued opaque credential and a persistent participant ID. Te
 
 - Browser guest credentials use same-origin secure HttpOnly cookies. Browser storage holds preferences and non-secret UI state, not privileged bearer tokens.
 - GPUI, mobile, and native macOS scope sessions by full server origin and use OS-backed credential storage. They issue application event tickets through the same API as Web. Consult the platform evidence for restart, logout, server switching, and revocation coverage.
-- The Stage 1 Electron shell kept credentials in its main process behind scoped IPC and used a sandboxed and context-isolated renderer. See the [Stage 1 evidence](evidence/stage-1.md) for the tested behavior.
 
 Registered users authenticate with Better Auth. Its JWT plugin issues a short-lived token for Go to verify using JWKS. Validate the configured issuer, intended audience, signature algorithm, expiry, and subject. Fetch keys only from the installation's configured trusted issuer. A token-provided URL must never choose the trust source.
 
@@ -105,7 +104,7 @@ GPUI uses the LiveKit Rust SDK with signaling through Go. The [desktop verificat
 These checks are tracked in the stage evidence. Refer to [Validation](validation.md) for outstanding release gates.
 
 1. Pin the Elysia 2 release line, Bun, Better Auth, and JWT/JWKS integration. Run login, expiry, rotation, and revocation tests.
-2. Stage 1 covered guest credential persistence and registered login in Web, and guest credential persistence in the Electron development shell. Verify both flows in Web and on the Windows and Linux GPUI packages before the first private release.
+2. Stage 1 covered guest credential persistence and registered login in Web, and guest credential persistence in the Electron development shell, since removed. Verify both flows in Web and on the Windows and Linux GPUI packages before the first private release.
 3. Demonstrate enforceable media moderation with self-hosted LiveKit.
 4. Validate mobile browser devices, reconnect, and foreground audio on real devices.
 5. The repository uses `bun lint` with the `@shadcn/lint` JS plugin, Bun fmt for supported files, and standalone Oxfmt for `.astro` source. See the [development checks](development.md#javascript-and-typescript-quality).

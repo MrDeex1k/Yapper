@@ -1,9 +1,5 @@
 export const en = {
   currentServer: "Current server",
-  serverAddress: "Server address",
-  chooseServer: "Where are your people?",
-  connectServer: "Connect to server",
-  serverAddressHint: "Enter a trusted HTTPS domain or IP address.",
   join: "Join the conversation",
   joinDescription: "A familiar voice is one nickname away.",
   nickname: "Your nickname",
@@ -277,10 +273,6 @@ export const en = {
 export type Locale = "en" | "pl";
 export const pl: Record<keyof typeof en, string> = {
   currentServer: "Bieżący serwer",
-  serverAddress: "Adres serwera",
-  chooseServer: "Gdzie są Twoi znajomi?",
-  connectServer: "Połącz z serwerem",
-  serverAddressHint: "Wpisz domenę lub adres IP z zaufanym HTTPS.",
   join: "Dołącz do rozmowy",
   joinDescription: "Od znajomego głosu dzieli Cię tylko nick.",
   nickname: "Twój nick",

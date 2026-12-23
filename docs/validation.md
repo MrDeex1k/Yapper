@@ -46,6 +46,12 @@ Leaving voice right after joining could take 3 to 5 seconds and return 503. Live
 
 Not run: Windows builds, Android and iOS application builds, `pnpm test:turn`, certificate replacement on a running deployment, physical devices, and query performance measurements. No release gate changed.
 
+## Electron shell removal
+
+The Stage 1 Electron development shell and its smoke test were removed on 2026-12-23. The web client no longer contains the server selection screen that only the shell used. Older records still describe the shell as it was tested.
+
+On top of `a4b2159`, `pnpm check` passed. The web E2E suite passed 30 of 30 tests in Chromium, Firefox and WebKit on a disposable Compose stack. The GPUI client was not rebuilt; only its unsupported-platform compile message changed.
+
 ## Evidence format
 
 For each implementation gate, record the source revision, image/package versions, date, environment, steps, observed outcome, and remaining limitations. Use logs or screenshots only when they substantiate the result, and exclude secrets and private message content.

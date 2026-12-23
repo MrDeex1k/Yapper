@@ -4,16 +4,7 @@
   "categories": {
     "correctness": "error"
   },
-  "ignorePatterns": [
-    ".agents/**",
-    ".tmp/**",
-    "**/dist/**",
-    "**/node_modules/**",
-    "**/bin/**",
-    "**/.test-build/**",
-    "**/.test-tools/**",
-    "apps/desktop/renderer/**"
-  ],
+  "ignorePatterns": [".agents/**", ".tmp/**", "**/dist/**", "**/node_modules/**", "**/bin/**"],
   "overrides": [
     {
       "files": ["apps/web/src/**/*.tsx", "packages/ui/**/*.tsx"],
