@@ -12,10 +12,6 @@ import type {
 import { APIError, api } from "./api";
 import { errorText } from "./errors";
 
-export function isStaff(participant: Participant) {
-  return participant.role === "owner" || participant.role === "moderator";
-}
-
 const actionLabel = {
   kick: "kick",
   ban: "ban",
@@ -27,7 +23,9 @@ const actionLabel = {
   provision_moderator: "provisionModerator",
   delete_message: "deleteMessage",
   remove_from_voice: "removeFromVoice",
+  reset_password: "resetPassword",
 } as const;
+const outcomeLabel = { failed: "auditOutcomeFailed", unknown: "auditOutcomeUnknown" } as const;
 
 export function ModerationPanel({
   actor,
@@ -128,6 +126,8 @@ export function ModerationPanel({
       setSaved(!onError);
     } catch (e) {
       (onError ?? setError)(e);
+      // A failed password reset still leaves an audit record.
+      if (onError) setAuditReload((value) => value + 1);
     } finally {
       setBusy(false);
     }
@@ -229,6 +229,15 @@ export function ModerationPanel({
           onAction={(input) => change(() => api.moderate(selectedMember.id, input))}
         />
       )}
+      {actor.role === "owner" && selectedMember?.registered && selectedMember.role !== "owner" && (
+        <PasswordForm
+          key={`password-${selectedMember.id}`}
+          member={selectedMember}
+          locale={locale}
+          busy={busy}
+          onSubmit={change}
+        />
+      )}
       <AuditList events={events} members={members} locale={locale} />
       {auditError !== null && (
         <div className="panel-actions">
@@ -247,6 +256,80 @@ export function ModerationPanel({
       )}
       {saved && <output>{t.moderationSaved}</output>}
     </section>
+  );
+}
+
+function validPassword(password: string) {
+  const length = Array.from(password).length;
+  return length >= 12 && length <= 128;
+}
+
+function PasswordForm({
+  member,
+  locale,
+  busy,
+  onSubmit,
+}: {
+  member: Member;
+  locale: Locale;
+  busy: boolean;
+  onSubmit: (submit: () => Promise<unknown>, onError: (error: unknown) => void) => Promise<void>;
+}) {
+  const t = messages[locale];
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  function reset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const password = String(new FormData(form).get("password"));
+    setSaved(false);
+    setError(null);
+    if (!validPassword(password)) {
+      setError(t.moderatorPasswordInvalid);
+      return;
+    }
+    void onSubmit(
+      async () => {
+        await api.resetPassword(member.id, password);
+        form.reset();
+        setSaved(true);
+      },
+      (failure) => setError(errorText(failure, locale)),
+    );
+  }
+  return (
+    <details>
+      <summary>
+        {t.resetPassword}: {member.nickname}
+      </summary>
+      <form className="moderator-form" onSubmit={reset}>
+        <div>
+          <label>
+            {t.newPassword}
+            <Input
+              name="password"
+              type="password"
+              required
+              autoComplete="new-password"
+              disabled={busy}
+              aria-invalid={error !== null}
+              aria-describedby={error === null ? "password-reset-hint" : "password-reset-error"}
+            />
+          </label>
+          <p id="password-reset-hint">{t.moderatorPasswordHint}</p>
+        </div>
+        <Button type="submit" disabled={busy}>
+          {t.resetPassword}
+        </Button>
+        {error !== null && (
+          <p className="error-message" id="password-reset-error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+      {saved && <output>{t.passwordResetSaved}</output>}
+      <p>{t.passwordResetNotice}</p>
+    </details>
   );
 }
 
@@ -277,10 +360,9 @@ function ModeratorForm({
     const data = new FormData(form);
     const username = String(data.get("username"));
     const password = String(data.get("password"));
-    const length = Array.from(password).length;
     setVerified(null);
     setError(null);
-    if (length < 12 || length > 128) {
+    if (!validPassword(password)) {
       setError(new APIError("invalid_moderator_password", 400));
       const passwordField = form.elements.namedItem("password");
       if (passwordField instanceof HTMLInputElement) passwordField.focus();
@@ -478,6 +560,7 @@ function AuditList({
                   {names.get(event.targetId) ?? event.targetId.slice(0, 8)}
                 </span>
                 {event.ipBlocked && <span>{t.addressBlocked}</span>}
+                {event.outcome && <span>{t[outcomeLabel[event.outcome]]}</span>}
               </div>
               <time dateTime={event.createdAt}>
                 {new Date(event.createdAt).toLocaleString(locale)}

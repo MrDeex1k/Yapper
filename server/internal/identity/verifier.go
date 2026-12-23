@@ -16,7 +16,13 @@ import (
 	"github.com/lestrrat-go/jwx/v3/jwk"
 )
 
-var ErrUnauthorized = errors.New("invalid identity token")
+var (
+	ErrUnauthorized = errors.New("invalid identity token")
+	// ErrUnavailable means the token could not be judged, so it is neither accepted nor denied.
+	ErrUnavailable = errors.New("authentication service unavailable")
+)
+
+const refreshInterval = 5 * time.Second
 
 // Verifier trusts exactly one configured issuer and JWKS URL. Roles are checked separately.
 type Verifier struct {
@@ -28,6 +34,7 @@ type Verifier struct {
 	keys        jwk.Set
 	expires     time.Time
 	lastAttempt time.Time
+	lastFailure error
 	refreshDone chan struct{}
 }
 
@@ -42,7 +49,7 @@ func NewVerifier(issuer, audience, endpoint string) (*Verifier, error) {
 		return nil, errors.New("authentication audience is required")
 	}
 	return &Verifier{issuer: issuer, audience: audience, endpoint: endpoint, client: &http.Client{
-		Timeout:       5 * time.Second,
+		Timeout:       refreshInterval,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("JWKS redirects are disabled") },
 	}}, nil
 }
@@ -72,6 +79,9 @@ func (v *Verifier) VerifyAccount(ctx context.Context, raw string) (Account, erro
 		}
 		return v.key(ctx, kid)
 	}, jwt.WithValidMethods([]string{"EdDSA"}), jwt.WithIssuer(v.issuer), jwt.WithAudience(v.audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(5*time.Second))
+	if errors.Is(err, ErrUnavailable) {
+		return Account{}, err
+	}
 	if err != nil || !token.Valid || claims.Subject == "" {
 		return Account{}, ErrUnauthorized
 	}
@@ -87,49 +97,62 @@ func (v *Verifier) key(ctx context.Context, kid string) (ed25519.PublicKey, erro
 			return exportKey(key)
 		}
 	}
-	if done := v.refreshDone; done != nil {
-		v.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-done:
-			return v.cachedKey(kid)
+	done := v.refreshDone
+	if done == nil {
+		// Bound refresh attempts even when attackers supply arbitrary unknown key IDs.
+		if now.Sub(v.lastAttempt) < refreshInterval {
+			err := v.lastFailure
+			v.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			return nil, ErrUnauthorized
 		}
+		v.lastAttempt = now
+		done = make(chan struct{})
+		v.refreshDone = done
+		// Every waiting request shares this fetch, so none of them may cancel it.
+		go v.refresh(context.WithoutCancel(ctx), done)
 	}
-	// Bound refresh attempts even when attackers supply arbitrary unknown key IDs.
-	if now.Sub(v.lastAttempt) < 5*time.Second {
-		v.mu.Unlock()
-		return nil, ErrUnauthorized
-	}
-	v.lastAttempt = now
-	done := make(chan struct{})
-	v.refreshDone = done
 	v.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, context.Cause(ctx))
+	case <-done:
+		return v.cachedKey(kid)
+	}
+}
 
+func (v *Verifier) refresh(ctx context.Context, done chan struct{}) {
 	keys, err := v.fetchKeys(ctx)
 	v.mu.Lock()
+	defer v.mu.Unlock()
 	if err == nil {
 		v.keys = keys
 		v.expires = time.Now().Add(5 * time.Minute)
+	} else {
+		err = fmt.Errorf("%w: JWKS: %w", ErrUnavailable, err)
 	}
+	v.lastFailure = err
 	v.refreshDone = nil
 	close(done)
-	v.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return v.cachedKey(kid)
 }
 
 func (v *Verifier) cachedKey(kid string) (ed25519.PublicKey, error) {
 	v.mu.Lock()
-	if v.keys == nil || !time.Now().Before(v.expires) {
-		v.mu.Unlock()
-		return nil, ErrUnauthorized
+	fresh := v.keys != nil && time.Now().Before(v.expires)
+	failure := v.lastFailure
+	var key jwk.Key
+	var ok bool
+	if fresh {
+		key, ok = v.keys.LookupKeyID(kid)
 	}
-	key, ok := v.keys.LookupKeyID(kid)
 	v.mu.Unlock()
 	if !ok {
+		// A key missing from an outdated set may exist, so only a successful refresh can deny it.
+		if failure != nil {
+			return nil, failure
+		}
 		return nil, ErrUnauthorized
 	}
 	return exportKey(key)
@@ -138,23 +161,26 @@ func (v *Verifier) cachedKey(kid string) (ed25519.PublicKey, error) {
 func (v *Verifier) fetchKeys(ctx context.Context) (jwk.Set, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.endpoint, nil)
 	if err != nil {
-		return nil, ErrUnauthorized
+		return nil, err
 	}
 	response, err := v.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("JWKS unavailable: %w", err)
+		return nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, ErrUnauthorized
+		return nil, fmt.Errorf("status %d", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 65537))
-	if err != nil || len(data) > 65536 {
-		return nil, ErrUnauthorized
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 65536 {
+		return nil, errors.New("key set is too large")
 	}
 	keys, err := jwk.Parse(data)
 	if err != nil || keys.Len() == 0 || keys.Len() > 16 {
-		return nil, ErrUnauthorized
+		return nil, errors.New("invalid key set")
 	}
 	return keys, nil
 }

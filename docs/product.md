@@ -19,6 +19,7 @@ The initial acceptance workload is 100 stored participant identities/accounts, 3
 - Losing client data creates a new guest identity. Reusing the same nickname does not restore message ownership or permissions. The application explains this limitation.
 - Identity transfer, guest recovery, and linking a guest to a registered account are later features. Store identity references so those features can be added without rewriting message authorship.
 - Each server defaults to invitation-only admission. The owner can enable open admission, allowing anyone with the address to join.
+- The server removes a guest identity after 400 days without a visit, which is longer than its cookie lasts, unless that guest wrote a message, is banned, or appears in the audit log. It removes an ended invitation after 30 days.
 - Invitations are links/codes with optional expiration, usage limits, and revocation. Existing membership and invitation validity are separate concepts: revoking an invitation stops new admission; removing an existing participant requires moderation.
 
 ## Roles and administration
@@ -33,11 +34,11 @@ The first release has three fixed roles:
 
 Owners and moderators use local Better Auth accounts. Guests do not acquire privileged roles solely through a nickname or a browser preference. Moderation actions are available in the client. Installation management is available in its administration area. The owner can search eligible registered accounts to assign or revoke the moderator role. Removing someone from voice preserves their text session and allows a manual rejoin.
 
-Owners and moderators can archive text and voice channels. Permanent deletion is reserved for owners. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion removes the channel and its stored messages from the live installation. Older backups retain their original data until they expire under the installation's backup policy.
+Owners and moderators can archive text and voice channels. Permanent deletion is reserved for owners. Archiving keeps text history readable, stops new messages and ends active voice sessions. Permanent deletion hides the channel and its messages at once, then removes the stored messages from the live installation in the background. Older backups retain their original data until they expire under the installation's backup policy.
 
-Owners can initiate permanent deletion in Web, Electron, Android, iOS/iPadOS, macOS, Windows/Linux GPUI, and the terminal. The [validation record](validation.md#contextual-server-management) tracks platform acceptance of these controls.
+Owners can initiate permanent deletion in Web, Android, iOS/iPadOS, macOS, Windows/Linux GPUI, and the terminal. The [validation record](evidence/contextual-server-management.md) tracks platform acceptance of these controls.
 
-A one-time setup token obtained on the host authorizes creation of the first owner. The initial login uses a username and password without mandatory SMTP. Owner recovery is a host-side operation. Custom roles and per-channel permission matrices are deferred.
+A one-time setup token obtained on the host authorizes creation of the first owner. The initial login uses a username and password without mandatory SMTP. Owners and moderators can change their own password or sign out everywhere in every client. Recovery of a lost owner password is a host-side operation. Custom roles and per-channel permission matrices are deferred.
 
 Bans target persistent identities. Optional IP blocking and admission/message rate limits supplement them. An anonymous participant on an open server may evade an identity ban by clearing client data; IP blocking can affect unrelated users sharing an address. Operators can switch to invitations when needed. Permanent identification of anonymous people is not promised.
 
@@ -45,6 +46,8 @@ Bans target persistent identities. Optional IP blocking and admission/message ra
 
 - Categories and text channels, shared persistent history, and paginated history retrieval.
 - Admitted participants can read history from before they joined.
+- Clients mark a text channel that received messages from other people since it was last open. The server keeps the position, so the marks survive a restart of the client and cover messages sent while it was closed. Reading a channel on one device clears its mark on the others. Nobody else sees who read what.
+- Web addresses that start with `http://` or `https://` are links. They open in the default browser.
 - Participants can edit and delete their own messages; moderators and the owner can delete messages.
 - Retention is installation-wide: no automatic expiry by default, with an optional maximum age in days.
 - Technical default: message deletion removes the visible message body while preserving only minimal identifiers needed for references and moderation. Document how backups retain older data until backup expiry.
@@ -54,7 +57,11 @@ Bans target persistent identities. Optional IP blocking and admission/message ra
 
 The first release includes voice channels, microphone/device selection where supported by the platform, per-participant volume, self-mute, deafen, speaking indicators, foreground push-to-talk, and reconnect after short network interruptions.
 
-Global push-to-talk is verified separately on each desktop platform, including relevant OS permissions. Document support where testing proves it works. Any device-control limitation must be represented in the UI and platform support report.
+Clients remember the selected devices, push-to-talk, and the volume set for each person on that device. A remembered device that is not connected is replaced with the system default for that call. On phones the system chooses the audio device when a call starts, and a person can change it during the call. Android also offers an automatic choice that returns this decision to the system.
+
+A microphone that was on continuously returns by itself when the connection comes back within ten seconds. It stays off after a longer gap, a forced mute, deafen, or a new voice grant, and in push-to-talk mode.
+
+Desktop clients can add one key that works while another app is active. It is off until the person chooses it, and the client takes it from other apps only during a call. Global push-to-talk is verified separately on each desktop platform, including relevant OS permissions. Document support where testing proves it works. Any device-control limitation must be represented in the UI and platform support report.
 
 One client has at most one active voice conversation. Joining a different conversation leaves the previous one. Saved servers use independent identities. Persistent background chat connections to other servers are outside the initial release.
 

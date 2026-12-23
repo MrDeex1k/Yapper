@@ -21,8 +21,24 @@ import type {
   ModeratorInput,
   ModeratorProvisioned,
 } from "@yapper/api";
-type AccountSession = { token: string; refreshedAt: number };
+type AccountSession = {
+  token: string;
+  /** The person this workspace belongs to. */
+  subject: string | undefined;
+  refreshedAt: number;
+  expired?: boolean;
+  refresh?: Promise<void>;
+};
 let account: AccountSession | null = null;
+const expiryListeners = new Set<() => void>();
+export function observeExpiry(listener: () => void) {
+  expiryListeners.add(listener);
+  return () => void expiryListeners.delete(listener);
+}
+export function accountExpired() {
+  return account?.expired === true;
+}
+
 export class APIError extends Error {
   constructor(
     public code: string,
@@ -66,16 +82,44 @@ async function readAccountToken() {
     if (!response.ok) throw new APIError("access_denied", response.status);
     return response.json() as Promise<{ token: string }>;
   });
+  if (!body?.token) throw new APIError("access_denied", 401);
   return body.token;
 }
-async function refreshAccount(session: AccountSession) {
+function tokenSubject(token: string) {
   try {
-    const token = await readAccountToken();
-    if (account === session) Object.assign(session, { token, refreshedAt: Date.now() });
-  } catch (error) {
-    if (account === session && error instanceof APIError) account = null;
-    throw error;
+    const payload = (token.split(".")[1] ?? "").replaceAll("-", "+").replaceAll("_", "/");
+    return (JSON.parse(atob(payload)) as { sub?: string }).sub;
+  } catch {
+    return undefined;
   }
+}
+// Requests that need a new token at the same time share one refresh.
+function refreshAccount(session: AccountSession) {
+  session.refresh ??= readAccountToken()
+    .then((token) => {
+      // The cookie is shared by all tabs, so another person may have signed in in one of them.
+      if (tokenSubject(token) !== session.subject) throw new APIError("access_denied", 401);
+      Object.assign(session, { token, refreshedAt: Date.now() });
+    })
+    .catch((error: unknown) => {
+      // Only AUTH can end the sign-in. An outage or a rate limit keeps it for the next attempt.
+      if (account === session && error instanceof APIError && [401, 403].includes(error.status)) {
+        // Keep this workspace bound to the expired account until it is closed.
+        session.expired = true;
+        for (const listener of expiryListeners) listener();
+      }
+      throw error;
+    })
+    .finally(() => {
+      delete session.refresh;
+    });
+  return session.refresh;
+}
+function mayRejectToken(error: unknown) {
+  return (
+    error instanceof APIError &&
+    (error.status === 401 || (error.status === 403 && error.code === "access_denied"))
+  );
 }
 export async function restoreAccount() {
   const session = await fetchAccount("/api/auth/get-session", {}, (response) => {
@@ -84,7 +128,7 @@ export async function restoreAccount() {
   });
   if (session) {
     const token = await readAccountToken();
-    account ??= { token, refreshedAt: Date.now() };
+    account ??= { token, subject: tokenSubject(token), refreshedAt: Date.now() };
   } else account = null;
 }
 export async function request<T>(
@@ -109,10 +153,19 @@ async function requestWithSession<T>(
   signal: AbortSignal | undefined,
   method: string,
 ): Promise<T> {
-  if (session && session === account && Date.now() - session.refreshedAt > 240000) {
-    await refreshAccount(session);
+  if (session?.expired) throw new APIError("access_denied", 401);
+  if (!session) return requestWithToken(path, body, signal, method, null);
+  const expiring = session === account && Date.now() - session.refreshedAt > 240000;
+  if (expiring) await refreshAccount(session);
+  const { token } = session;
+  try {
+    return await requestWithToken(path, body, signal, method, token);
+  } catch (error) {
+    // The server denies before it changes anything, so one retry with a new token is safe.
+    if (expiring || session !== account || !mayRejectToken(error)) throw error;
+    if (session.token === token) await refreshAccount(session);
+    return requestWithToken(path, body, signal, method, session.token);
   }
-  return requestWithToken(path, body, signal, method, session?.token ?? null);
 }
 function requestWithToken<T>(
   path: string,
@@ -146,7 +199,7 @@ export async function login(username: string, password: string): Promise<Current
       body: JSON.stringify({ username, password }),
     },
     (response) => {
-      if (response.status === 429) throw new APIError("try_later", response.status);
+      if (response.status === 429) throw new APIError("sign_in_limited", 429);
       if (response.status >= 500) throw new APIError("service_unavailable", response.status);
       if (!response.ok) throw new APIError("login_failed", response.status);
     },
@@ -161,7 +214,11 @@ export async function login(username: string, password: string): Promise<Current
       "GET",
       nextToken,
     );
-    account = { token: nextToken, refreshedAt: Date.now() };
+    account = {
+      token: nextToken,
+      subject: tokenSubject(nextToken),
+      refreshedAt: Date.now(),
+    };
     return user;
   } catch (error) {
     // Keep the guest session usable if AUTH succeeds but membership cannot load.
@@ -170,20 +227,37 @@ export async function login(username: string, password: string): Promise<Current
     throw error;
   }
 }
-export async function logout() {
-  await fetchAccount(
-    "/api/auth/sign-out",
+function postAccount(path: string, body: unknown = {}) {
+  return fetchAccount(
+    path,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: JSON.stringify(body),
     },
-    (response) => {
-      if (!response.ok) throw new APIError("service_unavailable", response.status);
+    async (response) => {
+      if (response.ok) return;
+      if (response.status === 429) throw new APIError("sign_in_limited", 429);
+      const { code } = (await response.json().catch(() => ({}))) as { code?: string };
+      throw new APIError(code ?? "service_unavailable", response.status);
     },
     10000,
   );
+}
+/** Changes the signed-in person's own password. This session continues and the others end. */
+export function changePassword(currentPassword: string, newPassword: string) {
+  return postAccount("/api/auth/account/password", { currentPassword, newPassword });
+}
+export async function logout() {
+  await postAccount("/api/auth/sign-out");
   account = null;
+}
+/** Ends every session of the account, including this one. */
+export async function logoutEverywhere() {
+  await postAccount("/api/auth/revoke-sessions");
+  account = null;
+  // The session is gone already. This only clears its cookie.
+  await postAccount("/api/auth/sign-out").catch(() => undefined);
 }
 export const api = {
   state: () => request<CommunityState>("/api/v1/state"),
@@ -222,13 +296,16 @@ export const api = {
     request(`/api/v1/channels/${channel}/messages/${id}/edit`, input),
   deleteMessage: (channel: string, id: string) =>
     request(`/api/v1/channels/${channel}/messages/${id}/delete`, {}),
+  markRead: (channel: string, sequence: number) =>
+    request(`/api/v1/channels/${channel}/read`, { sequence }),
   messageRetention: (signal: AbortSignal) =>
     request<MessageRetention>("/api/v1/message-retention", undefined, signal),
   setMessageRetention: (input: MessageRetention) =>
     request<MessageRetention>("/api/v1/message-retention", input),
   send: (channel: string, body: SendInput) =>
     request<Message>(`/api/v1/channels/${channel}/messages`, body),
-  ticket: () => request<{ ticket: string }>("/api/v1/events/ticket", {}),
+  ticket: (signal?: AbortSignal) =>
+    request<{ ticket: string }>("/api/v1/events/ticket", {}, signal),
   members: ({
     after,
     target,
@@ -261,6 +338,8 @@ export const api = {
     request<ModerationAudit>("/api/v1/moderation/audit", undefined, signal),
   provisionModerator: (body: ModeratorInput) =>
     request<ModeratorProvisioned>("/api/v1/moderators", body),
+  resetPassword: (id: string, password: string) =>
+    request(`/api/v1/participants/${id}/password`, { password }),
   moderate: (id: string, body: ModerationAction) =>
     request(`/api/v1/participants/${id}/moderate`, body),
 };

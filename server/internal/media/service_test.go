@@ -9,10 +9,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -56,6 +58,25 @@ func TestSignalingGrantTransport(t *testing.T) {
 				t.Fatalf("signaling credential = (%q, %t), want (%q, %t)", token, bearer, tc.want, tc.bearer)
 			}
 		})
+	}
+}
+
+func TestAbandonedSessionNeedsContinuousAbsence(t *testing.T) {
+	service := &Service{connections: map[string]map[*trackedBody]struct{}{}, absent: map[string]time.Time{}}
+	start := time.Now()
+	if service.abandoned("a", start) || service.abandoned("a", start.Add(abandonedAfter-time.Second)) {
+		t.Fatal("session removed before the recovery window ended")
+	}
+	service.connections["a"] = map[*trackedBody]struct{}{{}: {}}
+	if service.abandoned("a", start.Add(abandonedAfter)) {
+		t.Fatal("connected session removed")
+	}
+	delete(service.connections, "a")
+	if service.abandoned("a", start.Add(abandonedAfter)) {
+		t.Fatal("reconnecting did not restart the window")
+	}
+	if !service.abandoned("a", start.Add(2*abandonedAfter)) {
+		t.Fatal("abandoned session kept")
 	}
 }
 
@@ -674,6 +695,84 @@ func TestSelfHostedReplayGate(t *testing.T) {
 			t.Fatal("cleanup removed the replacement participant", err)
 		}
 	})
+	t.Run("leaving right after joining is prompt", func(t *testing.T) {
+		invitation, err := store.Invite(ctx, owner.ID, community.InvitationOptions{MaxUses: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasty, _, err := store.Guest(ctx, "hasty", invitation, netip.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveChannel(ctx, owner.ID, "", "Short visits", "voice", ""); err != nil {
+			t.Fatal(err)
+		}
+		channels, err := store.Channels(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		voice := channels[slices.IndexFunc(channels, func(c community.Channel) bool { return c.Name == "Short visits" })].ID
+		// LiveKit loses the race between its own cleanup and the removal only in some rounds.
+		for round := range 40 {
+			grant, err := service.Grant(ctx, hasty, voice, "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			address := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/livekit/rtc?protocol=15&access_token=" + url.QueryEscape(grant.Token)
+			ws, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPHeader: header})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = ws.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			err = service.Leave(ctx, hasty.ID, grant.Identity)
+			_ = ws.CloseNow()
+			if took := time.Since(start); err != nil || took > time.Second {
+				t.Fatalf("round %d: leave took %v: %v", round, took, err)
+			}
+			requireRemoved(t, ctx, service, voice, grant.Identity)
+		}
+	})
+	t.Run("abandoned grant is removed after the recovery window", func(t *testing.T) {
+		invitation, err := store.Invite(ctx, owner.ID, community.InvitationOptions{MaxUses: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaver, _, err := store.Guest(ctx, "leaver", invitation, netip.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		channels, err := store.Channels(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var voice string
+		for _, candidate := range channels {
+			if candidate.Kind == "voice" && !candidate.Archived {
+				voice = candidate.ID
+			}
+		}
+		grant, err := service.Grant(ctx, leaver, voice, "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.reconcileOnce(ctx)
+		if _, err := store.VoiceSession(ctx, grant.Identity); err != nil {
+			t.Fatalf("a new grant was removed at once: %v", err)
+		}
+		service.absent[grant.Identity] = time.Now().Add(-abandonedAfter)
+		service.reconcileOnce(ctx)
+		if _, err := store.VoiceSession(ctx, grant.Identity); !errors.Is(err, community.ErrDenied) {
+			t.Fatalf("abandoned grant kept: %v", err)
+		}
+		service.reconcileOnce(ctx)
+		if _, found := service.absent[grant.Identity]; found {
+			t.Fatal("removed session kept in memory")
+		}
+	})
 	t.Log("Real LiveKit accepts a revoked token directly; Yapper ingress rejects it and closes the previous connection.")
 }
 
@@ -683,4 +782,19 @@ func requireRemoved(t *testing.T, ctx context.Context, service *Service, room, i
 	if rpc, ok := errors.AsType[twirp.Error](err); !ok || rpc.Code() != twirp.NotFound {
 		t.Fatalf("LiveKit did not confirm participant removal: %v", err)
 	}
+}
+
+func TestForEachRunsAFewItemsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var handled atomic.Int32
+		start := time.Now()
+		forEach(make([]struct{}, 20), func(struct{}) {
+			time.Sleep(time.Second)
+			handled.Add(1)
+		})
+		// Twenty one-second calls, eight at a time.
+		if took := time.Since(start); handled.Load() != 20 || took != 3*time.Second {
+			t.Fatalf("handled %d items in %s", handled.Load(), took)
+		}
+	})
 }

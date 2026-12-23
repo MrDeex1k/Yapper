@@ -40,7 +40,8 @@ func (s *Store) ExpireMessages(ctx context.Context) (string, error) {
 			return err
 		}
 		const eligible = "body IS NOT NULL AND created_at < transaction_timestamp()-($1::integer * interval '24 hours')"
-		err := tx.QueryRow(ctx, "SELECT channel_id::text FROM messages WHERE "+eligible+" ORDER BY created_at LIMIT 1", days).Scan(&channel)
+		err := tx.QueryRow(ctx, "SELECT channel_id::text FROM messages WHERE "+eligible+
+			" AND channel_id NOT IN (SELECT channel_id FROM channel_purges) ORDER BY created_at LIMIT 1", days).Scan(&channel)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

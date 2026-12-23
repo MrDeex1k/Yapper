@@ -1,25 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { Button, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
-import type { Channel, CurrentUser } from "@yapper/api";
+import type { CurrentUser } from "@yapper/api";
 import { api } from "./api";
 import { ChannelEditor } from "./channel-editor";
 import { catalogName } from "./channel-form";
 import { errorText } from "./errors";
 
 type Catalog = Pick<CurrentUser, "categories" | "channels">;
-
-export function groupedChannels(catalog: Catalog, kind: Channel["kind"]) {
-  const channels = catalog.channels.filter(
-    (channel) => channel.kind === kind && (kind === "text" || !channel.archived),
-  );
-  return [{ id: "", name: "" }, ...catalog.categories]
-    .map((category) => ({
-      ...category,
-      channels: channels.filter((channel) => channel.categoryId === category.id),
-    }))
-    .filter((category) => category.channels.length > 0);
-}
 
 export function CatalogPanel({
   catalog,
@@ -31,7 +19,7 @@ export function CatalogPanel({
   catalog: Catalog;
   canDelete: boolean;
   locale: Locale;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onClose: () => void;
 }) {
   const t = messages[locale];

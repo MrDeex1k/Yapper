@@ -1,6 +1,6 @@
 # Yapper for phones and tablets
 
-Android uses Jetpack Compose. iOS uses SwiftUI and links the shared Kotlin Multiplatform framework from `shared`. The shared module handles the server contract, per-origin sessions, chat and voice admission. Each platform supplies secure storage and its LiveKit audio adapter. Emulator and simulator runs cover chat, tablet layouts, and muted joins. Physical two-way audio, background calling, and signed distribution still need acceptance evidence.
+Android uses Jetpack Compose. iOS uses SwiftUI, lives in [apps/apple](../apple/README.md), and links the shared Kotlin Multiplatform framework from `shared`. The shared module handles the server contract, per-origin sessions, chat and voice admission. Each platform supplies secure storage and its LiveKit audio adapter. Emulator and simulator runs cover chat, tablet layouts, and muted joins. Physical two-way audio, background calling, and signed distribution still need acceptance evidence.
 
 ## Build on a Mac
 
@@ -9,13 +9,25 @@ Use a JDK supported by Gradle 9.9.4 and Android Gradle Plugin 9.5.3, Android SDK
 From this directory:
 
 ```sh
-./gradlew :android:assembleDebug :shared:iosSimulatorArm64Test
-xcodebuild -project ios/Yapper.xcodeproj -scheme Yapper -configuration Debug -sdk iphonesimulator build
+./gradlew :android:assembleDebug :android:lintDebug :shared:iosSimulatorArm64Test
+xcodebuild -project ../apple/Yapper.xcodeproj -scheme Yapper -configuration Debug -sdk iphonesimulator ARCHS=arm64 build
 ```
 
-The APK is at `android/build/outputs/apk/debug/android-debug.apk`. Select an iPhone or iPad simulator or a signed device target in Xcode to run the Apple client. The Android minimum SDK is 26 and the iOS deployment target is 17.0. The Apple build targets arm64 devices and simulators.
+The APKs are in `android/build/outputs/apk/debug`: one per processor (`android-arm64-v8a-debug.apk` for current phones) and `android-universal-debug.apk`. Release builds are shrunk with R8. Select an iPhone or iPad simulator or a signed device target in Xcode to run the Apple client. The Android minimum SDK is 26 and the iOS deployment target is 17.0. The Apple build targets arm64 devices and simulators.
 
 The workspace fills the available window. At 760 dp on Android or 760 points on iOS and iPadOS, the sidebar scales with the window and chat fills the remaining width. Narrower windows use the same channel drawer as phones.
+
+### Signed Android release
+
+Create a keystore once, outside the repository, and back it up: Android accepts an update only from the same key.
+
+```sh
+YAPPER_ANDROID_KEYSTORE=/path/to/yapper.jks YAPPER_ANDROID_KEYSTORE_PASSWORD=... \
+YAPPER_ANDROID_KEY_ALIAS=yapper YAPPER_ANDROID_KEY_PASSWORD=... \
+  ./gradlew :android:assembleRelease
+```
+
+Set the passwords from a password manager rather than in shell history. Without `YAPPER_ANDROID_KEYSTORE` the APKs are named `-release-unsigned.apk` and cannot be installed. Raise `versionCode` in `android/build.gradle.kts` for each distributed version, together with `CURRENT_PROJECT_VERSION` in `../apple/iOS.xcconfig` and `../apple/macOS.xcconfig`, so that all three apps carry the same build number.
 
 ## Connect to a server
 
@@ -29,4 +41,4 @@ Sign in with an owner or moderator account. Open the ellipsis beside a channel i
 
 Open the server's settings menu and choose **Community settings** on Android or **Settings** on iOS/iPadOS. **Manage channels** includes the full catalog, including archived channels. Only owners can permanently delete channels and open **Members and roles** to search by nickname or participant UUID and grant or revoke moderator access.
 
-See the [mobile plan](../../docs/stage-6-mobile-plan.md), [verification record](../../docs/evidence/stage-6-mobile.md), and [server contract](../../docs/contracts.md).
+See the [mobile plan](../../docs/plans/stage-6-mobile-plan.md), [verification record](../../docs/evidence/stage-6-mobile.md), and [server contract](../../docs/contracts.md).

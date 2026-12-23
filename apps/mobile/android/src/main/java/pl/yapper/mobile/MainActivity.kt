@@ -1,8 +1,12 @@
 package pl.yapper.mobile
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -14,9 +18,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,11 +38,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -44,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,11 +99,22 @@ internal val LocalCopy = compositionLocalOf { "en" }
 @Composable internal fun copy(key: String) = mobileText(LocalCopy.current, key)
 
 class MainActivity : ComponentActivity() {
+    private val model by lazy { ViewModelProvider(this)[MobileModel::class.java] }
+
+    override fun onStart() {
+        super.onStart()
+        model.client.foregrounded()
+    }
+
+    override fun onStop() {
+        model.client.backgrounded()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        val model = ViewModelProvider(this)[MobileModel::class.java]
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Accent, onPrimary = Navigation, surface = Background,
@@ -104,19 +134,18 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun Glyph(resource: Int, color: Color = Muted, label: String? = null, size: Int = 20, modifier: Modifier = Modifier) {
+internal fun Glyph(resource: Int, modifier: Modifier = Modifier, color: Color = Muted, label: String? = null, size: Int = 20) {
     Icon(painterResource(resource), label, tint = color, modifier = modifier.size(size.dp))
 }
 
 @Composable
 internal fun Field(label: String, value: String, change: (String) -> Unit,
-    password: Boolean = false, keyboard: KeyboardType = KeyboardType.Text,
-    modifier: Modifier = Modifier.fillMaxWidth()) {
+    modifier: Modifier = Modifier, password: Boolean = false, keyboard: KeyboardType = KeyboardType.Text) {
     OutlinedTextField(
         value = value, onValueChange = change, label = { Text(label) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboard),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        shape = RoundedCornerShape(8.dp), modifier = modifier,
+        shape = RoundedCornerShape(8.dp), modifier = modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(
             unfocusedContainerColor = Navigation, focusedContainerColor = Navigation,
             unfocusedBorderColor = ControlLine, focusedBorderColor = Accent,
@@ -185,12 +214,12 @@ private fun Entry(model: MobileModel) {
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Glyph(R.drawable.yapper_server, Accent)
+                                Glyph(R.drawable.yapper_server, color = Accent)
                                 Column(Modifier.weight(1f)) {
                                     Text(server.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(server.origin, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Glyph(R.drawable.yapper_arrow_right, Accent)
+                                Glyph(R.drawable.yapper_arrow_right, color = Accent)
                             }
                         }
                     }
@@ -202,7 +231,7 @@ private fun Entry(model: MobileModel) {
             } else {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Panel).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Glyph(R.drawable.yapper_server, Accent)
+                    Glyph(R.drawable.yapper_server, color = Accent)
                     Column(Modifier.weight(1f)) {
                         Text(copy("currentServer"), color = Muted, fontSize = 12.sp)
                         Text(installation.name, fontWeight = FontWeight.SemiBold)
@@ -249,7 +278,8 @@ private fun Workspace(model: MobileModel) {
     val microphonePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(), model::microphonePermissionResult,
     )
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // The app has no background audio, so a locked screen would end the call.
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (state.voice != null) Modifier.keepScreenOn() else Modifier)) {
         val expanded = maxWidth >= 760.dp
         val sidebarWidth = (maxWidth * 0.24f).coerceIn(240.dp, 320.dp)
         val drawerHeight = minOf(310.dp, maxHeight * 0.46f)
@@ -298,11 +328,11 @@ private fun Workspace(model: MobileModel) {
                                 microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         }) { Glyph(if (voice.microphone) R.drawable.yapper_mic else R.drawable.yapper_mic_off,
-                            if (voice.microphone) Accent else Foreground, copy(if (voice.microphone) "micOn" else "micOff")) }
+                            color = if (voice.microphone) Accent else Foreground, label = copy(if (voice.microphone) "micOn" else "micOff")) }
                         IconButton(onClick = model::toggleDeafen) { Glyph(R.drawable.yapper_headphones,
-                            if (voice.deafened) Accent else Muted, copy(if (voice.deafened) "undeafen" else "deafen")) }
+                            color = if (voice.deafened) Accent else Muted, label = copy(if (voice.deafened) "undeafen" else "deafen")) }
                         IconButton(onClick = { audioPanel = true }) { Glyph(R.drawable.yapper_sliders_horizontal, label = copy("audioSettings")) }
-                        IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, Danger, copy("leaveVoice")) }
+                        IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, color = Danger, label = copy("leaveVoice")) }
                     }
                 }
             }
@@ -313,6 +343,7 @@ private fun Workspace(model: MobileModel) {
             StaffSettings(model, panel)
         }
     }
+    model.accountDialog?.let { AccountSettings(model, it) }
     val audio = state.voice
     if (audioPanel && audio != null) ModalBottomSheet(onDismissRequest = { audioPanel = false }, containerColor = Background) {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(18.dp)) {
@@ -327,8 +358,9 @@ private fun Workspace(model: MobileModel) {
             }
             if (model.audioDevices.isNotEmpty()) {
                 Text(copy("outputDevice"), color = Muted, modifier = Modifier.padding(top = 8.dp))
-                model.audioDevices.forEach { device ->
+                (listOf(null) + model.audioDevices).forEach { device ->
                     val label = when (device) {
+                        null -> copy("automatic")
                         is AudioDevice.Speakerphone -> copy("speaker")
                         is AudioDevice.Earpiece -> copy("earpiece")
                         is AudioDevice.WiredHeadset -> copy("wiredHeadset")
@@ -336,7 +368,7 @@ private fun Workspace(model: MobileModel) {
                     }
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { model.selectAudio(device) },
                         verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = device == model.audioOutput, onClick = null)
+                        RadioButton(selected = device == model.chosenOutput, onClick = null)
                         Text(label, Modifier.padding(start = 10.dp))
                     }
                 }
@@ -412,7 +444,7 @@ private fun WorkspaceChannels(
 ) {
     val state = model.state
     var options by remember { mutableStateOf(false) }
-    val channelsEnabled = !state.busy && state.connectionProblem == null
+    val connectionAllowed = state.connectionProblem == null
     LazyColumn(modifier.background(Navigation)) {
         item(key = "server") {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -432,9 +464,17 @@ private fun WorkspaceChannels(
                         DropdownMenuItem(text = { Text(copy("changeServer")) }, onClick = {
                             options = false; model.leaveVoice(); model.client.switchServer()
                         })
-                        if (member.account) DropdownMenuItem(text = { Text(copy("signOut")) }, onClick = {
-                            options = false; model.leaveVoice(); model.client.signOut()
-                        })
+                        if (member.account) {
+                            DropdownMenuItem(text = { Text(copy("changePassword")) }, onClick = {
+                                options = false; model.accountDialog = AccountDialog.Password()
+                            })
+                            DropdownMenuItem(text = { Text(copy("signOut")) }, onClick = {
+                                options = false; model.leaveVoice(); model.client.signOut()
+                            })
+                            DropdownMenuItem(text = { Text(copy("signOutEverywhere")) }, onClick = {
+                                options = false; model.accountDialog = AccountDialog.SignOutEverywhere
+                            })
+                        }
                     }
                 }
             }
@@ -453,14 +493,15 @@ private fun WorkspaceChannels(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
                             ChannelRow(channel, state.channel?.id == channel.id || state.voice?.channel?.id == channel.id,
-                                enabled = channelsEnabled) {
+                                unread = channel.id in state.unread,
+                                enabled = connectionAllowed && (kind == "text" || !state.joiningVoice)) {
                                 if (kind == "text") model.client.select(channel) else model.joinVoice(channel)
                                 onChannelSelected()
                             }
                         }
                         if (member.participant.role in setOf("owner", "moderator")) {
                             val channelActionsLabel = "${copy("channelActions")} · ${channel.name}"
-                            IconButton(enabled = channelsEnabled, onClick = {
+                            IconButton(enabled = connectionAllowed && !state.busy, onClick = {
                                 model.openStaffPanel()
                                 model.staffPanel?.channel = channel
                             }) { Text("⋯", Modifier.semantics { contentDescription = channelActionsLabel }) }
@@ -473,15 +514,21 @@ private fun WorkspaceChannels(
 }
 
 @Composable
-private fun ChannelRow(channel: Channel, selected: Boolean, enabled: Boolean, choose: () -> Unit) {
+private fun ChannelRow(channel: Channel, selected: Boolean, unread: Boolean, enabled: Boolean, choose: () -> Unit) {
+    val unreadLabel = copy("unreadMessages")
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).clip(RoundedCornerShape(7.dp))
         .background(if (selected) Selected else Navigation).clickable(enabled = enabled, role = Role.Button, onClick = choose)
-        .semantics { this.selected = selected }.heightIn(min = 44.dp)
+        .semantics {
+            this.selected = selected
+            if (unread) stateDescription = unreadLabel
+        }.heightIn(min = 44.dp)
         .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(if (channel.kind == "text") R.drawable.yapper_hash else R.drawable.yapper_volume_2,
-            if (selected) Accent else Muted, size = 16)
-        Text(channel.name, Modifier.weight(1f), color = if (selected) Foreground else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            color = if (selected) Accent else Muted, size = 16)
+        Text(channel.name, Modifier.weight(1f), color = if (selected || unread) Foreground else Muted,
+            fontWeight = if (unread) FontWeight.SemiBold else null, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (unread) Box(Modifier.size(8.dp).clip(CircleShape).background(Accent))
         if (channel.archived) Text(copy("archived"), fontSize = 11.sp, color = Muted)
     }
 }
@@ -492,7 +539,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     val channel = state.channel
     val me = state.membership?.participant
     val list = key(channel?.id) { rememberLazyListState() }
-    var draft by rememberSaveable(channel?.id) { mutableStateOf("") }
+    val draft = model.draft
     var delete by remember(channel?.id) { mutableStateOf<Message?>(null) }
     val messages = state.messages
     var previousLatest by remember(list) { mutableLongStateOf(0L) }
@@ -509,6 +556,29 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
             .withLocale(Locale.forLanguageTag(model.locale)).withZone(ZoneId.systemDefault())
     }
+    val days = remember(model.locale) {
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)
+            .withLocale(Locale.forLanguageTag(model.locale)).withZone(ZoneId.systemDefault())
+    }
+    // A new oldest message starts this again, but a failed request does not, so it cannot repeat in a loop.
+    LaunchedEffect(list, messages?.firstOrNull()?.id, state.hasOlder) {
+        if (state.hasOlder) snapshotFlow {
+            val layout = list.layoutInfo
+            list.canScrollBackward && (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) >= layout.totalItemsCount - 5
+        }.collect { nearOldest -> if (nearOldest) model.client.loadOlder() }
+    }
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val copyLabel = copy("copyMessage")
+    val copiedLabel = copy("messageCopied")
+    fun copyMessage(message: Message) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(copyLabel, message.body))
+        // Newer versions of Android confirm a copy themselves.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+    }
+    val maySend = validMessage(draft) && !state.sending && state.connectionProblem == null
+    fun send() = model.sendDraft { list.requestScrollToItem(0) }
     Column(modifier.fillMaxWidth()) {
         if (channel == null || messages == null || messages.isEmpty() && !state.hasOlder) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -527,36 +597,49 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         } else {
             LazyColumn(state = list, reverseLayout = true, contentPadding = PaddingValues(vertical = 10.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth()) {
-                items(messages.asReversed(), key = { it.id }) { message ->
+                val newestFirst = messages.asReversed()
+                itemsIndexed(newestFirst, key = { _, message -> message.id }) { index, message ->
+                    // Each day starts with its date, in the reader's time zone.
+                    val older = newestFirst.getOrNull(index + 1)?.createdAt
+                    val day = remember(message.createdAt, older, days) {
+                        days.dayOf(message.createdAt)?.takeIf { it != older?.let(days::dayOf) }
+                    }
                     val own = message.authorId == me?.id
                     val mayDelete = own || me?.role in setOf("owner", "moderator")
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.size(34.dp).clip(CircleShape).background(Selected), contentAlignment = Alignment.Center) {
-                            Text(message.nickname.take(1).uppercase(), color = Foreground, fontWeight = FontWeight.SemiBold)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                                if (own && !channel.archived) IconButton(enabled = actionsAllowed, onClick = { model.openMessageEdit(message) }, modifier = Modifier.size(44.dp)) {
-                                    Glyph(R.drawable.yapper_pencil, label = copy("editMessage"), size = 16)
-                                }
-                                if (mayDelete) IconButton(enabled = actionsAllowed, onClick = { delete = message }, modifier = Modifier.size(44.dp)) {
-                                    Glyph(R.drawable.yapper_trash_2, label = copy("deleteMessage"), size = 16)
-                                }
-                                val time = remember(message.createdAt, times) {
-                                    runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
-                                }
-                                if (time != null) Text(time, color = Muted, fontSize = 11.sp, maxLines = 1)
-                                if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
+                    Column {
+                        if (day != null) Text(day, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).semantics { heading() },
+                            color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.size(34.dp).clip(CircleShape).background(Selected), contentAlignment = Alignment.Center) {
+                                Text(message.nickname.take(1).uppercase(), color = Foreground, fontWeight = FontWeight.SemiBold)
                             }
-                            Text(message.body, color = Foreground, fontSize = 15.sp)
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                                    if (own && !channel.archived) IconButton(enabled = actionsAllowed, onClick = { model.openMessageEdit(message) }, modifier = Modifier.size(44.dp)) {
+                                        Glyph(R.drawable.yapper_pencil, label = copy("editMessage"), size = 16)
+                                    }
+                                    if (mayDelete) IconButton(enabled = actionsAllowed, onClick = { delete = message }, modifier = Modifier.size(44.dp)) {
+                                        Glyph(R.drawable.yapper_trash_2, label = copy("deleteMessage"), size = 16)
+                                    }
+                                    val time = remember(message.createdAt, times) {
+                                        runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
+                                    }
+                                    if (time != null) Text(time, color = Muted, fontSize = 11.sp, maxLines = 1)
+                                    if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
+                                }
+                                Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()
+                                    .pointerInput(message) { detectTapGestures(onLongPress = { copyMessage(message) }) }
+                                    .semantics { onLongClick(copyLabel) { copyMessage(message); true } },
+                                    color = Foreground, fontSize = 15.sp)
+                            }
                         }
                     }
                 }
                 if (state.hasOlder) item {
-                    TextButton(onClick = model.client::loadOlder, enabled = actionsAllowed, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = model.client::loadOlder, enabled = !state.loadingOlder && state.connectionProblem == null, modifier = Modifier.fillMaxWidth()) {
                         Text(copy("loadOlder"))
                     }
                 }
@@ -572,14 +655,17 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         } else if (channel != null) {
             HorizontalDivider(color = Line)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(draft, { draft = it }, placeholder = { Text(copy("messagePlaceholder")) },
-                    enabled = state.connectionProblem == null, modifier = Modifier.weight(1f), maxLines = 4,
+                OutlinedTextField(draft, model::changeDraft, placeholder = { Text(copy("messagePlaceholder")) },
+                    enabled = state.connectionProblem == null, maxLines = 4,
+                    // For a connected keyboard. Enter alone starts a new line.
+                    modifier = Modifier.weight(1f).onPreviewKeyEvent {
+                        val shortcut = it.isCtrlPressed && it.key == Key.Enter
+                        if (shortcut && it.type == KeyEventType.KeyDown && maySend) send()
+                        shortcut
+                    },
                     shape = RoundedCornerShape(9.dp), isError = messageLength(draft) > 2000,
                     supportingText = if (messageLength(draft) > 2000) ({ Text(copy("invalid_message")) }) else null)
-                IconButton(enabled = validMessage(draft) && actionsAllowed, onClick = {
-                    val sent = draft
-                    model.client.send(sent) { success -> if (success && draft == sent) draft = "" }
-                }) { Glyph(R.drawable.yapper_arrow_right, Accent, copy("send")) }
+                IconButton(enabled = maySend, onClick = ::send) { Glyph(R.drawable.yapper_arrow_right, color = Accent, label = copy("send")) }
             }
         }
     }
@@ -604,6 +690,8 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             dismissButton = { TextButton(onClick = { delete = null }) { Text(copy("cancel")) } })
     }
 }
+
+private fun DateTimeFormatter.dayOf(timestamp: String): String? = runCatching { format(Instant.parse(timestamp)) }.getOrNull()
 
 private data class VoiceStaffTarget(val channel: String, val identity: String, val name: String)
 

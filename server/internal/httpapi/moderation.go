@@ -2,11 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/MrDeex1k/Yapper/server/internal/community"
+	"github.com/MrDeex1k/Yapper/server/internal/identity"
 )
 
 var accountName = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)
@@ -15,6 +18,7 @@ func (a *CommunityAPI) moderationRoutes() {
 	a.mux.HandleFunc("GET /api/v1/participants", a.members)
 	a.mux.HandleFunc("GET /api/v1/moderation/audit", a.audit)
 	a.mux.HandleFunc("POST /api/v1/moderators", a.provisionModerator)
+	a.mux.HandleFunc("POST /api/v1/participants/{id}/password", a.resetPassword)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/ban", a.ban)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/moderate", a.moderate)
 	a.mux.HandleFunc("POST /api/v1/participants/{id}/remove-from-voice", a.removeFromVoice)
@@ -93,6 +97,36 @@ func (a *CommunityAPI) provisionModerator(w http.ResponseWriter, r *http.Request
 	}{Saved: true, Role: account.Role, Banned: account.Banned})
 }
 
+func (a *CommunityAPI) resetPassword(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.require(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	var input struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if !validID(id) || !validPassword(input.Password) {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	err := a.store.ResetPassword(r.Context(), p.participant.ID, id, func(ctx context.Context, subject string) error {
+		err := a.auth.ReplacePassword(ctx, subject, input.Password)
+		if errors.Is(err, identity.ErrRefused) {
+			return fmt.Errorf("%w: %w", community.ErrNotApplied, err)
+		}
+		return err
+	})
+	if err != nil {
+		resultError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"saved": true})
+}
+
 func (a *CommunityAPI) ban(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.require(w, r)
 	if !ok {
@@ -136,6 +170,11 @@ func (a *CommunityAPI) applyModeration(w http.ResponseWriter, r *http.Request, a
 		resultError(w, err)
 		return false
 	}
+	// The action is committed, so a disconnecting moderator must not delay the cut-off.
+	// The periodic check covers a failure here.
+	recheck, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), accessCheckTimeout)
+	_ = a.checkStreams(recheck, false)
+	cancel()
 	a.broadcast("members.changed", struct{}{})
 	if a.config.Media != nil {
 		a.config.Media.FinishRevocations(r.Context(), sessions)

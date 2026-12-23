@@ -1,6 +1,6 @@
 # Yapper Terminal
 
-Yapper Terminal is the Stage 8 keyboard client for chat, voice, and staff administration. Enter a Yapper community's HTTPS origin, then enter a nickname and an invitation code if the community requires one. Reenter the same origin to restore a remembered guest. Use Web to set up a community. Start with `yapper-terminal --staff SERVER` to sign in with an owner or moderator account. Staff sessions are temporary and sign out on normal exit. In the workspace, press Shift+F9 to open administration for the highlighted channel, the current voice participants, and the wider catalog. Owners can also search eligible accounts to grant or revoke moderator access. Rebind the shortcut in F2 if needed.
+Yapper Terminal is the Stage 8 keyboard client for chat, voice, and staff administration. Enter a Yapper community's HTTPS origin, then enter a nickname and an invitation code if the community requires one. At the next start, the client connects to the last server and restores a remembered guest. Press Esc to cancel connecting. To leave that server for good, press F4 and enter another origin. Use Web to set up a community. Start with `yapper-terminal --staff SERVER` to sign in with an owner or moderator account. Staff sessions are temporary and sign out on normal exit. In the workspace, press Shift+F9 to open administration for the highlighted channel, the current voice participants, and the wider catalog. Owners can also search eligible accounts to grant or revoke moderator access. The end of the list also lets you change your password, which ends your other sessions, or sign out everywhere, which ends this session too. The administration screen stays open after a change and follows changes made by others. Rebind the shortcut in F2 if needed.
 
 If staff sign-in succeeds but loading the workspace fails, you can retry. Cancelling or exiting at that point signs out the temporary session. If the open text channel is permanently deleted, the workspace clears its selection and prompts you to select a channel.
 
@@ -16,7 +16,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-Pass `--lang pl` to start in Polish. You can pass the server origin as the last argument to prefill it. Enter invitation codes inside the masked form.
+Pass `--lang pl` to use Polish for one run. A language chosen with F1 is remembered. Pass a server origin as the last argument to connect to it at once. Enter invitation codes inside the masked form.
 
 - **macOS arm64.** Install Xcode or the Xcode Command Line Tools. The CLI embeds a microphone usage description and loads the Objective-C categories required by WebRTC. If macOS asks for microphone access, grant it to the terminal or application it identifies. Local rebuilds can prompt for Keychain access again.
 - **Linux GNU.** Use a compiler compatible with the pinned WebRTC archive, with C/C++ tooling, pkg-config, ALSA and PulseAudio development libraries. The arm64 build was tested on Ubuntu 26.04 with Clang 21. Secret Service needs a running session bus and unlocked vault. Voice uses the system input and output.
@@ -34,12 +34,29 @@ For a local installation, run `cargo install --locked --path .` from this direct
 | F2             | Open shortcut settings                                         |
 | Tab, Esc       | Switch between channels and chat, or return to channels        |
 | ↑, ↓, Enter    | Move in the channel list and open a text channel or join voice |
-| Enter in chat  | Send or retry the draft using the original request ID          |
-| Ctrl+U in chat | Clear the draft                                                |
+| Enter in chat  | Send the draft, or retry unsent messages when it is empty      |
+| Ctrl+U in chat | Clear the draft, or discard an unsent message when it is empty |
 | PgUp, PgDn, F6 | Scroll history or load an older page                           |
 | F5, F7         | Toggle the microphone or leave voice                           |
-| F4, F8         | Return to the server prompt or refresh the workspace           |
+| F9             | Open voice settings                                            |
+| F4, F8         | Return to the server prompt, or refresh and reconnect now      |
 | Ctrl+C         | Exit the client and leave voice                                |
+
+### Read messages
+
+A `●` marks a text channel with new messages from other people. The mark disappears when you open the channel, and it is not kept after you exit. Older messages load when you scroll to the top. The view stays in place when a message arrives while you read history.
+
+### Send messages
+
+In chat, Alt+Enter or Ctrl+J starts a new line, and ↑ and ↓ move between lines. Ctrl+← and Ctrl+→ move by word, Ctrl+W deletes the previous word, and Home and End move within the line.
+
+You can keep typing while a message is being sent. Messages leave in the order you wrote them, and each text channel keeps its own draft until you exit. If a message fails, it stays at the end of the history as **Not sent**, and later messages wait behind it. A retry uses the original request ID, so the server does not store the message twice.
+
+Pasted text keeps its line breaks, shown as ⏎ in the input. On Windows, the client recognizes pasted text by how quickly the keys arrive, so a paste of one or two characters counts as typing.
+
+### Voice settings
+
+F9 lists the microphones, the speakers, and the people in the call. Changes apply at once and are saved in `settings.json`. You can mute a person for yourself only. The LiveKit SDK for Rust has no volume control for one person, and terminals do not report key releases reliably, so per-person volume and push-to-talk are not available here.
 
 ### Customize shortcuts
 
@@ -50,6 +67,8 @@ Bindings work across server connections and are saved in `shortcuts.json` under 
 - macOS uses `~/Library/Application Support/yapper-terminal/`.
 - Linux uses `$XDG_CONFIG_HOME/yapper-terminal/` or `~/.config/yapper-terminal/`.
 - Windows uses `%APPDATA%\yapper-terminal\`.
+
+The same directory holds `settings.json` with the language, the last server, and the voice settings.
 
 F2 always opens settings. Ctrl+C exits during normal use. When recording the Quit shortcut, it restores that binding. The server prompt and shortcut editor use their own navigation keys.
 

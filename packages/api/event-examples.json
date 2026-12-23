@@ -1,0 +1,55 @@
+[
+  {
+    "version": 1,
+    "type": "ready",
+    "payload": {
+      "reconcile": true,
+      "heartbeat": 20
+    }
+  },
+  {
+    "version": 1,
+    "type": "heartbeat"
+  },
+  {
+    "version": 1,
+    "type": "message.created",
+    "payload": {
+      "id": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a02",
+      "sequence": 41,
+      "channelId": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a01",
+      "authorId": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a03",
+      "nickname": "Zażółć",
+      "requestId": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a04",
+      "body": "Hello <b>there</b> & welcome 👋",
+      "createdAt": "2026-12-22T10:15:30.123456Z",
+      "revision": 57,
+      "previousRevision": 55
+    }
+  },
+  {
+    "version": 1,
+    "type": "messages.changed",
+    "payload": {
+      "channelId": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a01"
+    }
+  },
+  {
+    "version": 1,
+    "type": "channel.read",
+    "payload": {
+      "channelId": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a01",
+      "sequence": 41
+    }
+  },
+  {
+    "version": 1,
+    "type": "catalog.changed",
+    "payload": {}
+  },
+  {
+    "version": 1,
+    "type": "members.changed",
+    "payload": {}
+  }
+]

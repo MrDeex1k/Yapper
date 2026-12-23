@@ -5,19 +5,23 @@ use super::{
         ACCENT, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE, MUTED, NAVIGATION, PANEL,
         SELECTED, icon, outline_button,
     },
-    chat::{Chat, MAX_MESSAGE_LENGTH},
+    chat::{Chat, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
 };
 use crate::server::{Admission, Channel, Message};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Focusable, FontWeight, MouseButton, SharedString, Window, div, px, rgb, rgba,
+    AnyElement, App, ClipboardItem, Context, Div, Focusable, FontWeight, HighlightStyle,
+    InteractiveText, MouseButton, SharedString, StyledText, UnderlineStyle, Window, div, list, px,
+    rgb, rgba,
 };
 use gpui_component::{
     Disableable, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    input::Input,
+    input::Textarea,
     menu::{DropdownMenu, PopupMenuItem},
 };
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+use yapper_message_text::Day;
 
 impl Yapper {
     pub(super) fn text_channel(
@@ -28,6 +32,7 @@ impl Yapper {
     ) -> Div {
         let id = channel.id.clone();
         let selected = self.chat.as_ref().is_some_and(|chat| chat.channel_id == id);
+        let unread = self.unread.contains(&id);
         let button = Button::new(SharedString::from(format!("text-channel-{id}")))
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -36,7 +41,6 @@ impl Yapper {
             )
             .w_full()
             .h(px(height))
-            .justify_start()
             .px(px(7.))
             .when(selected, |button| button.bg(rgb(SELECTED)))
             .child(
@@ -44,16 +48,29 @@ impl Yapper {
                     .flex()
                     .items_center()
                     .gap(px(10.))
+                    // The button centers its content, so the row fills it.
+                    .w_full()
                     .min_w(px(0.))
                     .child(icon("icons/hash.svg", 16., MUTED))
                     .child(
                         div()
                             .truncate()
                             .text_size(text_length(13.))
+                            .when(unread, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(channel.name.clone()),
                     )
+                    .when(unread, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(rgb(ACCENT)),
+                        )
+                    })
                     .into_any_element(),
             )
+            .when(unread, |button| button.tooltip(self.language.copy().unread))
             .on_click(
                 cx.listener(move |app, _, window, cx| app.select_text(id.clone(), window, cx)),
             );
@@ -108,11 +125,6 @@ impl Yapper {
                     .id("message-history")
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .track_scroll(&chat.scroll)
-                    .px(px(gutter))
-                    .pt(px(16.))
-                    .pb(px(12.))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|app, _, window, cx| {
@@ -121,53 +133,15 @@ impl Yapper {
                             }
                         }),
                     )
-                    .when_some(chat.messages.as_ref(), |history, messages| {
-                        history
-                            .when(messages.is_empty() && chat.before == 0, |history| {
-                                history.child(
-                                    div()
-                                        .pt(px(44.))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .size(px(44.))
-                                                .rounded(px(10.))
-                                                .bg(rgb(HOVER))
-                                                .child(icon("icons/hash.svg", 28., MUTED)),
-                                        )
-                                        .child(
-                                            div()
-                                                .mt(px(12.))
-                                                .text_size(text_length(24.))
-                                                .child(copy.empty_chat),
-                                        )
-                                        .child(status(copy.empty_chat_description).mt(px(6.))),
-                                )
-                            })
-                            .when(chat.before != 0, |history| {
-                                history.child(
-                                    outline_button("load-older", cx)
-                                        .label(copy.load_older)
-                                        .disabled(chat.loading_older)
-                                        .on_click(cx.listener(|app, _, _, cx| app.load_older(cx))),
-                                )
-                            })
-                            .children(messages.iter().map(|message| {
-                                self.message_row(
-                                    message,
-                                    admission,
-                                    chat,
-                                    channel.archived,
-                                    window,
-                                    cx,
-                                )
-                            }))
-                    })
-                    .when(chat.messages.is_none() && chat.error.is_none(), |history| {
-                        history.child(status(copy.loading_chat))
-                    }),
+                    .child(
+                        list(
+                            chat.history.clone(),
+                            cx.processor(move |app, index, window, cx| {
+                                app.history_item(index, gutter, window, cx)
+                            }),
+                        )
+                        .size_full(),
+                    ),
             )
             .child(
                 div()
@@ -222,6 +196,94 @@ impl Yapper {
             )
     }
 
+    /// Draws the header or one message, as only the visible part of the history is laid out.
+    fn history_item(
+        &self,
+        index: usize,
+        gutter: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (Some(admission), Some(chat)) = (&self.admission, &self.chat) else {
+            return div().into_any_element();
+        };
+        let item = div().w_full().px(px(gutter));
+        let Some(index) = index.checked_sub(HISTORY_HEADER) else {
+            return item
+                .pt(px(16.))
+                .children(self.history_header(chat, cx))
+                .into_any_element();
+        };
+        let messages = chat.messages.as_deref().unwrap_or_default();
+        let Some(message) = messages.get(index) else {
+            return item.into_any_element();
+        };
+        let archived = self
+            .selected_text(admission)
+            .is_none_or(|channel| channel.archived);
+        let sent = message.created_at.map(local_time);
+        let previous = index
+            .checked_sub(1)
+            .and_then(|index| messages[index].created_at)
+            .map(local_time);
+        let new_day = sent
+            .as_ref()
+            .filter(|sent| previous.is_none_or(|previous| previous.date() != sent.date()));
+        item.when(index + 1 == messages.len(), |item| item.pb(px(12.)))
+            .children(new_day.map(|sent| day_heading(day(sent).heading(self.language.into()))))
+            .child(self.message_row(
+                message,
+                sent.as_ref(),
+                admission,
+                chat,
+                archived,
+                window,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn history_header(&self, chat: &Chat, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let copy = self.language.copy();
+        let Some(messages) = &chat.messages else {
+            return chat
+                .error
+                .is_none()
+                .then(|| status(copy.loading_chat).into_any_element());
+        };
+        if chat.before != 0 {
+            return Some(
+                outline_button("load-older", cx)
+                    .label(copy.load_older)
+                    .disabled(chat.loading_older)
+                    .on_click(cx.listener(|app, _, _, cx| app.load_older(cx)))
+                    .into_any_element(),
+            );
+        }
+        messages.is_empty().then(|| {
+            div()
+                .pt(px(44.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(44.))
+                        .rounded(px(10.))
+                        .bg(rgb(HOVER))
+                        .child(icon("icons/hash.svg", 28., MUTED)),
+                )
+                .child(
+                    div()
+                        .mt(px(12.))
+                        .text_size(text_length(24.))
+                        .child(copy.empty_chat),
+                )
+                .child(status(copy.empty_chat_description).mt(px(6.)))
+                .into_any_element()
+        })
+    }
+
     fn composer(&self, chat: &Chat, window: &Window, cx: &mut Context<Self>) -> Div {
         let copy = self.language.copy();
         let input = self.message_input.read(cx);
@@ -237,7 +299,7 @@ impl Yapper {
             .on_click(cx.listener(|app, _, window, cx| app.send_chat(window, cx)));
         let field = div()
             .flex()
-            .items_center()
+            .items_end()
             .gap(px(14.))
             .rounded(px(10.))
             .border_1()
@@ -247,7 +309,8 @@ impl Yapper {
             .py(px(8.))
             .child(
                 div().flex_1().min_w(px(0.)).child(
-                    Input::new(&self.message_input)
+                    Textarea::new(&self.message_input)
+                        .aria_label(copy.message_placeholder)
                         .appearance(false)
                         .disabled(editing && chat.sending),
                 ),
@@ -296,9 +359,14 @@ impl Yapper {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one row needs the whole chat state"
+    )]
     fn message_row(
         &self,
         message: &Message,
+        sent: Option<&ZonedDateTime>,
         admission: &Admission,
         chat: &Chat,
         archived: bool,
@@ -327,6 +395,28 @@ impl Yapper {
                     .truncate()
                     .child(message.nickname.clone()),
             )
+            .children(sent.map(|sent| {
+                div()
+                    .flex_none()
+                    .mx(px(6.))
+                    .text_size(text_length(12.))
+                    .text_color(rgb(MUTED))
+                    .child(sent.strftime("%H:%M").to_string())
+            }))
+            .child({
+                let body = message.body.clone();
+                message_icon_button(
+                    format!("message-copy-{}", message.id),
+                    "icons/copy.svg",
+                    copy.copy_message,
+                    ACCENT,
+                    false,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
+                })
+            })
             .when(staff && !own, |header| {
                 header.child(self.moderation_button(message, cx))
             })
@@ -378,7 +468,7 @@ impl Yapper {
                             .mt(px(5.))
                             .text_size(text_length(14.))
                             .line_height(text_length(22.))
-                            .child(message.body.clone()),
+                            .child(message_body(message)),
                     )
                 })
                 .when(editing, |content| {
@@ -561,6 +651,55 @@ fn message_action_panel(accent: u32) -> Div {
                 .rounded_full()
                 .bg(rgb(accent)),
         )
+}
+
+fn local_time(sent: Timestamp) -> ZonedDateTime {
+    sent.to_zoned_datetime(TimeZone::system())
+}
+
+fn day(time: &ZonedDateTime) -> Day {
+    Day {
+        year: time.year().into(),
+        month: time.month().unsigned_abs(),
+        day: time.day().unsigned_abs(),
+        weekday: time.weekday().to_monday_zero_offset().unsigned_abs(),
+    }
+}
+
+fn day_heading(text: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .py(px(10.))
+        .text_size(text_length(12.))
+        .text_color(rgb(MUTED))
+        .child(div().flex_1().h(px(1.)).bg(rgb(LINE)))
+        .child(text)
+        .child(div().flex_1().h(px(1.)).bg(rgb(LINE)))
+}
+
+/// Shows the text of a message with links that open in the browser.
+fn message_body(message: &Message) -> InteractiveText {
+    let links = yapper_message_text::links(&message.body);
+    let style = HighlightStyle {
+        color: Some(rgb(ACCENT).into()),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            ..UnderlineStyle::default()
+        }),
+        ..HighlightStyle::default()
+    };
+    let addresses: Vec<String> = links
+        .iter()
+        .map(|link| message.body[link.clone()].to_owned())
+        .collect();
+    InteractiveText::new(
+        SharedString::from(format!("message-body-{}", message.id)),
+        StyledText::new(message.body.clone())
+            .with_highlights(links.iter().map(|link| (link.clone(), style))),
+    )
+    .on_click(links, move |index, _, cx| cx.open_url(&addresses[index]))
 }
 
 fn message_row(message: &Message, content: Div) -> Div {

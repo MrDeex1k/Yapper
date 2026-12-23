@@ -1,74 +1,75 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Message } from "@yapper/api";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { CurrentUser, Message } from "@yapper/api";
 import { api, APIError } from "./api";
+import { retryDelay, subscribeEvents, type ConnectionState } from "./events";
+import { createTimeline, type HistoryState, type Timeline } from "./timeline";
+import { createUnread } from "./unread";
 
-export type ConnectionState =
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | "disconnected"
-  | "kicked";
-type HistoryState = { messages: Message[]; hasOlder: boolean; loadingOlder: boolean };
 const emptyHistory: HistoryState = { messages: [], hasOlder: false, loadingOlder: false };
+const keptTimelines = 20;
+type RefreshCommunity = (signal: AbortSignal) => Promise<CurrentUser | undefined>;
 
 export function useConversation(
   channelId: string,
-  refreshCommunity: (signal: AbortSignal) => Promise<void>,
+  participantId: string,
+  refreshCommunity: RefreshCommunity,
 ) {
-  const activeChannelId = useRef(channelId);
-  const subscription = useRef<ReturnType<typeof subscribeConversation> | null>(null);
-  useLayoutEffect(() => {
-    activeChannelId.current = channelId;
-  }, [channelId]);
+  const session = useRef<ReturnType<typeof openSession> | null>(null);
   const [history, setHistory] = useState<HistoryState | null>(null);
   const [status, setStatus] = useState<ConnectionState>("connecting");
   const [error, setError] = useState<unknown>(null);
+  const [communityError, setCommunityError] = useState<unknown>(null);
   const [timelineError, setTimelineError] = useState<unknown>(null);
   const [memberRevision, setMemberRevision] = useState(0);
+  const [unread, setUnread] = useState<ReadonlySet<string>>(new Set());
   const paused = status === "kicked";
   const [previousChannelId, setPreviousChannelId] = useState(channelId);
   if (previousChannelId !== channelId) {
     setPreviousChannelId(channelId);
     setHistory(null);
-    if (!paused) setStatus("connecting");
-    setError(null);
     setTimelineError(null);
   }
-  useEffect(() => {
+  // Layout effects show a channel from the cache before the browser paints an empty one.
+  useLayoutEffect(() => {
     if (paused) return;
-    const next = subscribeConversation(channelId, refreshCommunity, {
-      setHistory: (page) => {
-        if (activeChannelId.current === channelId) setHistory(page);
-      },
+    const next = openSession(participantId, refreshCommunity, {
+      setHistory,
       setStatus,
       setError,
+      setCommunityError,
       setTimelineError,
+      setUnread,
       membersChanged: () => setMemberRevision((revision) => revision + 1),
     });
-    subscription.current = next;
+    session.current = next;
     return () => {
-      subscription.current = null;
+      session.current = null;
       next.close();
     };
-  }, [channelId, paused, refreshCommunity]);
+  }, [paused, participantId, refreshCommunity]);
+  useLayoutEffect(() => {
+    if (!paused) session.current?.show(channelId);
+  }, [channelId, paused, participantId, refreshCommunity]);
 
+  const refresh = useCallback(
+    (changedChannelId: string) => session.current?.refresh(changedChannelId),
+    [],
+  );
+  const loadOlder = useCallback(() => session.current?.loadOlder(), []);
   const historyReady = history !== null || channelId === "";
   return {
     ...(history ?? emptyHistory),
     historyReady,
-    loadingHistory: !historyReady && error === null && timelineError === null && !paused,
+    loadingHistory: !historyReady && timelineError === null && !paused,
     status,
-    error: error ?? timelineError,
+    error: error ?? communityError ?? timelineError,
     memberRevision,
+    /** Channels with messages from other people that this person has not read on any device. */
+    unread,
     reconnect: () => setStatus("connecting"),
-    refresh: (changedChannelId: string) => {
-      if (
-        activeChannelId.current === changedChannelId &&
-        subscription.current?.channelId === changedChannelId
-      )
-        subscription.current.sync();
-    },
-    loadOlder: () => subscription.current?.loadOlder(),
+    refresh,
+    sent: (message: Message) => session.current?.sent(message),
+    loadOlder,
   };
 }
 
@@ -76,178 +77,145 @@ type ConversationObserver = {
   setHistory: (page: HistoryState) => void;
   setStatus: (status: ConnectionState) => void;
   setError: (error: unknown) => void;
+  setCommunityError: (error: unknown) => void;
   setTimelineError: (error: unknown) => void;
+  setUnread: (channelIds: ReadonlySet<string>) => void;
   membersChanged: () => void;
 };
 
-function subscribeConversation(
-  channelId: string,
-  refreshCommunity: (signal: AbortSignal) => Promise<void>,
+function openSession(
+  participantId: string,
+  refreshCommunity: RefreshCommunity,
   observer: ConversationObserver,
 ) {
   const controller = new AbortController();
   const { signal } = controller;
-  const timeline = subscribeTimeline(channelId, signal, observer);
-  let socket: WebSocket | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  async function connect() {
+  // Ordered from the least to the most recently opened channel.
+  const timelines = new Map<string, Timeline>();
+  let current: { channelId: string; timeline: Timeline } | undefined;
+  let connected = false;
+  let communityUpdate = 0;
+  let communityFailures = 0;
+  let communityRetry: ReturnType<typeof setTimeout> | undefined;
+  const unread = createUnread(participantId, {
+    onChange: observer.setUnread,
+    report: api.markRead,
+    visible: () => document.visibilityState === "visible",
+  });
+  document.addEventListener("visibilitychange", unread.flush, { signal });
+
+  // The event that asked for this does not repeat, so a failed read is tried again.
+  async function updateCommunity() {
+    const update = ++communityUpdate;
+    const superseded = () => signal.aborted || update !== communityUpdate;
+    clearTimeout(communityRetry);
     try {
-      const { ticket } = await api.ticket();
-      if (signal.aborted) return;
-      const address = new URL("/api/v1/events", location.href);
-      address.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      socket = new WebSocket(address, ["yapper.v1", `yapper.ticket.${ticket}`]);
-      socket.onmessage = (event) => {
-        if (signal.aborted) return;
-        let envelope: { type: string; payload?: { channelId?: string } };
-        try {
-          envelope = JSON.parse(String(event.data)) as typeof envelope;
-        } catch {
-          return;
-        }
-        if (envelope.type === "ready") {
-          observer.setStatus("connected");
-          observer.setError(null);
-          timeline.sync();
-        }
-        if (envelope.type === "ready" || envelope.type === "members.changed")
-          observer.membersChanged();
-        if (["ready", "catalog.changed", "members.changed"].includes(envelope.type)) {
-          void refreshCommunity(signal).catch((e) => {
-            if (!signal.aborted) observer.setError(e);
-          });
-        }
-        if (
-          (envelope.type === "message.created" || envelope.type === "messages.changed") &&
-          envelope.payload?.channelId === channelId
-        )
-          timeline.sync();
-      };
-      socket.onclose = (event) => {
-        if (signal.aborted) return;
-        if (event.code === 4001) {
-          observer.setStatus("kicked");
-          return;
-        }
-        observer.setStatus("reconnecting");
-        timer = setTimeout(() => void connect(), 1500);
-      };
+      unread.refreshing();
+      const community = await refreshCommunity(signal);
+      if (superseded()) return;
+      if (community) unread.refreshed(community.unread);
+      communityFailures = 0;
+      observer.setCommunityError(null);
     } catch (e) {
-      if (signal.aborted) return;
-      observer.setError(e);
-      if (e instanceof APIError && e.status === 403) {
-        observer.setStatus("disconnected");
-        return;
-      }
-      observer.setStatus("reconnecting");
-      timer = setTimeout(() => void connect(), 2500);
+      if (superseded()) return;
+      observer.setCommunityError(e);
+      if (e instanceof APIError && (e.status === 401 || e.status === 403)) return;
+      communityRetry = setTimeout(
+        () => void updateCommunity(),
+        retryDelay(communityFailures++, 2000),
+      );
     }
   }
-  void connect();
-  return {
-    channelId,
-    ...timeline,
-    close() {
-      controller.abort();
-      clearTimeout(timer);
-      if (socket) {
-        socket.onclose = null;
-        socket.close();
+
+  let verification: ReturnType<typeof setTimeout> | undefined;
+  function verifyUnread() {
+    verification ??= setTimeout(() => {
+      verification = undefined;
+      void updateCommunity();
+    }, 250);
+  }
+
+  const events = subscribeEvents({
+    onStatus(status) {
+      connected = status === "connected";
+      observer.setStatus(status);
+    },
+    onError: observer.setError,
+    onEvent(event) {
+      switch (event.type) {
+        case "ready":
+          observer.membersChanged();
+          void updateCommunity();
+          current?.timeline.sync();
+          unread.flush();
+          break;
+        case "members.changed":
+          observer.membersChanged();
+          void updateCommunity();
+          break;
+        case "catalog.changed":
+          void updateCommunity();
+          break;
+        case "messages.changed":
+          if (event.payload.channelId === current?.channelId) current.timeline.sync();
+          else if (unread.marked(event.payload.channelId)) verifyUnread();
+          break;
+        case "message.created": {
+          const { previousRevision, ...message } = event.payload;
+          if (message.channelId === current?.channelId)
+            current.timeline.receive(message, previousRevision);
+          else unread.announce(message);
+          break;
+        }
+        case "channel.read":
+          if (!unread.readElsewhere(event.payload.channelId, event.payload.sequence))
+            verifyUnread();
       }
     },
-  };
-}
-
-// Page reads and change reads share a queue. A late page response cannot restore
-// a message whose deletion was already applied by the same subscription.
-function subscribeTimeline(channelId: string, signal: AbortSignal, observer: ConversationObserver) {
-  const messages = new Map<string, Message>();
-  let revision: number | null = null;
-  let olderPageBeforeSequence = 0;
-  let loadingOlder = false;
-  let dirty = false;
-  let queued = false;
-  let retry: ReturnType<typeof setTimeout> | undefined;
-  let operations = Promise.resolve();
-  signal.addEventListener("abort", () => clearTimeout(retry), { once: true });
-
-  function publish() {
-    if (signal.aborted) return;
-    observer.setHistory({
-      messages: [...messages.values()].sort((a, b) => a.sequence - b.sequence),
-      hasOlder: olderPageBeforeSequence !== 0,
-      loadingOlder,
-    });
-  }
-  function enqueue(action: () => Promise<void>) {
-    operations = operations
-      .then(async () => {
-        if (!signal.aborted) await action();
-      })
-      .catch((e) => {
-        if (!signal.aborted) observer.setTimelineError(e);
-      });
-  }
-  async function readPage(beforeSequence: number) {
-    const page = await api.timeline(channelId, beforeSequence, signal);
-    for (const message of page.messages) messages.set(message.id, message);
-    olderPageBeforeSequence = page.before;
-    if (beforeSequence === 0) revision = page.revision;
-  }
-  async function readChanges(afterRevision: number) {
-    while (!signal.aborted) {
-      const { changes } = await api.messageChanges(channelId, afterRevision, signal);
-      for (const change of changes) {
-        if (!change.message) messages.delete(change.id);
-        else if (change.message.sequence >= olderPageBeforeSequence)
-          messages.set(change.id, change.message);
-        afterRevision = change.revision;
-      }
-      revision = afterRevision;
-      publish();
-      if (changes.length < 100) return;
-    }
-  }
-  function sync() {
-    if (!channelId || signal.aborted) return;
-    dirty = true;
-    clearTimeout(retry);
-    if (queued) return;
-    queued = true;
-    enqueue(async () => {
-      try {
-        while (dirty && !signal.aborted) {
-          dirty = false;
-          if (revision === null) {
-            await readPage(0);
-            publish();
-          }
-          if (revision !== null) await readChanges(revision);
-          observer.setTimelineError(null);
-        }
-      } catch (e) {
-        if (!signal.aborted && !(e instanceof APIError && e.status === 403))
-          retry = setTimeout(sync, 2000);
-        throw e;
-      } finally {
-        queued = false;
-      }
-    });
-  }
+  });
   return {
-    sync,
-    loadOlder() {
-      if (signal.aborted || loadingOlder || olderPageBeforeSequence === 0) return;
-      loadingOlder = true;
-      publish();
-      enqueue(async () => {
-        try {
-          await readPage(olderPageBeforeSequence);
-        } finally {
-          loadingOlder = false;
-          publish();
-        }
-      });
+    show(channelId: string) {
+      if (current?.channelId === channelId) return;
+      current?.timeline.hide();
+      current = undefined;
+      unread.show(channelId);
+      events.retryAccess();
+      if (!channelId) return;
+      const timeline =
+        timelines.get(channelId) ??
+        createTimeline(channelId, {
+          onHistory(page) {
+            observer.setHistory(page);
+            unread.seen(channelId, page.messages);
+          },
+          onError: observer.setTimelineError,
+        });
+      timelines.delete(channelId);
+      timelines.set(channelId, timeline);
+      const [oldest] = timelines;
+      if (timelines.size > keptTimelines && oldest) {
+        timelines.delete(oldest[0]);
+        oldest[1].dispose();
+      }
+      current = { channelId, timeline };
+      timeline.show();
+    },
+    refresh(channelId: string) {
+      if (current?.channelId === channelId) current.timeline.sync();
+    },
+    sent(message: Message) {
+      timelines.get(message.channelId)?.add(message);
+      // The event connection announces the message too and reads the changes before it.
+      if (!connected && current?.channelId === message.channelId) current.timeline.sync();
+    },
+    loadOlder: () => current?.timeline.loadOlder(),
+    close() {
+      controller.abort();
+      clearTimeout(verification);
+      clearTimeout(communityRetry);
+      unread.close();
+      for (const timeline of timelines.values()) timeline.dispose();
+      events.close();
     },
   };
 }

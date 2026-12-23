@@ -8,17 +8,18 @@ Current monorepo layout; exact packages are listed by pnpm:
 
 ```text
 apps/web/             React application and administration UI
-apps/desktop/         Stage 1 Electron development shell and smoke tooling
 apps/desktop-gpui/    Rust/GPUI desktop app for Windows and Linux
 apps/terminal/        Rust/Ratatui terminal app for guest chat and voice
-apps/macos/           Native Swift and SwiftUI macOS client
-apps/mobile/          Android and iOS clients, shared Kotlin module and Apple Xcode project
+apps/apple/           SwiftUI macOS, iPhone and iPad clients in one Xcode project
+apps/mobile/          Android client and the Kotlin module shared with iOS
 apps/auth/            Bun, Elysia 2 RC, Better Auth
 apps/landing/         Astro project website
 packages/ui/          Shared design-system components
 packages/i18n/        Shared UI translations and locale helpers
 packages/api/         Generated TS contracts and client transport
-crates/voice-policy/  Shared Rust microphone publication rule
+crates/event-policy/  Shared Rust timing rules for the live event connection
+crates/message-text/  Shared Rust rules for links and day headings in messages
+crates/voice-policy/  Shared Rust microphone publication and return rules
 server/               Go application module
 deploy/               Compose, ingress, and deployment configuration
 scripts/              Development and operational commands
@@ -27,7 +28,7 @@ docs/                 Specifications, plans, and decision records
 
 Use pnpm workspaces and one committed `pnpm-lock.yaml` for JS/TS dependency installation. Bun runs AUTH, Turborepo orchestrates repository tasks, and Vite builds the React client. Cargo builds GPUI, the terminal client, and their shared voice policy. Gradle builds the Android app and shared Kotlin module. Xcode builds the Apple clients. See the [toolchain](toolchain.md#native-client-builds) and the client README files for local commands.
 
-Repository scripts and Astro configuration use TypeScript. Node 26 executes `.ts` scripts through native type stripping; `pnpm typecheck:scripts` checks them with strict types and `erasableSyntaxOnly`, and is included in `pnpm typecheck`/`pnpm check`. Type stripping does not perform type checking. Preload and native Electron smoke sources use `.cts` and are compiled to CommonJS for Electron. The smoke harness is emitted into ignored `.test-tools/`, outside the application's package allowlist; the preload is emitted into `dist/preload.cjs`. Both are checked by the desktop type-check command. Do not commit generated JavaScript.
+Repository scripts and Astro configuration use TypeScript. Node 26 executes `.ts` scripts through native type stripping; `pnpm typecheck:scripts` checks them with strict types and `erasableSyntaxOnly`, and is included in `pnpm typecheck`/`pnpm check`. Type stripping does not perform type checking. Do not commit generated JavaScript.
 
 ## Required skills and documentation
 
@@ -70,12 +71,12 @@ When repository configuration is implemented, enable squash merging, disable mer
 
 ## JavaScript and TypeScript quality
 
-- Run `pnpm lint` for AUTH, Web, Electron, shared packages, and supported landing source. It runs Oxlint with warnings treated as errors. See the [Stage 1 tooling evidence](evidence/dependency-refresh-2026-11-21.md#bun-tooling-follow-up) for the Bun lint evaluation.
-- Run `pnpm format` to format files and `pnpm format:check` to check them. Both use `bun fmt` with the repository's existing formatting style. Standalone Oxfmt formats `.astro` files with `oxfmt.astro.json`, which enables Astro support through `@astrojs/compiler-rs` and keeps the 80-column width. The file has a non-default name so that `bun fmt` does not load it.
-- `@shadcn/lint` enforces UI design-system rules through Oxlint. It applies to UI consumers, not unrelated AUTH backend code.
+- Run `pnpm lint` for AUTH, Web, shared packages, and supported landing source. It runs `bun lint` with warnings treated as errors and reads `.oxlintrc.json`. See the [Bun lint evaluation](evidence/dependency-refresh-2026-12-22.md#bun-lint-and-check).
+- Run `pnpm format` to format files and `pnpm format:check` to check them. Both use `bun fmt` with the repository's existing formatting style. Standalone Oxfmt formats `.astro` files with `oxfmt.astro.json`, which enables Astro support through `@astrojs/compiler-rs` and keeps the 80-column width. The file has a non-default name so that `bun fmt` does not load it. Bun 1.5.0 cannot format `.astro` files itself.
+- `@shadcn/lint` enforces UI design-system rules through `bun lint`. It applies to UI consumers, not unrelated AUTH backend code.
 - Begin with centralized tokens, static classes, and component variants. Enable rules such as `no-restyle`, `no-raw-colors`, `no-arbitrary-values`, and `require-static-classes` after verifying compatible configuration. Scope exceptions to design-system internals where necessary.
 - Use shadcn/ui's Base UI variant consistently. Keep application-specific variants in the shared UI package.
-- Type checking is a separate check; lint and formatting do not replace it.
+- Type checking is a separate check; lint and formatting do not replace it. `pnpm typecheck` runs `bun check --no-script`. Keep `--no-script`: without it, Bun runs a `check` script from `package.json` if one exists, as in the root. The landing uses `astro check`.
 - Enforce EN/PL translation-key parity and test language switching. Keep user-facing API errors represented by stable codes translated by clients.
 
 The [shadcn lint documentation](https://github.com/shadcn-ui/lint) inspected during planning requires Oxlint 1.80 or newer and describes its JS plugin API as alpha. Pin and test compatible versions rather than relying on floating upgrades.
@@ -84,7 +85,11 @@ The [shadcn lint documentation](https://github.com/shadcn-ui/lint) inspected dur
 
 GitHub Actions workflows are not permitted in this repository. Run checks locally and record their results in the PR; do not add files under `.github/workflows/`.
 
-Run `pnpm check` for formatting, lint, API drift, type checking, isolated tests, and builds in the pnpm workspace. Run Cargo, Gradle, and Xcode checks separately. Run `pnpm test:integration` separately against the disposable development database; it is uncached. Root build/test/typecheck wrappers include actual toolchain/platform versions in Turbo cache identity. Use those wrappers for artifact-producing checks.
+Run `pnpm check` for formatting, lint, API drift, type checking, isolated tests, and builds in the pnpm workspace. Run Cargo, Gradle, and Xcode checks separately.
+
+Run `pnpm check:full` before merging changes to the server, AUTH, database, or API contract. It needs Docker and no `.env`. It checks the pinned Node, Bun, and Go versions, then runs `pnpm check`, the Go analysis, the Go race tests with disposable PostgreSQL and LiveKit, the AUTH integration test, and the container test including a restart. The container test compares every documented API operation with the OpenAPI schema. A skipped Go test outside the short list in [`scripts/check-full.ts`](../scripts/check-full.ts) fails the run. The command removes its containers, volumes, and images, and lists the checks it does not cover: browser tests, TURN, and the native clients.
+
+Run `pnpm test:integration` separately against the disposable development database; it is uncached. Root build/test/typecheck wrappers include actual toolchain/platform versions in Turbo cache identity. Use those wrappers for artifact-producing checks.
 
 Local JS/TS verification checks formatting, lint, types, translation parity, and relevant unit/integration tests. Local Go verification uses formatting, static analysis, tests, and race testing for concurrency-sensitive code. Test contracts between AUTH, Go, and clients against real services where mocks would hide compatibility failures.
 
@@ -152,14 +157,6 @@ docker --context orbstack run --rm --network host -v "$PWD:/workspace" -w /works
 ```
 
 The Firefox test profile enables loopback ICE and uses IP candidates because the local LiveKit fixture runs across a container network without multicast DNS.
-
-## Stage 1 Electron smoke test
-
-To reproduce the Stage 1 Electron development checks, run `pnpm build`, install the pinned Electron runtime, then run `pnpm test:desktop` on a desktop host with OS credential storage available. Supply `DESKTOP_TEST_SERVER` (an already configured disposable server origin) and `DESKTOP_TEST_INVITATION` (a fresh single-use invitation) through the environment. A private ignored environment file can be loaded with `node --env-file=.tmp/desktop-test.env scripts/test-desktop.ts`.
-
-The command starts the actual Electron entry point twice with an isolated temporary profile. The harness uses an Electron-version-specific application name so unsigned development runtimes do not share the generic Electron Keychain entry. It checks sandbox/context isolation, lack of renderer Node access, guest admission, cookie isolation, encrypted on-disk state, selected-server/identity restoration across process restart, and the rendered conversation after reload. Each process has a 30-second hard deadline. Temporary local credentials/profile files are removed on completion or failure; the admitted test participant remains on the disposable server.
-
-This explicit local test is not a cached Turbo task and is not part of `pnpm check`. It does not capture a microphone or prove packaging, signing, public HTTPS, real voice or Windows behavior when run on macOS. The test harness is outside the desktop package's `files` allowlist.
 
 ## TURN deployment test
 

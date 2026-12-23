@@ -155,7 +155,8 @@ fun MobileClient.filteredStaffPage(section: String, cursor: String, search: Stri
                         if (row.flag("canBlockIp") && !row.flag("ipBlocked")) add(StaffOption(t("banIp"), "mod:banIp", id))
                         add(StaffOption(t(if (row.flag("micMuted")) "unmuteMember" else "muteMember"),
                             if (row.flag("micMuted")) "mod:unmute" else "mod:mute", id))
-
+                        if (owner && row.flag("registered")) add(StaffOption(t("resetPassword"), "resetPassword", id,
+                            listOf(StaffField("newPassword", kind = "password"))))
                     }))
                 }
                 val next = data.text("next")
@@ -163,7 +164,9 @@ fun MobileClient.filteredStaffPage(section: String, cursor: String, search: Stri
             }
             else -> data["events"]?.jsonArray.orEmpty().map { row ->
                 val event = row.jsonObject
-                StaffItem(t("audit:" + event.text("action")), event.text("createdAt"), emptyList())
+                val outcome = event.text("outcome")
+                val title = t("audit:" + event.text("action")) + if (outcome.isEmpty()) "" else " · " + t("outcome:$outcome")
+                StaffItem(title, event.text("createdAt"), emptyList())
             }
         }
         completion(StaffPage(items))
@@ -174,6 +177,15 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
     fun value(index: Int) = values.getOrNull(index)?.trim().orEmpty()
     val id = option.subject
     var method = "POST"
+    val password = when (option.key) {
+        "provisionModerator" -> values.getOrNull(1).orEmpty()
+        "resetPassword" -> values.getOrNull(0).orEmpty()
+        else -> null
+    }
+    if (password != null && codePoints(password) !in 12..128) {
+        completion(StaffResult(error = "invalid_password"))
+        return
+    }
     val body = buildJsonObject {
         when (option.key) {
             "open", "close" -> put("openAdmission", option.key == "open")
@@ -191,8 +203,9 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
             }
             "provisionModerator" -> {
                 put("username", value(0))
-                put("password", values.getOrNull(1).orEmpty())
+                put("password", password)
             }
+            "resetPassword" -> put("password", password)
             "newCategory", "saveCategory", "saveChannel" -> put("name", value(0))
             "removeFromVoice" -> { put("channelId", option.fields[0].value); put("mediaIdentity", option.fields[1].value) }
             "moveCategory" -> put("categoryId", value(0))
@@ -226,6 +239,7 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
         "channelUp", "channelDown" -> "/api/v1/channels/$id/move"
         "archiveChannel" -> "/api/v1/channels/$id/archive"
         "deleteChannel" -> "/api/v1/channels/$id/delete"
+        "resetPassword" -> "/api/v1/participants/$id/password"
         "removeFromVoice" -> "/api/v1/participants/$id/remove-from-voice"
         else -> if (option.key.startsWith("mod:")) "/api/v1/participants/$id/moderate" else return
     }

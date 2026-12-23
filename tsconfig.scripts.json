@@ -7,10 +7,5 @@
     "erasableSyntaxOnly": true,
     "rewriteRelativeImportExtensions": true
   },
-  "include": [
-    "scripts/**/*.ts",
-    "test/e2e/**/*.ts",
-    "apps/desktop/scripts/copy-renderer.ts",
-    "apps/desktop/scripts/start.ts"
-  ]
+  "include": ["scripts/**/*.ts", "test/e2e/**/*.ts"]
 }

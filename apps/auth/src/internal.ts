@@ -1,6 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Pool } from "pg";
 import type { createAuth } from "./auth";
+import { rollback } from "./database";
+import { validPassword } from "./password";
 
 export async function migrateInternal(database: Pool) {
   await database.query(`CREATE TABLE IF NOT EXISTS yapper_bootstrap (
@@ -53,6 +55,15 @@ export function internalHandler(
       );
       return Response.json({ active: result.rowCount === 1 });
     }
+    if (path === "/internal/password") {
+      if (
+        typeof body.subject !== "string" ||
+        typeof body.password !== "string" ||
+        !validPassword(body.password)
+      )
+        return Response.json({ code: "invalid_credentials" }, { status: 400 });
+      return await replacePassword(auth, database, body.subject, body.password);
+    }
     if (path !== "/internal/bootstrap" && path !== "/internal/moderators")
       return new Response(null, { status: 404 });
     if (
@@ -80,9 +91,41 @@ export function internalHandler(
   };
 }
 
-function validPassword(password: string) {
-  const length = Array.from(password).length;
-  return length >= 12 && length <= 128;
+/**
+ * Sets a new password and ends every session of the account. The owner is refused:
+ * replacing that credential needs host access (`operator.ts`).
+ */
+async function replacePassword(
+  auth: ReturnType<typeof createAuth>,
+  database: Pool,
+  subject: string,
+  password: string,
+): Promise<Response> {
+  const { password: hasher } = await auth.$context;
+  const hash = await hasher.hash(password);
+  const connection = await database.connect();
+  try {
+    await connection.query("BEGIN");
+    await connection.query("SET LOCAL lock_timeout = '3s'");
+    const updated = await connection.query(
+      `UPDATE "account" SET password = $1, "updatedAt" = now()
+       WHERE "providerId" = 'credential' AND "userId" = $2
+       AND NOT EXISTS (SELECT 1 FROM yapper_bootstrap WHERE subject = $2)`,
+      [hash, subject],
+    );
+    if (updated.rowCount !== 1) {
+      await connection.query("ROLLBACK");
+      return Response.json({ code: "account_unavailable" }, { status: 404 });
+    }
+    const revoked = await connection.query('DELETE FROM "session" WHERE "userId" = $1', [subject]);
+    await connection.query("COMMIT");
+    return Response.json({ revokedSessions: revoked.rowCount });
+  } catch {
+    await rollback(connection);
+    return Response.json({ code: "password_failed" }, { status: 503 });
+  } finally {
+    connection.release();
+  }
 }
 
 async function bootstrapOwner(
@@ -117,7 +160,7 @@ async function bootstrapOwner(
     await connection.query("COMMIT");
     return Response.json({ subject: created });
   } catch {
-    await connection.query("ROLLBACK");
+    await rollback(connection);
     if (created)
       await database.query(
         'DELETE FROM "user" WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM yapper_bootstrap WHERE subject = $1)',
@@ -164,7 +207,7 @@ async function provisionModerator(
     await connection.query("COMMIT");
     return Response.json({ subject: account.user.id });
   } catch {
-    await connection.query("ROLLBACK");
+    await rollback(connection);
     return Response.json({ code: "provision_failed" }, { status: 503 });
   } finally {
     connection.release();

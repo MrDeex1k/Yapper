@@ -8,7 +8,7 @@ Implemented on `feat/stage-2-community` above the Stage 1 baseline at `56d9bb7`.
 - A fresh local Compose smoke run exercised owner and guest requests through Caddy, AUTH and Go. It checked code creation, list access and revocation, mode changes, legacy admission, chat, and persistence after restart. The macOS Electron development client passed guest join and restore on that installation.
 - `pnpm check` passed. React Doctor scored the changed React files 100/100. Visual and interaction checks of the owner panel in a browser, Windows and Rocky Linux behavior, and the public two-device Stage 1 voice test remain separate acceptance work.
 
-This completes the first work item in the [Stage 2 plan](../stage-2-plan.md). The GPUI prototype and full Electron UI parity remain planned for their respective stages.
+This completes the first work item in the [Stage 2 plan](../plans/stage-2-plan.md). The GPUI prototype and full Electron UI parity remain planned for their respective stages.
 
 ## Invitation query pilot
 

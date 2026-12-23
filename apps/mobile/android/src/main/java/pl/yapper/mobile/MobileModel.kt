@@ -4,6 +4,11 @@ import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -11,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.twilio.audioswitch.AudioDevice
 import com.twilio.audioswitch.AudioDeviceChangeListener
@@ -27,6 +33,7 @@ import yapper.Channel
 import yapper.DeviceStore
 import yapper.Message
 import yapper.MobileClient
+import yapper.MobileState
 import yapper.MicrophoneIntent
 import yapper.VoiceGrant
 import yapper.VoicePeer
@@ -77,7 +84,14 @@ private class Storage(context: Context) : DeviceStore {
     override fun saveSetting(key: String, value: String) { settings.edit().putString(key, value).apply() }
 }
 
-class MobileModel(app: Application) : AndroidViewModel(app) {
+private const val VOLUMES = "voice-volumes"
+private const val KEPT_VOLUMES = 200
+private const val STABLE_CALL_MS = 10_000L
+private const val DRAFT_OWNER = "draftOwner"
+private const val DRAFT_CHANNEL = "draftChannel"
+private const val DRAFT_BODY = "draftBody"
+
+class MobileModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     private val store = Storage(app)
     val client = MobileClient(store, BuildConfig.DEBUG)
     var state by mutableStateOf(client.state)
@@ -92,13 +106,19 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         microphoneOnJoin = enabled
         store.saveSetting("microphone-on-join", enabled.toString())
     }
+    var draft by mutableStateOf("")
+        private set
     internal var staffPanel by mutableStateOf<StaffPanelState?>(null)
         private set
+    internal var accountDialog by mutableStateOf<AccountDialog?>(null)
     internal var messageEdit by mutableStateOf<MessageEdit?>(null)
         private set
     var audioDevices by mutableStateOf<List<AudioDevice>>(emptyList())
         private set
     var audioOutput by mutableStateOf<AudioDevice?>(null)
+        private set
+    /** Null while the system chooses the output. */
+    var chosenOutput by mutableStateOf<AudioDevice?>(null)
         private set
     private var room: Room? = null
     private var grant: VoiceGrant? = null
@@ -109,17 +129,83 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
     private var micCommand: Job? = null
     private var permissionTarget: Pair<String, Long>? = null
     private var audioListener: AudioDeviceChangeListener? = null
-    private val volumes = mutableMapOf<String, Float>()
+    /** The newest change is last. Only people who are not at full volume are listed. */
+    private val volumes = store.readSetting(VOLUMES).orEmpty().lines().mapNotNull { line ->
+        line.substringAfter('=', "").toFloatOrNull()?.let { line.substringBefore('=') to it }
+    }.toMap(LinkedHashMap())
+
+    private val connectivity = app.getSystemService(ConnectivityManager::class.java)
+    private var network: Network? = null
+    private val networkObserver = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            // Registering reports the current network too, and that one is not news.
+            if (network == this@MobileModel.network) return
+            this@MobileModel.network = network
+            client.networkAvailable()
+        }
+
+        override fun onLost(network: Network) {
+            if (network == this@MobileModel.network) this@MobileModel.network = null
+        }
+    }
 
     init {
         client.observe {
             val previous = state.membership?.participant
             val current = it.membership?.participant
             val identityChanged = state.origin != it.origin || previous?.id != current?.id || previous?.role != current?.role
-            if (identityChanged) closeStaffPanel()
-            if (identityChanged || state.channel?.id != it.channel?.id) closeMessageEdit()
+            if (identityChanged) {
+                closeStaffPanel()
+                accountDialog = null
+            }
+            val chatChanged = identityChanged || state.channel?.id != it.channel?.id
+            if (chatChanged) closeMessageEdit()
             state = it
+            if (chatChanged) {
+                restoreDraft(it)
+                showDraft()
+            }
             if (it.connectionProblem != null && room != null) closeVoice(failed = false)
+        }
+        network = connectivity.activeNetwork
+        connectivity.registerDefaultNetworkCallback(networkObserver, Handler(Looper.getMainLooper()))
+        client.resume()
+    }
+
+    /** Android can end the process in the background. The draft on screen survives that. */
+    private fun restoreDraft(current: MobileState) {
+        if (current.membership == null) return
+        val channel = saved.get<String>(DRAFT_CHANNEL) ?: return
+        if (current.membership?.participant?.id != saved.get<String>(DRAFT_OWNER)) return
+        val body = saved.get<String>(DRAFT_BODY).orEmpty()
+        saved.remove<String>(DRAFT_CHANNEL)
+        saved.remove<String>(DRAFT_BODY)
+        if (client.draft(channel).isEmpty()) client.saveDraft(channel, body)
+    }
+
+    private fun showDraft() {
+        val channel = state.channel?.id
+        draft = channel?.let(client::draft).orEmpty()
+        if (channel != null) keepDraft(channel)
+    }
+
+    private fun keepDraft(channel: String) {
+        saved[DRAFT_OWNER] = state.membership?.participant?.id
+        saved[DRAFT_CHANNEL] = channel
+        saved[DRAFT_BODY] = draft
+    }
+
+    fun changeDraft(body: String) {
+        val channel = state.channel?.id ?: return
+        client.saveDraft(channel, body)
+        draft = body
+        keepDraft(channel)
+    }
+
+    fun sendDraft(sent: () -> Unit) {
+        client.send(draft) {
+            showDraft()
+            sent()
         }
     }
 
@@ -140,7 +226,7 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun joinVoice(channel: Channel) {
-        if (state.busy || state.voice?.channel?.id == channel.id) return
+        if (state.joiningVoice || state.voice?.channel?.id == channel.id) return
         leaveVoice()
         client.requestVoice(channel) { startVoice(it, recovery = false) }
     }
@@ -149,17 +235,27 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         val session = LiveKit.create(getApplication<Application>())
         room = session
         grant = next
+        if (!recovery) deafened = false
         val listener: AudioDeviceChangeListener = { devices, selected ->
             viewModelScope.launch {
                 if (room === session) {
                     audioDevices = devices
                     audioOutput = selected
+                    // A disconnected device gives the choice back to the system.
+                    if (chosenOutput !in devices) chosenOutput = null
                 }
             }
         }
         audioListener = listener
         session.audioSwitchHandler?.registerAudioDeviceChangeListener(listener)
         var wasConnected = false
+        var stable = false
+        var connectedAt: Long? = null
+        // Time spent reconnecting does not count towards a stable call.
+        fun endConnectedPeriod() {
+            connectedAt?.let { if (SystemClock.elapsedRealtime() - it >= STABLE_CALL_MS) stable = true }
+            connectedAt = null
+        }
         observer = viewModelScope.launch {
             session.events.collect { event ->
                 if (room !== session) return@collect
@@ -170,13 +266,23 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
                             DisconnectReason.SIGNAL_CLOSE, DisconnectReason.CONNECTION_TIMEOUT,
                             DisconnectReason.MEDIA_FAILURE,
                         )
-                        val resume = wasConnected && !recovery && recoverable
+                        // A room that drops again right after its recovery is not worth another attempt.
+                        endConnectedPeriod()
+                        val resume = recoverable && wasConnected && (!recovery || stable)
                         closeVoice(failed = true, willRecover = resume)
                         if (resume) client.recoverVoice(next.identity) { startVoice(it, recovery = true) }
                     }
-                    is RoomEvent.Reconnecting -> {
+                    is RoomEvent.Reconnected -> {
+                        connectedAt = SystemClock.elapsedRealtime()
                         updateVoice(session, next)
-                        setMicrophone(false)
+                        val mayPublish = session.localParticipant.permissions?.canPublish != false
+                        if (mic.resume(SystemClock.elapsedRealtime()) && mayPublish && canUseMicrophone()) setMicrophone(true)
+                    }
+                    is RoomEvent.Reconnecting -> {
+                        endConnectedPeriod()
+                        mic.interrupt(SystemClock.elapsedRealtime(), session.localParticipant.isMicrophoneEnabled)
+                        updateVoice(session, next)
+                        applyMicrophone()
                     }
                     is RoomEvent.TrackSubscribed -> {
                         applyParticipantVolume(session, event.participant.identity?.value?.substringBefore(':'))
@@ -190,6 +296,7 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
             try {
                 session.connect(next.url, next.token)
                 wasConnected = true
+                connectedAt = SystemClock.elapsedRealtime()
                 if (room === session) {
                     updateVoice(session, next)
                     if (!recovery && microphoneOnJoin && canUseMicrophone() &&
@@ -227,9 +334,14 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun setMicrophone(enabled: Boolean) {
+        if (room == null) return
+        mic.update(enabled)
+        applyMicrophone()
+    }
+
+    private fun applyMicrophone() {
         val session = room ?: return
         val currentGrant = grant ?: return
-        mic.update(enabled)
         if (micCommand?.isActive == true) return
         micCommand = viewModelScope.launch {
             while (room === session) {
@@ -270,6 +382,7 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
     fun selectAudio(device: AudioDevice?) {
         try {
             room?.audioSwitchHandler?.selectDevice(device)
+            chosenOutput = device
         } catch (_: Exception) {
             localError = "audio_device_error"
         }
@@ -278,7 +391,10 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
     fun volume(id: String): Float = volumes[id] ?: 1f
 
     fun changeVolume(id: String, level: Float) {
-        volumes[id] = level
+        volumes.remove(id)
+        if (level != 1f) volumes[id] = level
+        if (volumes.size > KEPT_VOLUMES) volumes.remove(volumes.keys.first())
+        store.saveSetting(VOLUMES, volumes.entries.joinToString("\n") { "${it.key}=${it.value}" })
         room?.let { applyParticipantVolume(it, id) }
     }
 
@@ -328,13 +444,15 @@ class MobileModel(app: Application) : AndroidViewModel(app) {
         audioListener = null
         audioDevices = emptyList()
         audioOutput = null
+        chosenOutput = null
         session.disconnect()
         session.release()
-        deafened = false
+        if (!willRecover) deafened = false
         if (identity != null && !willRecover) client.voiceEnded(identity, failed)
     }
 
     override fun onCleared() {
+        connectivity.unregisterNetworkCallback(networkObserver)
         leaveVoice()
         client.dispose()
     }

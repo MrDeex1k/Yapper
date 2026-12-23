@@ -1,0 +1,13 @@
+# Adjust the paths, the user, and the overlay flags to the installation.
+[Unit]
+Description=Back up the Yapper installation
+After=docker.service
+
+[Service]
+Type=oneshot
+User=yapper
+WorkingDirectory=/opt/yapper
+UMask=0077
+# Large databases can take longer than the default start timeout.
+TimeoutStartSec=1h
+ExecStart=/usr/bin/node scripts/operations.ts scheduled-backup --online --project yapper --env-file .env --keep 14 /var/backups/yapper

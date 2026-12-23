@@ -3,11 +3,12 @@ package yapper
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel as UpdateQueue
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -19,22 +20,39 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlin.time.Clock
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+
+/** A connection has this long to deliver its first event. */
+private const val OPENING_MS = 15_000L
+/** Connections that end sooner keep the growing delay, so a flapping server is not hammered. */
+private const val STABLE_MS = 10_000L
+/** Reading several new messages in a row sends one report. */
+private const val REPORT_MS = 1_000L
+/** Changes of unread channels that arrive this close together cause one membership read. */
+private const val VERIFY_MS = 250L
+private const val KEPT_HISTORIES = 20
+private const val LAST_SERVER = "lastServer"
+
+private class SilentConnection : Exception("No data within the announced interval")
 
 class MobileClient internal constructor(
     private val store: DeviceStore,
     private val debugLoopback: Boolean,
     private val transport: MobileTransport,
     dispatcher: CoroutineDispatcher,
+    // Wall time, because monotonic clocks can stop while the device sleeps.
+    private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     constructor(store: DeviceStore, debugLoopback: Boolean) :
         this(store, debugLoopback, Transport(), Dispatchers.Main)
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val historyMutex = Mutex()
     private var listener: ((MobileState) -> Unit)? = null
     private var socket: Job? = null
     private var pendingGrant: VoiceGrant? = null
@@ -47,8 +65,23 @@ class MobileClient internal constructor(
     }
 
     private var session: Session? = null
-    private var before = 0L
-    private var revision: Long? = null
+    private var attempt = 0
+    private var waiting = false
+    private var lastDataAt = 0L
+    private var silenceMs = 0L
+    private var memberSync: Job? = null
+    private var memberStale = false
+    private var memberWaiting = false
+    private var memberFailures = 0
+    /** Ordered from the least to the most recently opened channel. */
+    private val histories = LinkedHashMap<String, History>()
+    private var history: History? = null
+    private val drafts = mutableMapOf<String, String>()
+    private var unread = Unread()
+    private var report: Job? = null
+    private var verification: Job? = null
+    private var visible = true
+    private var unreachableServer: String? = null
     private val pendingSends = PendingSends(store)
 
     var state = MobileState(savedServers = readServers())
@@ -66,20 +99,26 @@ class MobileClient internal constructor(
     }
 
     private fun action(work: suspend () -> Unit) {
-        if (state.busy) return
-        set(state.copy(busy = true, error = null))
-        scope.launch {
+        if (!state.busy) perform({ copy(busy = it) }, work)
+    }
+
+    /** Marks only its own kind of work, so sending or loading does not block the other actions. */
+    private fun perform(mark: MobileState.(Boolean) -> MobileState, work: suspend () -> Unit): Job {
+        set(state.mark(true).copy(error = null))
+        return scope.launch {
             try {
                 work()
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                set(state.copy(error = (failure as? ServerError)?.code ?: "network_error"))
+                set(state.copy(error = failure.code))
             } finally {
-                set(state.copy(busy = false))
+                set(state.mark(false))
             }
         }
     }
+
+    private val Exception.code get() = (this as? ServerError)?.code ?: "network_error"
 
     private fun readServers(): List<SavedServer> = runCatching {
         wire.decodeFromString<Map<String, String>>(store.readSetting("servers") ?: "{}")
@@ -92,29 +131,73 @@ class MobileClient internal constructor(
         set(state.copy(savedServers = saved))
     }
 
-    fun connect(address: String) = action {
+    /** Returns to the last used server when the app starts. */
+    fun resume() {
+        if (state.origin.isNotEmpty()) return
+        val origin = store.readSetting(LAST_SERVER) ?: state.savedServers.firstOrNull()?.origin ?: return
+        if (origin.isEmpty()) return
+        action {
+            try {
+                open(origin)
+            } catch (failure: Exception) {
+                if (failure !is ServerError && failure !is CancellationException) unreachableServer = origin
+                throw failure
+            }
+        }
+    }
+
+    fun connect(address: String) = action { open(address) }
+
+    private suspend fun open(address: String) {
+        unreachableServer = null
         val origin = serverOrigin(address, debugLoopback)
+        val saved = savedSessions(origin)
+        coroutineScope {
+            // A returning person waits for one round trip instead of two.
+            val early = saved.firstOrNull()?.let { async { attemptMembership(it) } }
+            open(origin, saved) { early?.await() }
+        }
+    }
+
+    private fun savedSessions(origin: String) = listOf("staff" to true, "guest" to false).mapNotNull { (kind, isAccount) ->
+        store.readSecret("$kind:$origin")?.takeIf(::validCredential)?.let { Session(origin, isAccount, it) }
+    }
+
+    /** Keeps the failure as a value, because it must not end the request for the server's description. */
+    private suspend fun attemptMembership(authenticated: Session): Result<Membership> = try {
+        Result.success(readMembership(authenticated))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
+
+    private suspend fun open(origin: String, saved: List<Session>, early: suspend () -> Result<Membership>?) {
         val installation = wire.decodeFromString<Installation>(transport.request(origin, "/api/v1/state").body)
         if (!installation.configured) throw ServerError("setup_required")
         resetSession()
         set(state.copy(origin = origin, installation = installation))
         remember(origin, installation.name)
+        store.saveSetting(LAST_SERVER, origin)
 
-        val savedAccount = store.readSecret("staff:$origin")
-        val savedGuest = store.readSecret("guest:$origin")
-        for ((value, isAccount) in listOf(savedAccount to true, savedGuest to false)) {
-            if (value == null) continue
-            if (!validCredential(value)) continue
-            session = Session(origin, isAccount, value)
+        for ((index, candidate) in saved.withIndex()) {
+            session = candidate
             try {
-                activate()
+                activate((if (index == 0) early() else null)?.getOrThrow() ?: readMembership(candidate))
                 break
-            } catch (failure: ServerError) {
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
                 session = null
+                if (failure !is ServerError || failure.status >= 500) {
+                    // The saved identity still works later, so do not ask for a new one.
+                    set(state.copy(origin = "", installation = null))
+                    throw failure
+                }
                 if (failure.code in setOf("participant_banned", "ip_blocked") ||
                     failure.status !in setOf(401, 403)
                 ) throw failure
-                if (isAccount && failure.status == 401) store.removeSecret("staff:$origin")
+                if (candidate.staff && failure.status == 401) store.removeSecret("staff:$origin")
             }
         }
     }
@@ -140,14 +223,18 @@ class MobileClient internal constructor(
         if (origin.isEmpty()) return
         val name = cookieName(origin, staff)
         val existing = if (staff) null else store.readSecret("guest:$origin")?.takeIf(::validCredential)
-        val reply = transport.request(origin, path, payload, cookie = existing?.let { "$name=$it" })
+        val reply = try {
+            transport.request(origin, path, payload, cookie = existing?.let { "$name=$it" })
+        } catch (failure: ServerError) {
+            throw if (staff) failure.forPassword() else failure
+        }
         val secret = reply.cookies.firstNotNullOfOrNull {
             it.substringBefore(';').takeIf { pair -> pair.startsWith("$name=") }?.substringAfter('=')
         } ?: existing ?: throw ServerError(if (staff) "login_failed" else "access_denied")
         if (!validCredential(secret)) throw ServerError("access_denied")
         session = Session(origin, staff, secret)
         val saved = store.saveSecret("${if (staff) "staff" else "guest"}:$origin", secret)
-        activate()
+        activate(readMembership(currentSession()))
         if (!saved) set(state.copy(error = "session_not_saved"))
     }
 
@@ -159,22 +246,44 @@ class MobileClient internal constructor(
         method: HttpMethod? = null,
         authenticated: Session = currentSession(),
     ): String {
-        val bearer = if (authenticated.staff && path.startsWith("/api/v1/")) {
-            authenticated.tokenLock.withLock {
-                authenticated.accountToken
-                    ?.takeIf { it.second.elapsedNow().inWholeMilliseconds < 240_000 }?.first
-                    ?: wire.decodeFromString<AccountToken>(
-                        transport.request(authenticated.origin, "/api/auth/token", cookie = authenticated.cookie).body,
-                    ).token.also { authenticated.accountToken = it to TimeSource.Monotonic.markNow() }
-            }
-        } else null
-        return transport.request(authenticated.origin, path, payload, authenticated.cookie, bearer, method).body
+        suspend fun send(bearer: String?) =
+            transport.request(authenticated.origin, path, payload, authenticated.cookie, bearer, method).body
+        if (!authenticated.staff || !path.startsWith("/api/v1/")) return send(null)
+        val cached = authenticated.accountToken
+        val token = accountToken(authenticated)
+        try {
+            return send(token)
+        } catch (failure: ServerError) {
+            if (cached?.first != token || !failure.mayRejectToken) throw failure
+        }
+        // The server denies before it changes anything, so one retry with a new token is safe.
+        // The clock that measures the token's age can stop while the device sleeps.
+        return send(accountToken(authenticated, rejected = token))
     }
 
-    private suspend fun activate() {
-        val member = wire.decodeFromString<Membership>(request("/api/v1/me"))
-        set(state.copy(membership = member, channel = member.defaultTextChannel()))
+    private suspend fun accountToken(authenticated: Session, rejected: String? = null): String =
+        authenticated.tokenLock.withLock {
+            authenticated.accountToken
+                ?.takeIf { it.first != rejected && it.second.elapsedNow().inWholeMilliseconds < 240_000 }?.first
+                ?: wire.decodeFromString<AccountToken>(
+                    transport.request(authenticated.origin, "/api/auth/token", cookie = authenticated.cookie).body,
+                ).token.also { authenticated.accountToken = it to TimeSource.Monotonic.markNow() }
+        }
+
+    private suspend fun readMembership(authenticated: Session): Membership =
+        wire.decodeFromString(request("/api/v1/me", authenticated = authenticated))
+
+    private fun activate(member: Membership) {
+        acceptMembership(member)
+        show(member.defaultTextChannel())
+        attempt = 0
         startEvents()
+    }
+
+    /** Keeps the unread list apart, because it changes more often than the rest of the membership. */
+    private fun acceptMembership(member: Membership) {
+        member.unread?.let(unread::refreshed)
+        set(state.copy(membership = member.copy(unread = null), unread = unread.channels))
     }
 
     private fun Membership.defaultTextChannel() = channels.firstOrNull { it.kind == "text" && !it.archived }
@@ -183,143 +292,367 @@ class MobileClient internal constructor(
     private fun startEvents() {
         socket?.cancel()
         val authenticated = currentSession()
-        socket = scope.launch {
+        waiting = false
+        val stream = scope.launch(start = CoroutineStart.LAZY) {
             while (isActive && session === authenticated) {
+                var readyAt: Long? = null
                 try {
-                    val ticket = wire.decodeFromString<Ticket>(request("/api/v1/events/ticket", buildJsonObject {}))
-                    coroutineScope {
-                        val updates = UpdateQueue<Unit>(UpdateQueue.CONFLATED)
-                        val reconcile = launch {
-                            for (update in updates) syncChat()
-                        }
-                        try {
-                            transport.events(authenticated.origin, ticket.ticket) { event ->
-                                when (event.type) {
-                                    "ready" -> {
-                                        set(state.copy(connected = true, connectionProblem = null))
-                                        syncMember()
-                                        updates.trySend(Unit)
-                                    }
-                                    "catalog.changed", "members.changed" -> {
-                                        if (syncMember()) updates.trySend(Unit)
-                                    }
-                                    "message.created", "messages.changed" -> {
-                                        val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull
-                                        if (channelId == null || channelId == state.channel?.id) updates.trySend(Unit)
-                                    }
-                                }
-                            }
-                        } finally {
-                            reconcile.cancel()
-                            updates.close()
-                        }
-                    }
+                    listen(authenticated) { readyAt = now() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: ServerError) {
                     if (failure.status == 401 || failure.status == 403) {
-                        if (session === authenticated) {
-                            cancelVoice()
-                            set(state.copy(connected = false, connectionProblem = failure.code))
-                        }
+                        pause(authenticated, failure.code)
                         return@launch
                     }
+                    // Everyone loses the connection at once during a restart, so spread the returns.
+                    if (failure.code == SERVER_RESTART) attempt = maxOf(attempt, 1)
                 } catch (_: Exception) {
                     // Retry with a fresh ticket and reconcile from the server.
-                } finally {
-                    if (session === authenticated) set(state.copy(connected = false))
                 }
+                if (session !== authenticated) return@launch
+                set(state.copy(connected = false))
+                if (readyAt?.let { now() - it >= STABLE_MS } == true) attempt = 0
                 // Also reconcile while the event transport is unavailable.
-                try {
-                    syncMember()
-                    syncChat()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) { }
-                delay(2_000)
+                refreshMember()
+                syncChat()
+                waiting = true
+                delay(retryDelay(attempt++))
+                waiting = false
+            }
+        }
+        socket = stream
+        stream.start()
+    }
+
+    private suspend fun listen(authenticated: Session, ready: () -> Unit) {
+        val ticket = wire.decodeFromString<Ticket>(
+            request("/api/v1/events/ticket", buildJsonObject {}, authenticated = authenticated),
+        )
+        silenceMs = 0
+        coroutineScope {
+            var watchdog: Job? = null
+            fun expectData(limit: Long) {
+                watchdog?.cancel()
+                watchdog = launch {
+                    delay(limit)
+                    throw SilentConnection()
+                }
+            }
+            expectData(OPENING_MS)
+            transport.events(authenticated.origin, ticket.ticket) { event ->
+                lastDataAt = now()
+                if (event.type == "ready") {
+                    // Older servers do not announce heartbeats, so their silence proves nothing.
+                    silenceMs = (event.payload?.get("heartbeat")?.jsonPrimitive?.longOrNull ?: 0) * 2_500
+                    ready()
+                    set(state.copy(connected = true, connectionProblem = null))
+                }
+                if (silenceMs > 0) expectData(silenceMs) else watchdog?.cancel()
+                receive(event)
+            }
+            watchdog?.cancel()
+        }
+    }
+
+    private fun receive(event: Event) {
+        when (event.type) {
+            "ready" -> {
+                refreshMember()
+                syncChat()
+                reportRead()
+            }
+            "catalog.changed", "members.changed" -> refreshMember()
+            "message.created", "messages.changed" -> {
+                val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull
+                if (channelId == null || channelId == state.channel?.id) {
+                    if (!receiveMessage(event)) syncChat()
+                    return
+                }
+                if (event.type == "messages.changed" && channelId in state.unread) verifyUnread()
+                val authorId = event.payload["authorId"]?.jsonPrimitive?.contentOrNull
+                if (event.type == "message.created" && authorId != state.membership?.participant?.id) {
+                    unread.announce(channelId, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: 0)
+                    set(state.copy(unread = unread.channels))
+                }
+            }
+            "channel.read" -> {
+                val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull ?: return
+                val sequence = event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: return
+                if (!unread.readElsewhere(channelId, sequence)) verifyUnread()
+                set(state.copy(unread = unread.channels))
             }
         }
     }
 
+    private fun receiveMessage(event: Event): Boolean {
+        val payload = event.payload ?: return false
+        val target = history ?: return false
+        // Older servers do not name the previous revision.
+        val previous = payload["previousRevision"]?.jsonPrimitive?.longOrNull ?: return false
+        val message = runCatching { wire.decodeFromJsonElement<Message>(payload) }.getOrNull() ?: return false
+        if (!target.receive(message, previous)) return false
+        publish(target)
+        return true
+    }
+
+    /** Stops all work until the user reconnects: the server ended this identity's access. */
+    private fun pause(authenticated: Session, problem: String) {
+        if (session !== authenticated) return
+        cancelVoice()
+        memberSync?.cancel()
+        verification?.cancel()
+        history?.cancel()
+        set(state.copy(connected = false, connectionProblem = problem, loadingOlder = false))
+        socket?.cancel()
+    }
+
     fun reconnect() {
-        if (state.busy || socket?.isActive == true || state.connectionProblem == null || session == null) return
+        if (state.busy || state.connectionProblem == null || session == null) return
+        set(state.copy(connectionProblem = null))
+        attempt = 0
         startEvents()
     }
 
-    private suspend fun syncMember(): Boolean {
-        val authenticated = session ?: return false
-        return authenticated.membershipLock.withLock {
-            if (session !== authenticated) return@withLock false
-            val next = wire.decodeFromString<Membership>(request("/api/v1/me", authenticated = authenticated))
-            if (session !== authenticated) return@withLock false
+    /** The device gained or changed its network. A connection from before cannot be trusted. */
+    fun networkAvailable() {
+        if (retryUnreachable() || session == null || state.membership == null || state.connectionProblem != null) return
+        set(state.copy(connected = false))
+        startEvents()
+    }
+
+    /** The app returned to the screen. Timers may have stopped, so check the connection now. */
+    fun foregrounded() {
+        visible = true
+        reportRead()
+        if (retryUnreachable() || session == null || state.membership == null || state.connectionProblem != null) return
+        if (state.connected) {
+            if (silenceMs == 0L || now() - lastDataAt <= silenceMs / 2) return
+            set(state.copy(connected = false))
+        } else if (!waiting) return
+        startEvents()
+    }
+
+    /** The app left the screen, so new messages in the open channel are not read yet. */
+    fun backgrounded() {
+        visible = false
+    }
+
+    private fun retryUnreachable(): Boolean {
+        if (unreachableServer == null || state.busy) return false
+        resume()
+        return true
+    }
+
+    /** Reads the membership in the background. A failure is retried and keeps the live connection. */
+    /** Asks the server whether channels are still unread. */
+    private fun verifyUnread() {
+        if (verification?.isActive == true) return
+        verification = scope.launch {
+            delay(VERIFY_MS)
+            refreshMember()
+        }
+    }
+
+    private fun refreshMember() {
+        val authenticated = session ?: return
+        memberStale = true
+        if (memberSync?.isActive == true && !memberWaiting) return
+        memberSync?.cancel()
+        memberWaiting = false
+        memberSync = scope.launch {
+            while (memberStale && session === authenticated && state.connectionProblem == null) {
+                memberStale = false
+                try {
+                    syncMember()
+                    memberFailures = 0
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (failure is ServerError && (failure.status == 401 || failure.status == 403)) {
+                        pause(authenticated, failure.code)
+                        return@launch
+                    }
+                    memberStale = true
+                    memberWaiting = true
+                    delay(retryDelay(memberFailures++, 2_000))
+                    memberWaiting = false
+                }
+            }
+        }
+    }
+
+    private suspend fun syncMember() {
+        val authenticated = session ?: return
+        authenticated.membershipLock.withLock {
+            if (session !== authenticated) return
+            unread.refreshing()
+            val next = readMembership(authenticated)
+            if (session !== authenticated) return
             val selected = state.channel?.id
             val channel = next.channels.find { it.id == selected && it.kind == "text" } ?: next.defaultTextChannel()
-            val changed = channel?.id != selected
-            if (changed) {
-                before = 0
-                revision = null
-                set(state.copy(membership = next, channel = channel, messages = null, hasOlder = false))
-            } else {
-                set(state.copy(membership = next, channel = channel))
-            }
-            changed
+            acceptMembership(next)
+            if (channel?.id != selected) show(channel) else set(state.copy(channel = channel))
         }
     }
 
     fun select(channel: Channel) {
-        if (state.busy || state.connectionProblem != null || channel.kind != "text" || state.channel?.id == channel.id) return
-        before = 0
-        revision = null
-        set(state.copy(channel = channel, messages = null, hasOlder = false))
-        action { syncChat() }
+        if (state.connectionProblem != null || channel.kind != "text" || state.channel?.id == channel.id) return
+        show(channel)
     }
 
-    private suspend fun syncChat(older: Boolean = false) = historyMutex.withLock {
-        if (state.connectionProblem != null) return@withLock
-        val channel = state.channel ?: return@withLock
-        val authenticated = session ?: return@withLock
-        val previous = revision
-        val base = "/api/v1/channels/${channel.id}"
-        fun stillSelected() = session === authenticated && state.channel?.id == channel.id
-        if (previous == null || older) {
-            val page = wire.decodeFromString<Timeline>(request("$base/timeline?before=${if (older) before else 0}"))
-            if (!stillSelected()) return@withLock
-            before = page.before
-            if (!older) revision = page.revision
-            val items = if (older) (state.messages.orEmpty() + page.messages).distinctBy { it.id } else page.messages
-            set(state.copy(messages = items.sortedBy { it.sequence }, hasOlder = before != 0L))
+    /** Opens a channel from memory at once and reads only what changed since the last visit. */
+    private fun show(channel: Channel?) {
+        history?.cancel()
+        history?.trimCache()
+        val next = channel?.let { histories.remove(it.id) ?: History(it.id) }
+        history = next
+        if (next != null) {
+            histories[next.channelId] = next
+            if (histories.size > KEPT_HISTORIES) histories.remove(histories.keys.first())
         }
-        while (stillSelected()) {
-            val cursor = revision ?: break
-            val batch = wire.decodeFromString<Changes>(request("$base/messages/changes?after=$cursor")).changes
-            if (!stillSelected() || batch.isEmpty()) break
-            val next = batch.maxOf { it.revision }
-            if (next <= cursor) break
-            revision = next
-            val items = reconcileMessages(state.messages.orEmpty(), batch, before)
-            set(state.copy(messages = items))
-            if (batch.size < 100) break
-        }
-    }
-
-    fun loadOlder() = action { if (before != 0L) syncChat(older = true) }
-
-    fun send(body: String, completion: (Boolean) -> Unit) = action {
-        if (state.connectionProblem != null) return@action
-        val channel = state.channel ?: return@action
-        val trimmed = body.trim()
-        if (channel.archived) return@action
-        if (!validMessage(trimmed)) throw ServerError("invalid_message")
-        val participant = state.membership?.participant ?: return@action
-        val key = "send:${state.origin}:${participant.id}:${channel.id}"
-        val id = pendingSends.prepare(key, trimmed)
-        request("/api/v1/channels/${channel.id}/messages", buildJsonObject {
-            put("body", trimmed)
-            put("requestId", id)
-        })
-        pendingSends.acknowledge(key)
-        completion(true)
+        unread.show(channel?.id)
+        set(state.copy(channel = channel, messages = next?.messages, hasOlder = next != null && next.before != 0L,
+            loadingOlder = false, unread = unread.channels))
         syncChat()
+    }
+
+    private fun publish(source: History) {
+        if (source !== history) return
+        set(state.copy(messages = source.messages, hasOlder = source.before != 0L))
+        val self = state.membership?.participant?.id
+        val newest = source.messages?.lastOrNull { it.authorId != self } ?: return
+        unread.seen(source.channelId, newest.sequence)
+        if (!unread.hasReports || report?.isActive == true) return
+        report = scope.launch {
+            delay(REPORT_MS)
+            reportRead()
+        }
+    }
+
+    /** Tells the server how far the person read, so their other devices drop the marks. */
+    private fun reportRead() {
+        val authenticated = session ?: return
+        if (!visible || state.connectionProblem != null) return
+        val source = unread
+        for ((channelId, sequence) in source.takeReports()) scope.launch {
+            try {
+                request("/api/v1/channels/$channelId/read", buildJsonObject { put("sequence", sequence) },
+                    authenticated = authenticated)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                source.failed(channelId, sequence)
+            }
+        }
+    }
+
+    private fun syncChat() {
+        val target = history ?: return
+        val authenticated = session ?: return
+        if (state.connectionProblem != null) return
+        target.stale = true
+        if (target.sync?.isActive == true && !target.waiting) return
+        target.sync?.cancel()
+        target.waiting = false
+        target.sync = scope.launch {
+            while (target.stale) {
+                target.stale = false
+                try {
+                    target.lock.withLock { readLatest(target, authenticated) }
+                    target.failures = 0
+                    if (target.reported != null && state.error == target.reported) set(state.copy(error = null))
+                    target.reported = null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    val denied = failure is ServerError && (failure.status == 401 || failure.status == 403)
+                    // A background refresh retries quietly, but an empty channel needs an explanation.
+                    if (denied || target.messages == null && target.reported == null) {
+                        target.reported = failure.code
+                        set(state.copy(error = failure.code))
+                    }
+                    if (denied) return@launch
+                    target.stale = true
+                    target.waiting = true
+                    delay(retryDelay(target.failures++, 2_000))
+                    target.waiting = false
+                }
+            }
+        }
+    }
+
+    private suspend fun readPage(target: History, authenticated: Session, before: Long) {
+        val page = wire.decodeFromString<Timeline>(
+            request("/api/v1/channels/${target.channelId}/timeline?before=$before", authenticated = authenticated),
+        )
+        target.before = page.before
+        if (before == 0L) target.revision = page.revision
+        target.messages = (target.messages.orEmpty() + page.messages).distinctBy { it.id }.sortedBy { it.sequence }
+        publish(target)
+    }
+
+    private suspend fun readLatest(target: History, authenticated: Session) {
+        if (target.revision == null) readPage(target, authenticated, 0)
+        while (true) {
+            val cursor = target.revision ?: return
+            val batch = wire.decodeFromString<Changes>(
+                request("/api/v1/channels/${target.channelId}/messages/changes?after=$cursor", authenticated = authenticated),
+            ).changes
+            val next = batch.maxOfOrNull { it.revision } ?: return
+            if (next <= cursor) return
+            target.messages = reconcileMessages(target.messages.orEmpty(), batch, target.before)
+            target.revision = next
+            publish(target)
+            if (batch.size < 100) return
+        }
+    }
+
+    fun loadOlder() {
+        val target = history ?: return
+        val authenticated = session ?: return
+        if (state.loadingOlder || state.connectionProblem != null || target.before == 0L) return
+        target.older = perform({ if (target === history) copy(loadingOlder = it) else this }) {
+            target.lock.withLock { if (target.before != 0L) readPage(target, authenticated, target.before) }
+        }
+    }
+
+    private fun draftKey(channelId: String) = "${state.origin}:${state.membership?.participant?.id}:$channelId"
+
+    /** Unsent text of one channel. It stays in memory only. */
+    fun draft(channelId: String): String = drafts[draftKey(channelId)].orEmpty()
+
+    fun saveDraft(channelId: String, body: String) {
+        if (body.isEmpty()) drafts.remove(draftKey(channelId)) else drafts[draftKey(channelId)] = body
+    }
+
+    /** Clears the channel's draft on success, unless it changed while the message was on its way. */
+    fun send(body: String, completion: (Boolean) -> Unit) {
+        if (state.sending || state.connectionProblem != null) return
+        val target = history ?: return
+        val channel = state.channel?.takeIf { it.id == target.channelId && !it.archived } ?: return
+        val participant = state.membership?.participant ?: return
+        val draft = draftKey(channel.id)
+        val key = "send:${state.origin}:${participant.id}:${channel.id}"
+        val trimmed = body.trim()
+        perform({ copy(sending = it) }) {
+            if (!validMessage(trimmed)) throw ServerError("invalid_message")
+            val id = pendingSends.prepare(key, trimmed)
+            val reply = request("/api/v1/channels/${channel.id}/messages", buildJsonObject {
+                put("body", trimmed)
+                put("requestId", id)
+            })
+            pendingSends.acknowledge(key)
+            if (drafts[draft]?.trim() == trimmed) drafts.remove(draft)
+            val sent = runCatching { wire.decodeFromString<Message>(reply) }.getOrNull()
+            if (sent != null) {
+                target.add(sent)
+                publish(target)
+            }
+            completion(true)
+            // The event connection announces the message too and reads the changes before it.
+            if (target === history && (sent == null || !state.connected)) syncChat()
+        }
     }
 
     fun edit(message: Message, body: String, completion: (Boolean) -> Unit) = action {
@@ -371,42 +704,50 @@ class MobileClient internal constructor(
                 val open = wire.decodeFromString<AdmissionSetting>(reply).openAdmission
                 set(state.copy(installation = state.installation?.copy(openAdmission = open)))
             }
-            if (syncMember()) syncChat()
+            syncMember()
         }
     }
 
-    fun requestVoice(channel: Channel, start: (VoiceGrant) -> Unit) = action {
-        if (state.connectionProblem != null) return@action
-        if (channel.kind != "voice" || channel.archived) return@action
-        openVoice(channel, null, ++voiceGeneration, start)
+    fun requestVoice(channel: Channel, start: (VoiceGrant) -> Unit) {
+        if (state.connectionProblem != null || channel.kind != "voice" || channel.archived) return
+        joinVoice(channel, null, start)
     }
 
     fun recoverVoice(identity: String, start: (VoiceGrant) -> Unit) {
         scope.launch {
-            while (state.busy && pendingGrant?.identity == identity) delay(25)
+            while (state.joiningVoice && pendingGrant?.identity == identity) delay(25)
             val channel = state.voice?.channel ?: return@launch
             if (pendingGrant?.identity != identity) return@launch
-            action { openVoice(channel, identity, ++voiceGeneration, start) }
+            joinVoice(channel, identity, start)
         }
     }
 
-    private suspend fun openVoice(channel: Channel, resume: String?, generation: Long, start: (VoiceGrant) -> Unit) {
+    private fun joinVoice(channel: Channel, resume: String?, start: (VoiceGrant) -> Unit) {
+        val authenticated = session ?: return
+        if (state.joiningVoice) return
+        val generation = ++voiceGeneration
+        perform({ copy(joiningVoice = it) }) { openVoice(authenticated, channel, resume, generation, start) }
+    }
+
+    private suspend fun openVoice(authenticated: Session, channel: Channel, resume: String?, generation: Long,
+                                  start: (VoiceGrant) -> Unit) {
         try {
             val grant = wire.decodeFromString<VoiceGrant>(request("/api/v1/voice/grant", buildJsonObject {
                 put("channelId", channel.id)
                 if (resume != null) put("resumeIdentity", resume)
-            }))
+            }, authenticated = authenticated))
             if (generation != voiceGeneration) {
-                revokeVoice(grant)
+                revokeVoice(grant, authenticated)
                 return
             }
             val expected = state.origin.replaceFirst("http", "ws") + "/livekit"
             if (grant.url.trimEnd('/') != expected || grant.channelId != channel.id) {
-                revokeVoice(grant)
+                revokeVoice(grant, authenticated)
                 throw ServerError("voice_error")
             }
             pendingGrant = grant
-            set(state.copy(voice = VoiceState(channel, canPublish = grant.canPublish)))
+            val deafened = resume != null && state.voice?.deafened == true
+            set(state.copy(voice = VoiceState(channel, deafened = deafened, canPublish = grant.canPublish)))
             start(grant)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -416,7 +757,7 @@ class MobileClient internal constructor(
             pendingGrant = null
             set(state.copy(voice = null))
             if (prior?.identity == resume && prior != null) {
-                try { revokeVoice(prior) } catch (cancelled: CancellationException) {
+                try { revokeVoice(prior, authenticated) } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) { }
             }
@@ -452,12 +793,13 @@ class MobileClient internal constructor(
         }
     }
 
-    private suspend fun revokeVoice(grant: VoiceGrant, authenticated: Session = currentSession()) {
+    private suspend fun revokeVoice(grant: VoiceGrant, authenticated: Session) {
         request("/api/v1/voice/leave", buildJsonObject { put("identity", grant.identity) }, authenticated = authenticated)
     }
 
     fun switchServer() = action {
-        pendingGrant?.let { revokeVoice(it) }
+        cancelVoice()
+        store.saveSetting(LAST_SERVER, "")
         resetSession()
         set(MobileState(savedServers = state.savedServers, busy = true))
     }
@@ -478,15 +820,61 @@ class MobileClient internal constructor(
         }
     }
 
+    /** Reports the outcome to the form, which stays open after an error. */
+    fun changePassword(current: String, replacement: String, repeated: String, completion: (String?) -> Unit) {
+        val problem = when {
+            replacement != repeated -> "passwordMismatch"
+            codePoints(replacement) !in 12..128 -> "invalid_password"
+            else -> null
+        }
+        if (problem != null) return completion(problem)
+        action {
+            val error = try {
+                request("/api/auth/account/password", buildJsonObject {
+                    put("currentPassword", current)
+                    put("newPassword", replacement)
+                })
+                null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                ((failure as? ServerError)?.forPassword() ?: failure).code
+            }
+            completion(error)
+        }
+    }
+
+    /** Keeps this session when the server cannot end the others, so the person can try again. */
+    fun signOutEverywhere() = action {
+        val authenticated = currentSession()
+        try {
+            request("/api/auth/revoke-sessions", buildJsonObject {}, authenticated = authenticated)
+        } catch (failure: ServerError) {
+            if (failure.status != 401) throw failure
+        }
+        cancelVoice()
+        store.removeSecret("staff:${authenticated.origin}")
+        resetSession()
+    }
+
     private fun resetSession() {
         session = null
         socket?.cancel()
         socket = null
         pendingGrant = null
         voiceGeneration++
-        revision = null
-        before = 0
-        set(state.copy(membership = null, channel = null, messages = null, hasOlder = false, voice = null, connected = false, connectionProblem = null))
+        memberSync?.cancel()
+        memberSync = null
+        memberFailures = 0
+        history?.cancel()
+        history = null
+        histories.clear()
+        report?.cancel()
+        verification?.cancel()
+        unread = Unread()
+        set(state.copy(membership = null, channel = null, messages = null, hasOlder = false, unread = emptySet(),
+            voice = null, connected = false,
+            connectionProblem = null, sending = false, loadingOlder = false, joiningVoice = false))
     }
 
     fun dismissError() = set(state.copy(error = null))

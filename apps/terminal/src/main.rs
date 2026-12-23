@@ -1,11 +1,11 @@
 use std::io::{self, IsTerminal, stdout};
 use std::process::ExitCode;
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Instant};
 
 use crossterm::{
     event::{
-        DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEventKind,
-        KeyModifiers,
+        DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange, Event,
+        EventStream, KeyCode, KeyEventKind, KeyModifiers,
     },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -19,13 +19,19 @@ mod copy;
 mod events;
 mod field;
 mod launcher;
+mod paste;
+mod settings;
 mod shortcut_view;
 mod shortcuts;
 mod staff;
 mod voice;
+mod voice_view;
 mod workspace;
 
 use copy::{Label, Language};
+use launcher::Opening;
+use paste::Pastes;
+use settings::Settings;
 
 struct TerminalGuard;
 
@@ -39,6 +45,7 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let _ = execute!(
         stdout(),
+        DisableFocusChange,
         DisableBracketedPaste,
         LeaveAlternateScreen,
         crossterm::cursor::Show
@@ -58,49 +65,59 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let settings = Settings::load(args.lang);
     if !io::stdin().is_terminal() || !stdout().is_terminal() {
-        eprintln!("{}", args.lang.label(Label::InteractiveRequired));
+        eprintln!("{}", settings.language.label(Label::InteractiveRequired));
         return ExitCode::FAILURE;
     }
     std::panic::set_hook(Box::new(|_| {
         restore_terminal();
         eprintln!("Yapper stopped unexpectedly. / Yapper niespodziewanie zakończył pracę.");
     }));
-    if run(args).await.is_err() {
+    if run(args, settings).await.is_err() {
         eprintln!("Terminal error. / Błąd terminala.");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-async fn run(args: Arguments) -> io::Result<()> {
+async fn run(args: Arguments, mut settings: Settings) -> io::Result<()> {
     let _guard = TerminalGuard;
     enable_raw_mode()?;
     let mut output = stdout();
-    execute!(output, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        output,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
     let mut input = Input {
         events: EventStream::new(),
+        pastes: Pastes::default(),
         stop: Box::pin(shutdown_signal()),
     };
-    let mut language = args.lang;
-    let mut address = args.address;
+    let mut opening = args
+        .address
+        .or_else(|| settings.server().map(str::to_owned))
+        .map_or_else(|| Opening::Edit(String::new()), Opening::Connect);
     let mut shortcuts = shortcuts::Shortcuts::load();
     while let Some(joined) = launcher::launch(
         &mut terminal,
         &mut input,
-        &mut language,
+        &mut settings,
         &mut shortcuts,
-        address,
+        opening,
         args.staff,
     )
     .await?
     {
-        address = joined.session.server.origin();
+        let origin = joined.session.server.origin();
+        settings.remember_server(origin.clone());
         if !app::run(
             &mut terminal,
             &mut input,
-            &mut language,
+            &mut settings,
             &mut shortcuts,
             joined,
         )
@@ -108,12 +125,15 @@ async fn run(args: Arguments) -> io::Result<()> {
         {
             break;
         }
+        settings.forget_server();
+        opening = Opening::Edit(origin);
     }
     Ok(())
 }
 
 pub(crate) struct Input {
     events: EventStream,
+    pastes: Pastes,
     stop: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
@@ -125,12 +145,7 @@ pub(crate) enum InputMode {
 
 pub(crate) async fn read_event(input: &mut Input, mode: InputMode) -> io::Result<Option<Event>> {
     loop {
-        let event = tokio::select! {
-            () = input.stop.as_mut() => return Ok(None),
-            event = input.events.next() => event.transpose()?,
-        };
-        match event {
-            Some(Event::Key(key)) if key.kind == KeyEventKind::Release => continue,
+        match input.pastes.next() {
             Some(Event::Key(key))
                 if mode == InputMode::Normal
                     && key.code == KeyCode::Char('c')
@@ -138,7 +153,24 @@ pub(crate) async fn read_event(input: &mut Input, mode: InputMode) -> io::Result
             {
                 return Ok(None);
             }
-            event => return Ok(event),
+            Some(event) => return Ok(Some(event)),
+            None => {}
+        }
+        // The caller may drop this future at any await, so all progress stays in `input`.
+        let event = tokio::select! {
+            () = input.stop.as_mut() => return Ok(None),
+            event = input.events.next() => event.transpose()?,
+            () = tokio::time::sleep(paste::GAP), if input.pastes.is_collecting() => {
+                input.pastes.end(Instant::now());
+                continue;
+            }
+        };
+        match event {
+            Some(event) if cfg!(windows) => input.pastes.push(event, Instant::now()),
+            Some(Event::Key(key)) if key.kind == KeyEventKind::Release => {}
+            // Other terminals mark pastes themselves.
+            Some(event) => input.pastes.pass(event),
+            None => return Ok(None),
         }
     }
 }
@@ -159,8 +191,8 @@ async fn shutdown_signal() {
 }
 
 struct Arguments {
-    lang: Language,
-    address: String,
+    lang: Option<Language>,
+    address: Option<String>,
     staff: bool,
 }
 
@@ -168,14 +200,17 @@ impl Arguments {
     fn parse() -> Result<Option<Self>, &'static str> {
         let mut args = std::env::args().skip(1);
         let mut result = Self {
-            lang: Language::English,
-            address: String::new(),
+            lang: None,
+            address: None,
             staff: false,
         };
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--help" | "-h" => {
-                    println!("{}", result.lang.label(Label::Usage));
+                    println!(
+                        "{}",
+                        result.lang.unwrap_or(Language::English).label(Label::Usage)
+                    );
                     return Ok(None);
                 }
                 "--version" => {
@@ -185,8 +220,8 @@ impl Arguments {
                 "--staff" => result.staff = true,
                 "--lang" => {
                     result.lang = match args.next().as_deref() {
-                        Some("en") => Language::English,
-                        Some("pl") => Language::Polish,
+                        Some("en") => Some(Language::English),
+                        Some("pl") => Some(Language::Polish),
                         _ => {
                             return Err(
                                 "Expected --lang en or --lang pl. / Podaj --lang en albo --lang pl.",
@@ -194,8 +229,8 @@ impl Arguments {
                         }
                     };
                 }
-                _ if result.address.is_empty() && !arg.starts_with('-') => {
-                    result.address = field::safe_text(&arg)
+                _ if result.address.is_none() && !arg.starts_with('-') => {
+                    result.address = Some(field::safe_text(&arg));
                 }
                 _ => {
                     return Err(

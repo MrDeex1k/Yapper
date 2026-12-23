@@ -388,6 +388,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/participants/{id}/password": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["resetPassword"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/moderation/audit": {
     parameters: {
       query?: never;
@@ -469,6 +485,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/channels/{id}/read": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["markRead"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/message-retention": {
     parameters: {
       query?: never;
@@ -490,7 +522,28 @@ export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
     Error: {
-      code: string;
+      /** @enum {string} */
+      code:
+        | "access_denied"
+        | "channel_archived"
+        | "conflict"
+        | "invalid_invitation"
+        | "invalid_message"
+        | "invalid_nickname"
+        | "invalid_request"
+        | "ip_blocked"
+        | "ip_unavailable"
+        | "media_unavailable"
+        | "message_gone"
+        | "not_configured"
+        | "origin_denied"
+        | "participant_banned"
+        | "request_too_large"
+        | "service_unavailable"
+        | "setup_denied"
+        | "try_later"
+        | "unauthorized"
+        | "unsupported_media";
     };
     State: {
       name: string;
@@ -535,6 +588,103 @@ export interface components {
       /** Format: int64 */
       revision: number;
     };
+    CreatedMessage: {
+      /** Format: uuid */
+      id: string;
+      /** Format: int64 */
+      sequence: number;
+      /** Format: uuid */
+      channelId: string;
+      /** Format: uuid */
+      authorId: string;
+      nickname: string;
+      /** Format: uuid */
+      requestId: string;
+      body: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: date-time */
+      editedAt?: string;
+      /** Format: int64 */
+      revision: number;
+      /**
+       * Format: int64
+       * @description The revision of the channel before this message. A client that already holds this revision can add the message without reading the changes.
+       */
+      previousRevision: number;
+    };
+    /** @description An event of `GET /api/v1/events`. Clients ignore types that they do not know. */
+    Event:
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "ready";
+          payload: {
+            reconcile: boolean;
+            /** @description Seconds of inactivity before the next heartbeat event. */
+            heartbeat: number;
+          };
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "heartbeat";
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "message.created";
+          payload: components["schemas"]["CreatedMessage"];
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "messages.changed";
+          payload: {
+            /** Format: uuid */
+            channelId: string;
+          };
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "channel.read";
+          payload: {
+            /** Format: uuid */
+            channelId: string;
+            /**
+             * Format: int64
+             * @description The last message that counts as read.
+             */
+            sequence: number;
+          };
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "catalog.changed";
+          payload: Record<string, never>;
+        }
+      | {
+          /** @constant */
+          version: 1;
+          /** @constant */
+          type: "members.changed";
+          payload: Record<string, never>;
+        };
+    ReadInput: {
+      /**
+       * Format: int64
+       * @description The newest message that the participant has seen in the channel.
+       */
+      sequence: number;
+    };
     SetupInput: {
       token: string;
       username: string;
@@ -556,6 +706,8 @@ export interface components {
       channels: components["schemas"]["Channel"][];
       categories: components["schemas"]["Category"][];
       account: boolean;
+      /** @description Text channels with messages from other people that this participant has not read on any device. */
+      unread: string[];
     };
     History: {
       messages: components["schemas"]["Message"][];
@@ -674,7 +826,8 @@ export interface components {
         | "revoke_moderator"
         | "provision_moderator"
         | "delete_message"
-        | "remove_from_voice";
+        | "remove_from_voice"
+        | "reset_password";
       /** Format: uuid */
       actorId: string;
       /** Format: uuid */
@@ -684,6 +837,11 @@ export interface components {
       createdAt: string;
       /** Format: uuid */
       messageId?: string;
+      /**
+       * @description Absent when the action completed. `unknown` means that it may have taken effect.
+       * @enum {string}
+       */
+      outcome?: "failed" | "unknown";
     };
     ModerationAudit: {
       events: components["schemas"]["AuditEvent"][];
@@ -721,6 +879,10 @@ export interface components {
       name?: string;
       /** @description Omit to keep the current category. Send an empty string to remove it. */
       categoryId?: string;
+    };
+    PasswordInput: {
+      /** @description Password length is measured in Unicode code points. */
+      password: string;
     };
   };
   responses: never;
@@ -1783,6 +1945,50 @@ export interface operations {
       };
     };
   };
+  resetPassword: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PasswordInput"];
+      };
+    };
+    responses: {
+      /** @description Success. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModerationSaved"];
+        };
+      };
+      /** @description Authorization, moderation, or origin check failed. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
   getModerationAudit: {
     parameters: {
       query?: never;
@@ -1936,6 +2142,41 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["EmptyInput"];
+      };
+    };
+    responses: {
+      /** @description Success. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MessageSaved"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  markRead: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReadInput"];
       };
     };
     responses: {

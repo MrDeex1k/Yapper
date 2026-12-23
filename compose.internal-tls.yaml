@@ -76,6 +76,8 @@ services:
       SSL_CERT_FILE: /run/yapper-tls/ca.crt
     depends_on:
       livekit-tls: { condition: service_started }
+    healthcheck:
+      test: [CMD, /yapper, healthcheck, "https://server:8080"]
     volumes:
       - *internal-ca
       - type: bind

@@ -5,13 +5,18 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel as EventQueue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -49,7 +54,7 @@ class MobileClientTest {
             }
             awaitCancellation()
         }
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -77,7 +82,7 @@ class MobileClientTest {
     fun invalidatedSessionPausesInsteadOfPolling() = runTest {
         val backend = Fixture()
         backend.ticketError = ServerError("participant_banned", 403)
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -92,7 +97,7 @@ class MobileClientTest {
     @Test
     fun invitationCodeSurvivesFailedRefresh() = runTest {
         val backend = Fixture()
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -113,7 +118,7 @@ class MobileClientTest {
         val store = guest()
         val backend = Fixture()
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val first = MobileClient(store, false, backend, dispatcher)
+        val first = MobileClient(store, false, backend, dispatcher) { testScheduler.currentTime }
         try {
             first.connect(ORIGIN)
             runCurrent()
@@ -123,7 +128,7 @@ class MobileClientTest {
         } finally {
             first.dispose()
         }
-        val second = MobileClient(store, false, backend, dispatcher)
+        val second = MobileClient(store, false, backend, dispatcher) { testScheduler.currentTime }
         try {
             second.connect(ORIGIN)
             runCurrent()
@@ -153,7 +158,7 @@ class MobileClientTest {
             firstDelta.complete(Unit)
             awaitCancellation()
         }
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -181,7 +186,7 @@ class MobileClientTest {
                     else -> null
                 }
             }
-            val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler))
+            val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
             try {
                 client.connect(ORIGIN)
                 runCurrent()
@@ -202,6 +207,78 @@ class MobileClientTest {
     }
 
     @Test
+    fun passwordChangeKeepsTheSessionAndExplainsRefusals() = runTest {
+        val store = MemoryStore().apply { saveSecret("staff:$ORIGIN", "staff-session") }
+        val backend = Fixture()
+        var answer: ServerError? = null
+        var requests = 0
+        backend.intercept = { path ->
+            when (path) {
+                "/api/auth/token" -> Reply("""{"token":"account-token"}""")
+                "/api/auth/account/password" -> {
+                    requests++
+                    answer?.let { throw it }
+                    Reply("""{"saved":true}""")
+                }
+                else -> null
+            }
+        }
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val outcomes = mutableListOf<String?>()
+        fun change(replacement: String, repeated: String = replacement) {
+            client.changePassword("old password", replacement, repeated) { outcomes += it }
+            runCurrent()
+        }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            change("new password one", "new password two")
+            change("short")
+            assertEquals(0, requests)
+            answer = ServerError("wrong_password", 400)
+            change("new password one")
+            answer = ServerError("try_later", 429)
+            change("new password one")
+            answer = null
+            change("new password one")
+            assertEquals(listOf("passwordMismatch", "invalid_password", "wrong_password", "sign_in_limited", null), outcomes)
+            assertNull(client.state.error)
+            assertEquals("staff-session", store.readSecret("staff:$ORIGIN"))
+            assertEquals("chat", client.state.screen)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun signOutEverywhereLeavesOnlyAfterTheServerConfirms() = runTest {
+        val store = MemoryStore().apply { saveSecret("staff:$ORIGIN", "staff-session") }
+        val backend = Fixture()
+        var answer: ServerError? = ServerError("service_unavailable", 503)
+        backend.intercept = { path ->
+            when (path) {
+                "/api/auth/token" -> Reply("""{"token":"account-token"}""")
+                "/api/auth/revoke-sessions" -> answer?.let { throw it } ?: Reply("""{"status":true}""")
+                else -> null
+            }
+        }
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.signOutEverywhere()
+            runCurrent()
+            assertEquals("service_unavailable", client.state.error)
+            assertEquals("chat", client.state.screen)
+            assertEquals("staff-session", store.readSecret("staff:$ORIGIN"))
+            answer = null
+            client.signOutEverywhere()
+            runCurrent()
+            assertNull(client.state.error)
+            assertEquals("join", client.state.screen)
+            assertNull(store.readSecret("staff:$ORIGIN"))
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun postArchiveRefreshFollowsInflightMembershipRead() = runTest {
         val backend = Fixture()
         val release = CompletableDeferred<Unit>()
@@ -218,7 +295,7 @@ class MobileClientTest {
                 else -> null
             }
         }
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -241,7 +318,7 @@ class MobileClientTest {
             if (path == "/api/v1/participants/peer/remove-from-voice") Reply("""{"saved":true,"removed":$removed}""")
             else null
         }
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -282,7 +359,7 @@ class MobileClientTest {
                 else -> null
             }
         }
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -315,7 +392,7 @@ class MobileClientTest {
     @Test
     fun admissionPageReadsCurrentServerSetting() = runTest {
         val backend = Fixture()
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -334,7 +411,7 @@ class MobileClientTest {
     @Test
     fun bannedGuestCanReceiveAnIpBlockOnce() = runTest {
         val backend = Fixture()
-        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         try {
             client.connect(ORIGIN)
             runCurrent()
@@ -354,10 +431,545 @@ class MobileClientTest {
         } finally { client.dispose() }
     }
 
+    @Test
+    fun rejectedTokenIsRefreshedOnceAndAnAuthOutageKeepsTheSession() = runTest {
+        val store = MemoryStore().apply { saveSecret("staff:$ORIGIN", "staff-session") }
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        val backend = Fixture()
+        var issued = 0
+        var accepted = "token-1"
+        var outage = false
+        backend.onEvents = { notify ->
+            notify(Event(1, "ready"))
+            for (event in events) notify(event)
+        }
+        backend.intercept = { path ->
+            when {
+                path == "/api/auth/token" ->
+                    if (outage) throw ServerError("service_unavailable", 503)
+                    else Reply("""{"token":"token-${++issued}"}""")
+                path.startsWith("/api/v1/") && path != "/api/v1/state" && backend.bearer != accepted ->
+                    throw ServerError("access_denied", 403)
+                else -> null
+            }
+        }
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertTrue(client.state.connected)
+            assertEquals(1, issued)
+
+            accepted = "token-2"
+            events.send(Event(1, "members.changed"))
+            runCurrent()
+            assertTrue(client.state.connected)
+            assertEquals(2, issued)
+
+            accepted = "token-3"
+            outage = true
+            events.send(Event(1, "members.changed"))
+            runCurrent()
+            assertTrue(client.state.connected)
+            assertEquals(1, backend.tickets)
+            advanceTimeBy(10_000)
+            assertNull(client.state.connectionProblem)
+            outage = false
+            advanceTimeBy(16_001)
+            assertTrue(client.state.connected)
+            assertEquals(3, issued)
+
+            accepted = "none"
+            events.send(Event(1, "members.changed"))
+            runCurrent()
+            assertEquals("access_denied", client.state.connectionProblem)
+            assertEquals(4, issued)
+        } finally {
+            events.close()
+            client.dispose()
+        }
+    }
+
+    @Test
+    fun recoveredVoiceKeepsDeafen() = runTest {
+        val backend = Fixture()
+        var grants = 0
+        backend.intercept = { path ->
+            if (path == "/api/v1/voice/grant") Reply(
+                """{"url":"wss://voice.example/livekit","token":"t","identity":"user-1:${++grants}","channelId":"lobby","canPublish":true}"""
+            ) else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.requestVoice(Channel(id = "lobby", name = "lobby", kind = "voice")) {}
+            runCurrent()
+            for (attempt in 1..2) {
+                client.voiceUpdate("user-1:$attempt", connected = true, microphone = false, deafened = true, peers = emptyList())
+                client.recoverVoice("user-1:$attempt") {}
+                runCurrent()
+                assertEquals(true, client.state.voice?.deafened)
+            }
+            assertEquals(3, grants)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun reopenedChannelAppearsFromMemoryAndReadsOnlyChanges() = runTest {
+        val backend = TwoChannels()
+        val client = backend.client(testScheduler)
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals("general history", client.state.messages?.single()?.body)
+            val (general, alternate) = requireNotNull(client.state.membership).channels
+            // A slow channel does not block a return to one that is already loaded.
+            val slow = CompletableDeferred<Unit>()
+            backend.holdTimeline = slow
+            client.select(alternate)
+            runCurrent()
+            assertEquals("alternate", client.state.channel?.id)
+            assertNull(client.state.messages)
+            client.select(general)
+            assertEquals("general history", client.state.messages?.single()?.body)
+            slow.complete(Unit)
+            runCurrent()
+            assertEquals("general", client.state.channel?.id)
+            assertEquals(listOf("general", "alternate"), backend.timelines)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun anAnnouncedMessageAppearsWithoutARequestUnlessAnEarlierChangeIsMissing() = runTest {
+        val backend = Fixture()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        backend.onEvents = { notify ->
+            notify(Event(1, "ready"))
+            for (event in events) notify(event)
+        }
+        val example = wire.decodeFromString<List<Event>>(EVENT_EXAMPLES).single { it.type == "message.created" }
+        fun announce(id: String, revision: Long, previous: Long) = events.trySend(
+            example.copy(payload = JsonObject(example.payload.orEmpty() + buildJsonObject {
+                put("id", id)
+                put("channelId", "general")
+                put("sequence", revision)
+                put("revision", revision)
+                put("previousRevision", previous)
+            })),
+        )
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            val reads = backend.deltas
+            announce("first", 1, 0)
+            announce("second", 2, 1)
+            runCurrent()
+            assertEquals(listOf("first", "second"), client.state.messages?.map { it.id })
+            assertEquals("Zażółć", client.state.messages?.first()?.nickname)
+            assertEquals(reads, backend.deltas)
+            announce("fourth", 4, 3)
+            runCurrent()
+            assertEquals(reads + 1, backend.deltas)
+            assertEquals(listOf("first", "second"), client.state.messages?.map { it.id })
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun messagesInOtherChannelsStayMarkedUntilTheyAreOpened() = runTest {
+        val backend = TwoChannels()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        backend.fixture.onEvents = { notify ->
+            notify(Event(1, "ready"))
+            for (event in events) notify(event)
+        }
+        fun message(channel: String, author: String) = events.trySend(Event(1, "message.created", buildJsonObject {
+            put("channelId", channel)
+            put("authorId", author)
+        }))
+        val client = backend.client(testScheduler)
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            message("alternate", "user-1")
+            message("general", "user-2")
+            events.trySend(Event(1, "messages.changed", buildJsonObject { put("channelId", "alternate") }))
+            runCurrent()
+            assertEquals(emptySet(), client.state.unread)
+            message("alternate", "user-2")
+            runCurrent()
+            assertEquals(setOf("alternate"), client.state.unread)
+            client.select(requireNotNull(client.state.membership).channels.last())
+            runCurrent()
+            assertEquals(emptySet(), client.state.unread)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun unreadChannelsAreSharedWithTheOtherDevices() = runTest {
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        val reports = mutableListOf<String>()
+        val backend = object : MobileTransport {
+            var sequence = 5L
+            var failReport = true
+            var alternateUnread = true
+            var memberships = 0
+            override suspend fun request(origin: String, path: String, payload: JsonElement?, cookie: String?,
+                                         bearer: String?, methodOverride: HttpMethod?): Reply = when {
+                path == "/api/v1/state" -> Reply("""{"name":"Yapper","configured":true,"openAdmission":true}""")
+                path == "/api/v1/me" -> {
+                    memberships++
+                    val unread = if (alternateUnread) "[\"general\",\"alternate\"]" else "[\"general\"]"
+                    Reply(MEMBERSHIP.replace("}]}",
+                        "},{\"id\":\"alternate\",\"name\":\"alternate\",\"kind\":\"text\"}],\"unread\":$unread}"))
+                }
+                path == "/api/v1/events/ticket" -> Reply("""{"ticket":"dummy"}""")
+                path.endsWith("/read") -> {
+                    reports += "$path $payload"
+                    if (failReport) error("Report lost")
+                    Reply("""{"saved":true}""")
+                }
+                "/timeline?" in path -> Reply("""{"messages":[${message(5)}],"before":0,"revision":5}""")
+                sequence > path.substringAfter("after=").toLong() ->
+                    Reply("""{"changes":[{"id":"m$sequence","revision":$sequence,"message":${message(sequence)}}]}""")
+                else -> Reply("""{"changes":[]}""")
+            }
+            private fun message(number: Long) =
+                """{"id":"m$number","authorId":"user-2","nickname":"Other","body":"Hello","sequence":$number,"revision":$number}"""
+            override suspend fun events(origin: String, ticket: String, event: suspend (Event) -> Unit) {
+                event(Event(1, "ready"))
+                for (next in events) event(next)
+            }
+            override fun close() = Unit
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        fun report(sequence: Int) = "/api/v1/channels/general/read {\"sequence\":$sequence}"
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals(setOf("alternate"), client.state.unread)
+            assertEquals(listOf(report(5)), reports)
+            backend.failReport = false
+            advanceTimeBy(1_001)
+            assertEquals(listOf(report(5), report(5)), reports, "a lost report is repeated")
+
+            // Nobody sees messages that arrive behind another app.
+            client.backgrounded()
+            backend.sequence = 6
+            events.trySend(Event(1, "message.created", buildJsonObject { put("channelId", "general") }))
+            advanceTimeBy(5_000)
+            assertEquals(2, reports.size)
+            client.foregrounded()
+            runCurrent()
+            assertEquals(listOf(report(5), report(5), report(6)), reports)
+
+            events.trySend(Event(1, "channel.read", buildJsonObject {
+                put("channelId", "alternate")
+                put("sequence", 5)
+            }))
+            advanceTimeBy(251)
+            assertEquals(setOf("alternate"), client.state.unread, "a newer message remains")
+            backend.alternateUnread = false
+            val memberships = backend.memberships
+            repeat(3) {
+                events.trySend(Event(1, "messages.changed", buildJsonObject { put("channelId", "alternate") }))
+            }
+            advanceTimeBy(251)
+            assertEquals(emptySet(), client.state.unread)
+            assertEquals(memberships + 1, backend.memberships, "changes close together share one read")
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun savedSessionIsReadTogetherWithTheServerDescription() = runTest {
+        val backend = Fixture()
+        val description = CompletableDeferred<Unit>()
+        val paths = mutableListOf<String>()
+        backend.intercept = { path ->
+            paths += path
+            if (path == "/api/v1/state") description.await()
+            null
+        }
+        // Without "ready" nothing reads the membership again.
+        backend.onEvents = { awaitCancellation() }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals(setOf("/api/v1/state", "/api/v1/me"), paths.toSet())
+            assertNull(client.state.membership)
+            description.complete(Unit)
+            runCurrent()
+            assertEquals("user-1", client.state.membership?.participant?.id)
+            assertEquals(1, paths.count { it == "/api/v1/me" })
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun earlyMembershipFailureDoesNotReplaceTheServerFailure() = runTest {
+        val backend = Fixture()
+        backend.intercept = { path ->
+            if (path == "/api/v1/me") throw ServerError("access_denied", 401)
+            if (path == "/api/v1/state") Reply("""{"name":"Yapper","configured":false,"openAdmission":true}""") else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals("setup_required", client.state.error)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun historyFailureKeepsTheConnectionAndRetries() = runTest {
+        val backend = TwoChannels()
+        var failing = true
+        backend.fault = { path -> if (failing && "/timeline?" in path) throw ServerError("service_unavailable", 503) }
+        val client = backend.client(testScheduler)
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertTrue(client.state.connected)
+            assertEquals("service_unavailable", client.state.error)
+            failing = false
+            advanceTimeBy(4_001)
+            assertEquals("general history", client.state.messages?.single()?.body)
+            assertNull(client.state.error)
+            assertEquals(1, backend.fixture.tickets)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun sentMessageAppearsFromTheReplyAndDraftsStayWithTheirChannel() = runTest {
+        val backend = TwoChannels()
+        val client = backend.client(testScheduler)
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            val (_, alternate) = requireNotNull(client.state.membership).channels
+            client.saveDraft("general", "Hello")
+            val reply = CompletableDeferred<Unit>()
+            backend.holdSend = reply
+            val changes = backend.fixture.deltas
+            client.send("Hello") { }
+            runCurrent()
+            assertTrue(client.state.sending)
+            assertFalse(client.state.busy)
+            client.select(alternate)
+            client.saveDraft("alternate", "Another thought")
+            runCurrent()
+            assertEquals("alternate history", client.state.messages?.single()?.body)
+            reply.complete(Unit)
+            runCurrent()
+            assertFalse(client.state.sending)
+            assertEquals("", client.draft("general"))
+            assertEquals("Another thought", client.draft("alternate"))
+            assertEquals(changes + 1, backend.fixture.deltas)
+            client.select(requireNotNull(client.state.membership).channels.first())
+            assertEquals(listOf("general history", "Hello"), client.state.messages?.map { it.body })
+
+            // The user kept typing while the message was on its way.
+            backend.holdSend = CompletableDeferred<Unit>().also { hold ->
+                client.saveDraft("general", "Hello")
+                client.send("Hello") { }
+                runCurrent()
+                client.saveDraft("general", "Hello again")
+                hold.complete(Unit)
+            }
+            runCurrent()
+            assertEquals("Hello again", client.draft("general"))
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun silentConnectionIsReplacedOnlyAfterAnAnnouncedHeartbeat() = runTest {
+        for (announced in listOf(false, true)) {
+            val backend = Fixture()
+            backend.onEvents = { notify ->
+                notify(Event(1, "ready", if (announced) buildJsonObject { put("heartbeat", 20) } else null))
+                delay(20_000)
+                notify(Event(1, "heartbeat"))
+                awaitCancellation()
+            }
+            val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+            try {
+                client.connect(ORIGIN)
+                runCurrent()
+                advanceTimeBy(69_999)
+                assertEquals(1, backend.tickets)
+                assertTrue(client.state.connected)
+                advanceTimeBy(1_002)
+                assertEquals(if (announced) 2 else 1, backend.tickets)
+            } finally { client.dispose() }
+        }
+    }
+
+    @Test
+    fun retriesSlowDownAndAReturningNetworkConnectsAtOnce() = runTest {
+        val backend = Fixture()
+        var offline = true
+        backend.intercept = { path ->
+            if (offline && path == "/api/v1/events/ticket") {
+                backend.tickets++
+                error("Offline")
+            } else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            advanceTimeBy(300_000)
+            // A fixed two-second retry would have made 150 attempts.
+            assertTrue(backend.tickets in 12..25, "${backend.tickets} attempts")
+            offline = false
+            val attempts = backend.tickets
+            client.networkAvailable()
+            runCurrent()
+            assertTrue(client.state.connected)
+            assertEquals(attempts + 1, backend.tickets)
+            client.foregrounded()
+            runCurrent()
+            assertEquals(attempts + 1, backend.tickets)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun lastServerOpensOnStartUntilTheUserLeavesIt() = runTest {
+        val store = guest()
+        val backend = Fixture()
+        fun start() = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val first = start()
+        first.resume()
+        runCurrent()
+        assertEquals("server", first.state.screen)
+        first.connect(ORIGIN)
+        runCurrent()
+        first.dispose()
+
+        var offline = true
+        backend.intercept = { if (offline) error("Offline") else null }
+        val second = start()
+        second.resume()
+        runCurrent()
+        assertEquals("server", second.state.screen)
+        assertEquals("network_error", second.state.error)
+        offline = false
+        second.networkAvailable()
+        runCurrent()
+        assertEquals("chat", second.state.screen)
+        assertTrue(second.state.connected)
+        second.switchServer()
+        runCurrent()
+        second.dispose()
+
+        val third = start()
+        third.resume()
+        runCurrent()
+        assertEquals("server", third.state.screen)
+        assertFalse(third.state.busy)
+        assertEquals(1, third.state.savedServers.size)
+        third.dispose()
+    }
+
+    @Test
+    fun ownerReplacesAModeratorPassword() = runTest {
+        val backend = Fixture()
+        val paths = mutableListOf<String>()
+        backend.intercept = { path ->
+            paths += path
+            when (path) {
+                "/api/v1/participants" -> Reply("""{"members":[{"id":"mod","role":"moderator","registered":true},{"id":"visitor","role":"participant"}]}""")
+                "/api/v1/participants/mod/password" -> Reply("""{"saved":true}""")
+                else -> null
+            }
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            var page: StaffPage? = null
+            client.staffPage("participants", "", "en") { page = it }
+            runCurrent()
+            val options = requireNotNull(page).items.map { item -> item.actions.find { it.key == "resetPassword" } }
+            assertNull(options[1])
+            val reset = requireNotNull(options[0])
+            val outcomes = mutableListOf<StaffResult>()
+            client.applyStaff(reset, listOf("too short"), outcomes::add)
+            runCurrent()
+            assertFalse("/api/v1/participants/mod/password" in paths)
+            client.applyStaff(reset, listOf("a long enough password"), outcomes::add)
+            runCurrent()
+            assertTrue("/api/v1/participants/mod/password" in paths)
+            assertEquals(listOf(StaffResult(error = "invalid_password"), StaffResult()), outcomes)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun auditShowsWhenAnActionIsNotConfirmed() = runTest {
+        val backend = Fixture()
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            backend.intercept = { path ->
+                if (path == "/api/v1/moderation/audit") Reply(
+                    """{"events":[{"action":"reset_password","createdAt":"c"},{"action":"reset_password","createdAt":"b","outcome":"failed"},{"action":"reset_password","createdAt":"a","outcome":"unknown"}]}"""
+                ) else null
+            }
+            var page: StaffPage? = null
+            client.staffPage("moderationLog", "", "en") { page = it }
+            runCurrent()
+            val done = "Moderator password reset"
+            assertEquals(
+                listOf(done, "$done · Not carried out", "$done · Outcome unconfirmed. It may have taken effect."),
+                requireNotNull(page).items.map { it.title },
+            )
+        } finally { client.dispose() }
+    }
+
+    /** Two text channels with one message each, and sends that the server confirms. */
+    private inner class TwoChannels {
+        val fixture = Fixture()
+        val timelines = mutableListOf<String>()
+        var holdTimeline: CompletableDeferred<Unit>? = null
+        var holdSend: CompletableDeferred<Unit>? = null
+        var fault: (String) -> Unit = {}
+        private var sequence = 5L
+
+        init {
+            fixture.intercept = { path ->
+                fault(path)
+                val channel = path.substringAfter("/channels/").substringBefore('/')
+                when {
+                    path == "/api/v1/me" -> Reply(MEMBERSHIP.replace("}]}", "},{\"id\":\"alternate\",\"name\":\"alternate\",\"kind\":\"text\"}]}"))
+                    "/timeline?" in path -> {
+                        timelines += channel
+                        holdTimeline?.await()
+                        Reply("""{"messages":[${message("$channel-message", "$channel history", 5)}],"before":0,"revision":5}""")
+                    }
+                    path.endsWith("/messages") -> {
+                        holdSend?.await()
+                        sequence++
+                        Reply(message("sent-$sequence", "Hello", sequence))
+                    }
+                    else -> null
+                }
+            }
+        }
+
+        private fun message(id: String, body: String, revision: Long) =
+            """{"id":"$id","authorId":"user-1","nickname":"Friend","channelId":"c","requestId":"r","sequence":$revision,"body":"$body","createdAt":"2026-01-01T00:00:00Z","revision":$revision}"""
+
+        fun client(scheduler: TestCoroutineScheduler) =
+            MobileClient(guest(), false, fixture, StandardTestDispatcher(scheduler)) { scheduler.currentTime }
+    }
+
     private fun guest() = MemoryStore().apply { saveSecret("guest:$ORIGIN", "guest-session") }
 
     private class Fixture : MobileTransport {
         var intercept: suspend (String) -> Reply? = { null }
+        var bearer: String? = null
         var tickets = 0
         var invitations = 0
         var deltas = 0
@@ -378,7 +990,7 @@ class MobileClientTest {
             cookie: String?,
             bearer: String?,
             methodOverride: HttpMethod?,
-        ): Reply = intercept(path) ?: when {
+        ): Reply = intercept(path.also { this.bearer = bearer }) ?: when {
             path == "/api/v1/state" -> Reply("""{"name":"Yapper","configured":true,"openAdmission":true}""")
             path == "/api/v1/me" -> {
                 if (failRefresh) error("Membership fetch failed")

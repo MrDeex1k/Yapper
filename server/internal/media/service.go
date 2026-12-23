@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -20,7 +22,6 @@ import (
 	lkauth "github.com/livekit/protocol/auth"
 	"github.com/livekit/protocol/livekit"
 	lksdk "github.com/livekit/server-sdk-go/v2"
-	"github.com/twitchtv/twirp"
 )
 
 type Service struct {
@@ -32,7 +33,13 @@ type Service struct {
 	mu                  sync.Mutex
 	connections         map[string]map[*trackedBody]struct{}
 	closed              bool
+	// absent records when reconciliation first saw a session without signaling.
+	// Only the reconcile goroutine uses it.
+	absent map[string]time.Time
 }
+
+// abandonedAfter leaves room for client recovery before a silent session is removed.
+const abandonedAfter = 5 * time.Minute
 
 type trackedBody struct {
 	io.ReadWriteCloser
@@ -78,8 +85,15 @@ func New(store *community.Store, auth *identity.AuthClient, endpoint, key, secre
 	if err != nil || target.Host == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || target.Path != "" || (target.Scheme != "http" && target.Scheme != "https") || key == "" || len(secret) < 32 {
 		return nil, errors.New("invalid media configuration")
 	}
-	return &Service{store: store, auth: auth, key: key, secret: secret, origin: origin, target: target, room: lksdk.NewRoomServiceClient(endpoint, key, secret), connections: map[string]map[*trackedBody]struct{}{}}, nil
+	return &Service{store: store, auth: auth, key: key, secret: secret, origin: origin, target: target, room: lksdk.NewRoomServiceClient(endpoint, key, secret), connections: map[string]map[*trackedBody]struct{}{}, absent: map[string]time.Time{}}, nil
 }
+
+// Ready reports whether LiveKit answers and accepts the configured credentials.
+func (s *Service) Ready(ctx context.Context) error {
+	_, err := s.room.ListRooms(ctx, &livekit.ListRoomsRequest{Names: []string{"readiness"}})
+	return err
+}
+
 func (s *Service) Grant(ctx context.Context, actor community.Participant, channel, subject, sessionID, resumeIdentity string) (Grant, error) {
 	m, err := s.store.StartVoice(ctx, actor, channel, subject, sessionID, resumeIdentity, identity.ClientAddress(ctx), s.remove)
 	if err != nil {
@@ -122,14 +136,26 @@ func (s *Service) FinishPendingRemovals(ctx context.Context, sessions []communit
 func (s *Service) finishRemovals(ctx context.Context, sessions []community.MediaSession, forget func(context.Context, string) error) {
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	for _, session := range sessions {
-		if bounded.Err() != nil {
-			return
-		}
+	forEach(sessions, func(session community.MediaSession) {
 		if s.remove(bounded, session) == nil {
 			_ = forget(bounded, session.Identity)
 		}
+	})
+}
+
+// forEach handles a few items at once, so one slow LiveKit call does not hold up the rest.
+func forEach[T any](items []T, handle func(T)) {
+	const parallel = 8
+	slots := make(chan struct{}, parallel)
+	var running sync.WaitGroup
+	for _, item := range items {
+		slots <- struct{}{}
+		running.Go(func() {
+			defer func() { <-slots }()
+			handle(item)
+		})
 	}
+	running.Wait()
 }
 
 func (s *Service) remove(ctx context.Context, m community.MediaSession) error {
@@ -142,23 +168,32 @@ func (s *Service) remove(ctx context.Context, m community.MediaSession) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := s.room.RemoveParticipant(bounded, &livekit.RoomParticipantIdentity{Room: m.ChannelID, Identity: m.Identity})
-	if problem, ok := errors.AsType[twirp.Error](err); ok && problem.Code() == twirp.NotFound {
-		return nil
-	}
-	return err
+	return removeParticipant(bounded, s.room, m.ChannelID, m.Identity)
 }
+
+// admissionTimeout bounds the checks of one signaling handshake, not the connection.
+const admissionTimeout = 10 * time.Second
+
 func (s *Service) current(ctx context.Context, mediaIdentity string) (community.MediaSession, error) {
 	m, err := s.store.VoiceSession(ctx, mediaIdentity)
 	if err != nil && !errors.Is(err, community.ErrVoiceResumePending) {
 		return m, err
 	}
 	if m.AuthSessionID != "" {
-		if authErr := s.auth.CheckSessionActive(ctx, identity.Account{RegisteredClaims: jwt.RegisteredClaims{Subject: m.AuthSubject}, SessionID: m.AuthSessionID}); authErr != nil {
+		if authErr := s.auth.CheckSessionActive(ctx, sessionAccount(m)); authErr != nil {
 			return m, authErr
 		}
 	}
 	return m, err
+}
+
+func sessionAccount(m community.MediaSession) identity.Account {
+	return identity.Account{RegisteredClaims: jwt.RegisteredClaims{Subject: m.AuthSubject}, SessionID: m.AuthSessionID}
+}
+
+// denied separates a decision against the session from a failure to decide.
+func denied(err error) bool {
+	return errors.Is(err, community.ErrDenied) || errors.Is(err, community.ErrIPBlocked) || errors.Is(err, identity.ErrUnauthorized)
 }
 
 // Native SDKs send their media grant as a bearer credential. Browser signaling
@@ -207,14 +242,29 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	m, err := s.current(r.Context(), claims.Subject)
+	admission, cancel := context.WithTimeout(r.Context(), admissionTimeout)
+	m, err := s.current(admission, claims.Subject)
 	if err == nil && m.AuthSubject == "" {
-		err = s.store.CheckGuestAddress(r.Context(), identity.ClientAddress(r.Context()))
+		err = s.store.CheckGuestAddress(admission, identity.ClientAddress(admission))
+	}
+	cancel()
+	if err != nil && !denied(err) {
+		if r.Context().Err() == nil {
+			slog.Warn("media admission unavailable", "error", err)
+		}
+		http.Error(w, "media unavailable", http.StatusServiceUnavailable)
+		return
 	}
 	if err != nil || m.ChannelID != claims.Video.Room {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
+	// The proxy returns when the signaling connection ends, which also ends the announcement.
+	announcing, stopAnnouncing := context.WithTimeout(r.Context(), announceTimeout)
+	var announcement sync.WaitGroup
+	defer announcement.Wait()
+	defer stopAnnouncing()
+	room := s.room
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(s.target)
@@ -244,11 +294,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			response.Body = tracked
-			if _, err := s.current(r.Context(), m.Identity); err != nil {
+			recheck, cancel := context.WithTimeout(r.Context(), admissionTimeout)
+			defer cancel()
+			if _, err := s.current(recheck, m.Identity); err != nil {
 				return errors.New("media membership revoked")
 			}
 			if m.AuthSubject == "" {
-				if err := s.store.RecordVoiceAddress(r.Context(), m.Identity, identity.ClientAddress(r.Context())); err != nil {
+				if err := s.store.RecordVoiceAddress(recheck, m.Identity, identity.ClientAddress(recheck)); err != nil {
 					return err
 				}
 			}
@@ -258,6 +310,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !trackedDuringCheck {
 				return net.ErrClosed
 			}
+			announcement.Go(func() {
+				// Without it the call still works; others only see the change later.
+				if err := announce(announcing, room, m.ChannelID, m.Identity); err != nil && announcing.Err() == nil {
+					slog.Warn("voice participant not announced", "error", err)
+				}
+			})
 			return nil
 		},
 	}
@@ -282,13 +340,13 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 	removals, err := s.store.PendingVoiceRemovals(list)
 	cancel()
 	if err == nil {
-		for _, m := range removals {
+		forEach(removals, func(m community.MediaSession) {
 			item, done := context.WithTimeout(ctx, 6*time.Second)
+			defer done()
 			if s.remove(item, m) == nil {
 				_ = s.store.ForgetVoiceRemoval(item, m.Identity)
 			}
-			done()
-		}
+		})
 	}
 	list, cancel = context.WithTimeout(ctx, 3*time.Second)
 	sessions, err := s.store.AllVoiceSessions(list)
@@ -296,24 +354,68 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	unauthorized := s.unauthorizedSessions(ctx, sessions)
+	now := time.Now()
+	stored := make(map[string]struct{}, len(sessions))
+	var ended []string
 	for _, m := range sessions {
-		if ctx.Err() != nil {
-			return
-		}
-		item, done := context.WithTimeout(ctx, 3*time.Second)
-		_, err := s.current(item, m.Identity)
-		done()
-		if errors.Is(err, community.ErrVoiceResumePending) ||
-			(!errors.Is(err, community.ErrDenied) && !errors.Is(err, identity.ErrUnauthorized)) {
+		stored[m.Identity] = struct{}{}
+		if m.Allowed && !unauthorized[m.Identity] && (m.ResumePending || !s.abandoned(m.Identity, now)) {
 			continue
 		}
+		ended = append(ended, m.Identity)
+	}
+	forEach(ended, func(mediaIdentity string) {
 		cleanup, cancel := context.WithTimeout(ctx, 6*time.Second)
-		stale, err := s.store.RevokeVoiceIdentity(cleanup, m.Identity)
+		defer cancel()
+		stale, err := s.store.RevokeVoiceIdentity(cleanup, mediaIdentity)
 		if err == nil && s.remove(cleanup, stale) == nil {
 			_ = s.store.ForgetVoice(cleanup, stale.Identity)
 		}
-		cancel()
+	})
+	maps.DeleteFunc(s.absent, func(identity string, _ time.Time) bool {
+		_, found := stored[identity]
+		return !found
+	})
+}
+
+// unauthorizedSessions reports only sessions that AUTH explicitly rejected.
+func (s *Service) unauthorizedSessions(ctx context.Context, sessions []community.VoiceSessionState) map[string]bool {
+	var identities []string
+	var accounts []identity.Account
+	for _, m := range sessions {
+		if m.Allowed && m.AuthSessionID != "" {
+			identities = append(identities, m.Identity)
+			accounts = append(accounts, sessionAccount(m.MediaSession))
+		}
 	}
+	if len(accounts) == 0 {
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	result := map[string]bool{}
+	for i, err := range s.auth.CheckSessionsActive(bounded, accounts) {
+		result[identities[i]] = errors.Is(err, identity.ErrUnauthorized)
+	}
+	return result
+}
+
+// abandoned reports a session whose signaling connection has been missing too long.
+func (s *Service) abandoned(identity string, now time.Time) bool {
+	s.mu.Lock()
+	connected := len(s.connections[identity]) != 0
+	s.mu.Unlock()
+	if connected {
+		delete(s.absent, identity)
+		return false
+	}
+	since, found := s.absent[identity]
+	if !found {
+		s.absent[identity] = now
+		return false
+	}
+	return now.Sub(since) >= abandonedAfter
 }
 
 func (s *Service) Close() {

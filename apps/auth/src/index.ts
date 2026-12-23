@@ -1,8 +1,8 @@
 import { constants } from "node:crypto";
-import { Pool } from "pg";
 import { createAuth } from "./auth";
 import { createApp } from "./app";
 import { readConfig } from "./config";
+import { createPool, removeExpiredSessions } from "./database";
 import { internalHandler } from "./internal";
 
 const config = readConfig(process.env);
@@ -20,11 +20,7 @@ const tls =
           constants.SSL_OP_NO_TLSv1 | constants.SSL_OP_NO_TLSv1_1 | constants.SSL_OP_NO_TLSv1_2,
       }
     : undefined;
-const database = new Pool({
-  connectionString: config.databaseURL,
-  max: 10,
-  connectionTimeoutMillis: 3000,
-});
+const database = createPool({ connectionString: config.databaseURL, max: 10 });
 const auth = createAuth(config, database);
 const internalSecret = process.env.AUTH_INTERNAL_SECRET ?? "";
 if (internalSecret.length < 32) throw new Error("AUTH_INTERNAL_SECRET is required");
@@ -37,10 +33,15 @@ const app = createApp(auth, internalHandler(auth, database, internalSecret), () 
   tls,
 });
 console.info(`AUTH listening on port ${config.port}`);
+const cleanup = () =>
+  void removeExpiredSessions(database).catch(() => console.error("Session cleanup failed"));
+cleanup();
+const cleanupTimer = setInterval(cleanup, 60 * 60 * 1000);
 let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  clearInterval(cleanupTimer);
   await app.stop();
   await database.end();
 }

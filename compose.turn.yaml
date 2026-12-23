@@ -7,12 +7,14 @@ services:
       tls-router: { condition: service_started }
     environment:
       YAPPER_TURN_PROXY_IP: ${YAPPER_TURN_PROXY_IP:-172.30.244.2}
+      YAPPER_TURN_DOMAIN: ${YAPPER_TURN_DOMAIN:?Required}
     networks:
       default:
       turn-proxy:
         aliases: [ingress-turn]
     volumes:
       - ./deploy/caddy-turn.caddyfile:/etc/caddy/proxy.d/turn.caddyfile:ro
+      - ./deploy/caddy-turn-certificate.caddyfile:/etc/caddy/certificates.d/turn.caddyfile:ro
   livekit:
     depends_on:
       tls-router: { condition: service_started }
@@ -60,8 +62,9 @@ services:
       turn-proxy:
         aliases: [livekit-turn]
   tls-router:
+    mem_limit: 128m
     logging: { driver: local, options: { max-size: 10m, max-file: "3" } }
-    image: haproxy:3.5.0-alpine@sha256:41a4f3b35868f48abfb9627e7a4d488da2b81874a3c9d2e53b0d3493a09e31a1
+    image: haproxy:3.5.1-alpine@sha256:41d4b184a81d499ecd2fbb5cd3e268a7c93d7c0a4398c26133e1efada4766cd4
     restart: unless-stopped
     environment:
       YAPPER_TURN_DOMAIN: ${YAPPER_TURN_DOMAIN:?Required}

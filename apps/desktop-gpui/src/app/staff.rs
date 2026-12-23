@@ -1,11 +1,14 @@
-use super::Yapper;
+use super::{
+    Yapper,
+    appearance::{DANGER, text_length},
+};
 use crate::server::{Channel, Failure, MemberPage};
 use gpui::prelude::*;
-use gpui::{Anchor, AppContext, Context, Div, WeakEntity, Window, div, px};
+use gpui::{Anchor, AppContext, Context, Div, Entity, Task, WeakEntity, Window, div, px, rgb};
 use gpui_component::{
     WindowExt,
     button::{Button, ButtonVariants},
-    dialog::DialogButtonProps,
+    dialog::{DialogButtonProps, DialogId},
     input::{Input, InputState},
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -498,6 +501,7 @@ impl Yapper {
         cx.notify();
     }
 
+    /// Sends a staff change and reports its failure in the main window.
     fn staff_mutation(
         &mut self,
         path: String,
@@ -505,8 +509,30 @@ impl Yapper {
         body: Value,
         cx: &mut Context<Self>,
     ) {
+        let request = self.staff_request(path, method, body, cx);
+        cx.spawn(async move |this, cx| {
+            if let Some(error) = request.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Sends a staff change and returns its failure.
+    ///
+    /// A result that arrives after the user left the server is dropped.
+    fn staff_request(
+        &mut self,
+        path: String,
+        method: Method,
+        body: Value,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Failure>> {
         let Some(admission) = &self.admission else {
-            return;
+            return Task::ready(None);
         };
         let session = admission.session.clone();
         let origin = session.origin();
@@ -520,19 +546,21 @@ impl Yapper {
             .spawn(async move { session.staff_mutation(method, &path, body).await });
         cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or(Err(Failure::Network));
-            let _ = this.update(cx, |app, cx| {
+            this.update(cx, |app, cx| {
                 if !app.admission.as_ref().is_some_and(|admission| {
                     admission.session.origin() == origin
                         && admission.membership.participant.id == id
                 }) {
-                    return;
+                    return None;
                 }
+                cx.notify();
                 match result {
                     Ok(()) => {
                         app.catalog_refresh.notify_one();
                         if app.roles.is_some() {
                             app.load_roles("", cx);
                         }
+                        None
                     }
                     Err(error) => {
                         if error == Failure::VoiceTargetGone
@@ -542,14 +570,22 @@ impl Yapper {
                         {
                             call.peers.retain(|peer| peer.identity != identity);
                         }
-                        app.error = Some(error);
+                        Some(error)
                     }
                 }
-                cx.notify();
-            });
+            })
+            .ok()
+            .flatten()
         })
-        .detach();
     }
+}
+
+/// A name dialog that stays open until the server accepts the name.
+struct NameForm {
+    input: Entity<InputState>,
+    dialog: Option<DialogId>,
+    sending: bool,
+    error: Option<Failure>,
 }
 
 fn voice_action_button(
@@ -630,33 +666,80 @@ fn name_item(
             state.set_value(name.clone(), window, cx);
             state
         });
+        let form = cx.new(|_| NameForm {
+            input,
+            dialog: None,
+            sending: false,
+            error: None,
+        });
         let (app, path, method) = (app.clone(), path.clone(), method.clone());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (app, path, method, field) =
-                (app.clone(), path.clone(), method.clone(), input.clone());
+        let shown = form.clone();
+        let dialog = window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let (app, path, method, form) =
+                (app.clone(), path.clone(), method.clone(), shown.clone());
+            let state = shown.read(cx);
+            let error = state.error.zip(app.upgrade()).map(|(error, app)| {
+                div()
+                    .text_size(text_length(13.))
+                    .text_color(rgb(DANGER))
+                    .child(app.read(cx).language.failure(error))
+            });
             dialog
                 .title(label)
-                .child(Input::new(&input))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(Input::new(&state.input).disabled(state.sending))
+                        .children(error),
+                )
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(copy.confirm)
                         .cancel_text(copy.cancel),
                 )
-                .on_ok(move |_, _, cx| {
-                    let name = field.read(cx).value().trim().to_owned();
-                    if name.is_empty() || name.chars().count() > 64 {
+                .on_ok(move |_, window, cx| {
+                    let state = form.read(cx);
+                    let name = state.input.read(cx).value().trim().to_owned();
+                    if state.sending || name.is_empty() || name.chars().count() > 64 {
                         return false;
                     }
                     let body = match kind {
                         Some(kind) => json!({"name":name,"kind":kind}),
                         None => json!({"name":name}),
                     };
-                    let _ = app.update(cx, |app, cx| {
-                        app.staff_mutation(path.clone(), method.clone(), body, cx)
+                    let Ok(request) = app.update(cx, |app, cx| {
+                        app.staff_request(path.clone(), method.clone(), body, cx)
+                    }) else {
+                        return true;
+                    };
+                    form.update(cx, |form, _| {
+                        form.sending = true;
+                        form.error = None;
                     });
-                    true
+                    window.refresh();
+                    let form = form.clone();
+                    window
+                        .spawn(cx, async move |cx| {
+                            let error = request.await;
+                            let _ = cx.update(|window, cx| {
+                                let dialog = form.update(cx, |form, _| {
+                                    form.sending = false;
+                                    form.error = error;
+                                    form.dialog
+                                });
+                                if let Some(dialog) = dialog.filter(|_| error.is_none()) {
+                                    window.close_dialog_by_id(dialog, cx);
+                                }
+                                window.refresh();
+                            });
+                        })
+                        .detach();
+                    false
                 })
         });
+        form.update(cx, |form, _| form.dialog = Some(dialog));
     })
 }

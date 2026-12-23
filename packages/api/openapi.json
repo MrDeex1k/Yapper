@@ -1476,6 +1476,69 @@
         ]
       }
     },
+    "/api/v1/participants/{id}/password": {
+      "post": {
+        "operationId": "resetPassword",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModerationSaved"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization, moderation, or origin check failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "security": [
+          {
+            "accountJWT": []
+          }
+        ]
+      }
+    },
     "/api/v1/moderation/audit": {
       "get": {
         "operationId": "getModerationAudit",
@@ -1761,6 +1824,62 @@
         }
       }
     },
+    "/api/v1/channels/{id}/read": {
+      "post": {
+        "operationId": "markRead",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageSaved"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadInput"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/message-retention": {
       "get": {
         "operationId": "messageRetention",
@@ -1841,7 +1960,29 @@
         "additionalProperties": false,
         "properties": {
           "code": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "access_denied",
+              "channel_archived",
+              "conflict",
+              "invalid_invitation",
+              "invalid_message",
+              "invalid_nickname",
+              "invalid_request",
+              "ip_blocked",
+              "ip_unavailable",
+              "media_unavailable",
+              "message_gone",
+              "not_configured",
+              "origin_denied",
+              "participant_banned",
+              "request_too_large",
+              "service_unavailable",
+              "setup_denied",
+              "try_later",
+              "unauthorized",
+              "unsupported_media"
+            ]
           }
         },
         "required": ["code"]
@@ -1964,6 +2105,252 @@
           "revision"
         ]
       },
+      "CreatedMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "channelId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "authorId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "nickname": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "body": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "previousRevision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "The revision of the channel before this message. A client that already holds this revision can add the message without reading the changes."
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "channelId",
+          "authorId",
+          "nickname",
+          "requestId",
+          "body",
+          "createdAt",
+          "revision",
+          "previousRevision"
+        ]
+      },
+      "Event": {
+        "description": "An event of `GET /api/v1/events`. Clients ignore types that they do not know.",
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The first event of a stream.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "ready"
+              },
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reconcile": {
+                    "type": "boolean"
+                  },
+                  "heartbeat": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Seconds of inactivity before the next heartbeat event."
+                  }
+                },
+                "required": ["reconcile", "heartbeat"]
+              }
+            },
+            "required": ["version", "type", "payload"]
+          },
+          {
+            "type": "object",
+            "description": "Shows that the stream is alive.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "heartbeat"
+              }
+            },
+            "required": ["version", "type"]
+          },
+          {
+            "type": "object",
+            "description": "Someone wrote a message.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "message.created"
+              },
+              "payload": {
+                "$ref": "#/components/schemas/CreatedMessage"
+              }
+            },
+            "required": ["version", "type", "payload"]
+          },
+          {
+            "type": "object",
+            "description": "Existing messages of a channel were edited or deleted.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "messages.changed"
+              },
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "channelId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": ["channelId"]
+              }
+            },
+            "required": ["version", "type", "payload"]
+          },
+          {
+            "type": "object",
+            "description": "This participant read a channel on some device. Only their own streams receive it.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "channel.read"
+              },
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "channelId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "sequence": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "The last message that counts as read."
+                  }
+                },
+                "required": ["channelId", "sequence"]
+              }
+            },
+            "required": ["version", "type", "payload"]
+          },
+          {
+            "type": "object",
+            "description": "Categories or channels changed.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "catalog.changed"
+              },
+              "payload": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            },
+            "required": ["version", "type", "payload"]
+          },
+          {
+            "type": "object",
+            "description": "Participants or their permissions changed.",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "type": {
+                "type": "string",
+                "const": "members.changed"
+              },
+              "payload": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            },
+            "required": ["version", "type", "payload"]
+          }
+        ]
+      },
+      "ReadInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "The newest message that the participant has seen in the channel."
+          }
+        },
+        "required": ["sequence"]
+      },
       "SetupInput": {
         "type": "object",
         "additionalProperties": false,
@@ -2032,9 +2419,17 @@
           },
           "account": {
             "type": "boolean"
+          },
+          "unread": {
+            "type": "array",
+            "description": "Text channels with messages from other people that this participant has not read on any device.",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         },
-        "required": ["participant", "channels", "categories", "account"]
+        "required": ["participant", "channels", "categories", "account", "unread"]
       },
       "History": {
         "type": "object",
@@ -2338,9 +2733,16 @@
         "type": "object",
         "required": ["saved", "role", "banned"],
         "properties": {
-          "saved": { "type": "boolean" },
-          "role": { "type": "string", "enum": ["owner", "moderator", "participant"] },
-          "banned": { "type": "boolean" }
+          "saved": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string",
+            "enum": ["owner", "moderator", "participant"]
+          },
+          "banned": {
+            "type": "boolean"
+          }
         }
       },
       "ModerationSaved": {
@@ -2386,7 +2788,8 @@
               "revoke_moderator",
               "provision_moderator",
               "delete_message",
-              "remove_from_voice"
+              "remove_from_voice",
+              "reset_password"
             ]
           },
           "actorId": {
@@ -2407,6 +2810,11 @@
           "messageId": {
             "type": "string",
             "format": "uuid"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["failed", "unknown"],
+            "description": "Absent when the action completed. `unknown` means that it may have taken effect."
           }
         },
         "required": ["action", "actorId", "targetId", "ipBlocked", "createdAt"]
@@ -2546,6 +2954,19 @@
           }
         },
         "minProperties": 1
+      },
+      "PasswordInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 128,
+            "description": "Password length is measured in Unicode code points."
+          }
+        },
+        "required": ["password"]
       }
     },
     "securitySchemes": {

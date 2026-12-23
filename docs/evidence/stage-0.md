@@ -28,6 +28,14 @@ New root: `5cbfb87f91c894fdb8ba616b940b50f1e6b9eb92`. Replaced old main `a25031f
 
 GitHub Packages inventory returned 403 (missing `read:packages`); package cleanup is unverified. Old commit objects may remain in GitHub retention, PR refs, forks or external clones. No physical erasure claim is made.
 
+The reset followed this procedure:
+
+1. Inspect the remote's current default branch, branch/tag refs, protections, active PRs, and any attached worktrees. Preserve the new approved documents. Record the intended ref changes before applying them.
+2. Initialize a fresh local repository with a root commit containing the new baseline; ensure it has no parent from the old history. Keep credentials, generated output, and backups out of that commit.
+3. Replace the remote default branch with the new root using an explicit expected-old-ref guard. If the remote changed since inspection, inspect again rather than overwriting unexpected work.
+4. Remove obsolete project-owned branch and tag refs retaining the old history according to the recorded reset scope. Identify any PR or protected-ref blocker instead of assuming the default-branch rewrite removes every reference.
+5. Verify a fresh clone has the intended new root and only the intended branches/tags, and that repository identity/settings remain intact. Restore any temporarily adjusted protection and apply the squash-only workflow.
+
 ## Compatibility investigations and owners
 
 All investigations are owned by the solo maintainer. The initial automated test host is this macOS arm64 machine; additional Linux and Windows/macOS build machines and physical iPhone/iPad/Android devices must be recorded before platform gates can pass.

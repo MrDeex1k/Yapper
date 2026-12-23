@@ -4,23 +4,22 @@ Approved on 2026-09-29: **pnpm + Turborepo + standard Vite, with Bun as the AUTH
 
 ## Tool ownership
 
-| Layer              | Tool                                            | Responsibility                                             |
-| ------------------ | ----------------------------------------------- | ---------------------------------------------------------- |
-| JS/TS dependencies | pnpm                                            | Workspace linking, installation, lockfile                  |
-| Repository tasks   | Turborepo                                       | Ordering, parallelism, filtering, task-result cache        |
-| React client       | Vite                                            | Development server and production browser/renderer bundles |
-| Landing            | Astro CLI                                       | Astro development/build pipeline                           |
-| AUTH execution     | Bun                                             | Elysia 2 RC and Better Auth runtime                        |
-| Tooling execution  | Pinned supported Node.js                        | Frontend tooling and repository scripts                    |
-| Electron desktop   | Electron                                        | Stage 1 development shell and historical smoke tests       |
-| Rust desktop       | Rust, Cargo, GPUI                               | Native desktop builds and UI on Windows and Linux          |
-| Mobile             | Kotlin Multiplatform, Gradle, Xcode             | Shared Kotlin logic and native Android and iOS/iPadOS UIs  |
-| Swift desktop      | Swift, Xcode                                    | Native macOS client                                        |
-| Quality            | Oxlint, Bun fmt, Oxfmt, TypeScript, shadcn lint | Separate lint, formatting, types, and UI policy            |
-| Application server | Go                                              | Compilation and dependencies for the application server    |
-| Deployed services  | Docker Compose                                  | Runtime lifecycle and networking                           |
+| Layer              | Tool                                         | Responsibility                                            |
+| ------------------ | -------------------------------------------- | --------------------------------------------------------- |
+| JS/TS dependencies | pnpm                                         | Workspace linking, installation, lockfile                 |
+| Repository tasks   | Turborepo                                    | Ordering, parallelism, filtering, task-result cache       |
+| React client       | Vite                                         | Development server and production browser bundles         |
+| Landing            | Astro CLI                                    | Astro development/build pipeline                          |
+| AUTH execution     | Bun                                          | Elysia 2 RC and Better Auth runtime                       |
+| Tooling execution  | Pinned supported Node.js                     | Frontend tooling and repository scripts                   |
+| Rust desktop       | Rust, Cargo, GPUI                            | Native desktop builds and UI on Windows and Linux         |
+| Mobile             | Kotlin Multiplatform, Gradle, Xcode          | Shared Kotlin logic and native Android and iOS/iPadOS UIs |
+| Swift desktop      | Swift, Xcode                                 | Native macOS client                                       |
+| Quality            | Bun lint, fmt, and check; Oxfmt; shadcn lint | Separate lint, formatting, types, and UI policy           |
+| Application server | Go                                           | Compilation and dependencies for the application server   |
+| Deployed services  | Docker Compose                               | Runtime lifecycle and networking                          |
 
-Root scripts delegate repository scheduling to Turbo. AUTH scripts explicitly invoke Bun, for example `bun --watch src/index.ts` or `bun src/index.ts`. Browser JavaScript runs in the browser. Cargo builds the Windows and Linux desktop client. The retained Stage 1 shell uses the Electron runtime.
+Root scripts delegate repository scheduling to Turbo. AUTH scripts explicitly invoke Bun, for example `bun --watch src/index.ts` or `bun src/index.ts`. Browser JavaScript runs in the browser. Cargo builds the Windows and Linux desktop client.
 
 ## Native client builds
 
@@ -28,7 +27,7 @@ The Windows and Linux desktop client pins Rust 1.100.1 and GPUI 0.3.0 with a com
 
 Stage 4 uses Blaze to lock the native WebRTC archives for Linux and Windows. The [SDK preparation workflow](../apps/desktop-gpui/README.md#prepare-the-pinned-webrtc-sdk) verifies and caches those archives for Cargo. The [Blaze evaluation](evidence/stage-4-blaze.md) records compiler compatibility.
 
-Gradle and Xcode own the [mobile builds](../apps/mobile/README.md). The same Xcode project has a [macOS target](../apps/macos/README.md) that builds without Gradle or Kotlin. The [Rust terminal client](../apps/terminal/README.md) pins Ratatui and LiveKit in a separate Cargo lockfile and shares the microphone publication policy with GPUI.
+Gradle and Xcode own the [mobile builds](../apps/mobile/README.md). The same Xcode project has a [macOS target](../apps/apple/README.md) that builds without Gradle or Kotlin. The [Rust terminal client](../apps/terminal/README.md) pins Ratatui and LiveKit in a separate Cargo lockfile and shares the microphone publication policy with GPUI.
 
 Pin pnpm, Node, Bun, Go, and build-tool versions independently. Use `pnpm-workspace.yaml` with `apps/*`, `packages/*`, and `server` when using its wrapper described below. Use `workspace:*` for local JS/TS dependencies. Commit one pnpm lockfile; retain language-native manifests such as `go.mod`/`go.sum`. Do not run `bun install` or generate a second JS lockfile. Disable Bun runtime auto-install so missing dependencies fail instead of bypassing pnpm's resolved graph. Reproducible local verification installs through `pnpm install --frozen-lockfile`.
 
@@ -44,7 +43,7 @@ Its `vp run` supports workspace dependency ordering and caching. That overlaps w
 | Vite+ as local frontend toolchain + Turbo | Not selected: integrated commands require additional compatibility checks and separation of repository caching responsibilities |
 | Vite+ replacing Turbo                     | Not selected for the requested mixed-language orchestration                                                                     |
 
-The decision is based on integration cost. Adopting Vite+ would require a separate documented toolchain decision and compatibility verification for the JS/TS workspace, including Astro, TypeScript checks, and `@shadcn/lint`. Stage 1 switches formatting to Bun; standalone Oxfmt formats Astro source. The repository uses standalone Oxlint for linting, Vite for Web builds, and Turbo for task scheduling.
+The decision is based on integration cost. Adopting Vite+ would require a separate documented toolchain decision and compatibility verification for the JS/TS workspace, including Astro, TypeScript checks, and `@shadcn/lint`. Stage 1 switches formatting to Bun; standalone Oxfmt formats Astro source. The repository uses `bun lint` for linting and `bun check` for type checking ([evaluation](evidence/dependency-refresh-2026-12-22.md#bun-lint-and-check)), Vite for Web builds, and Turbo for task scheduling.
 
 ## Turborepo and other languages
 

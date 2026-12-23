@@ -1,8 +1,9 @@
+use jiff::Timestamp;
 use reqwest::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue, ORIGIN, SET_COOKIE};
 use reqwest::{Client, Method, Response, StatusCode, Url, redirect::Policy};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{pin::pin, sync::Arc, time::Duration};
 
 mod account;
 pub(crate) mod events;
@@ -18,11 +19,68 @@ pub enum Failure {
     CredentialStore,
     Setup,
     Denied,
+    Credentials,
+    TooManyAttempts,
+    WrongPassword,
+    NewPassword,
+    PasswordMismatch,
+    Kicked,
+    Banned,
+    AddressBlocked,
+    Invitation,
+    Nickname,
+    MessageText,
+    MessageChanged,
+    MessageGone,
+    Archived,
+    Refused,
     RateLimited,
     Data,
     Voice,
+    VoiceUnavailable,
     Microphone,
     VoiceTargetGone,
+}
+
+/// Picks the failure that a rejected request reports, by its error code when the server sent one.
+fn rejection(status: StatusCode, code: &str) -> Failure {
+    match code {
+        "participant_banned" => return Failure::Banned,
+        "ip_blocked" => return Failure::AddressBlocked,
+        "invalid_invitation" | "invitation_denied" | "invitation_required" => {
+            return Failure::Invitation;
+        }
+        "invalid_nickname" => return Failure::Nickname,
+        "wrong_password" => return Failure::WrongPassword,
+        "invalid_password" => return Failure::NewPassword,
+        "invalid_message" => return Failure::MessageText,
+        "message_gone" => return Failure::MessageGone,
+        "channel_archived" => return Failure::Archived,
+        "media_unavailable" => return Failure::VoiceUnavailable,
+        _ => {}
+    }
+    match status {
+        status if status.is_server_error() => Failure::Network,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Failure::Denied,
+        StatusCode::BAD_REQUEST | StatusCode::CONFLICT => Failure::Refused,
+        StatusCode::TOO_MANY_REQUESTS => Failure::RateLimited,
+        _ => Failure::Data,
+    }
+}
+
+/// A failed request, with whether a fresh account token could change the outcome.
+struct Rejection {
+    failure: Failure,
+    may_reject_token: bool,
+}
+
+impl From<Failure> for Rejection {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            may_reject_token: false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -50,6 +108,9 @@ pub struct Membership {
     #[serde(default)]
     pub categories: Vec<Category>,
     pub channels: Vec<Channel>,
+    /// Text channels with unread messages. Older servers do not know them.
+    #[serde(default)]
+    pub unread: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -70,7 +131,7 @@ pub struct Channel {
     pub archived: bool,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
@@ -79,6 +140,24 @@ pub struct Message {
     pub revision: i64,
     pub nickname: String,
     pub body: String,
+    #[serde(default, deserialize_with = "timestamp")]
+    pub created_at: Option<Timestamp>,
+}
+
+/// A new message as the live event announces it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedMessage {
+    #[serde(flatten)]
+    pub message: Message,
+    /// The revision of the channel's last change before this message.
+    pub previous_revision: i64,
+}
+
+/// Reads a time. A message without a readable time still belongs in the history.
+fn timestamp<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Timestamp>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    Ok(text.and_then(|text| text.parse().ok()))
 }
 
 #[derive(Deserialize)]
@@ -152,22 +231,55 @@ impl PendingAdmission {
     }
 }
 
+/// Waits for both reads, but ends early when the installation fails.
+async fn installation_first<S, A>(
+    installation: impl Future<Output = Result<S, Failure>>,
+    admission: impl Future<Output = Result<A, Failure>>,
+) -> Result<(S, A), Failure> {
+    let mut installation = pin!(installation);
+    let mut admission = pin!(admission);
+    tokio::select! {
+        state = &mut installation => Ok((state?, admission.await?)),
+        restored = &mut admission => Ok((installation.await?, restored?)),
+    }
+}
+
 impl Server {
+    /// Reads the installation and restores the saved session at the same time.
+    ///
+    /// A failure of the installation is reported first and does not wait for the session.
+    pub async fn open(address: &str) -> Result<(Self, Installation, Option<Admission>), Failure> {
+        let server = Self::new(address)?;
+        let (installation, admission) =
+            installation_first(server.installation(), server.restore()).await?;
+        Ok((server, installation, admission))
+    }
+
+    #[cfg(test)]
     pub async fn connect(address: &str) -> Result<(Self, Installation), Failure> {
+        let server = Self::new(address)?;
+        let installation = server.installation().await?;
+        Ok((server, installation))
+    }
+
+    fn new(address: &str) -> Result<Self, Failure> {
         let origin = parse_origin(address, cfg!(debug_assertions))?;
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| Failure::Network)?;
-        let server = Self { origin, client };
-        let state: Installation = server
+        Ok(Self { origin, client })
+    }
+
+    async fn installation(&self) -> Result<Installation, Failure> {
+        let state: Installation = self
             .request(Method::GET, "/api/v1/state", None, None)
             .await?;
         if !state.configured {
             return Err(Failure::Setup);
         }
-        Ok((server, state))
+        Ok(state)
     }
 
     pub async fn restore(&self) -> Result<Option<Admission>, Failure> {
@@ -281,6 +393,7 @@ impl Server {
     ) -> Result<Response, Failure> {
         self.send_with(method, path, cookie.map(|value| (COOKIE, value)), body)
             .await
+            .map_err(|rejection| rejection.failure)
     }
 
     async fn send_with(
@@ -289,7 +402,7 @@ impl Server {
         path: &str,
         credential: Option<(HeaderName, &HeaderValue)>,
         body: Option<Value>,
-    ) -> Result<Response, Failure> {
+    ) -> Result<Response, Rejection> {
         let url = self.origin.join(path).map_err(|_| Failure::Data)?;
         let mut request = self
             .client
@@ -302,16 +415,23 @@ impl Server {
             request = request.json(&body);
         }
         let response = request.send().await.map_err(|_| Failure::Network)?;
-        match response.status() {
-            status if status.is_success() => Ok(response),
-            status if status.is_server_error() => Err(Failure::Network),
-            StatusCode::BAD_REQUEST
-            | StatusCode::UNAUTHORIZED
-            | StatusCode::FORBIDDEN
-            | StatusCode::CONFLICT => Err(Failure::Denied),
-            StatusCode::TOO_MANY_REQUESTS => Err(Failure::RateLimited),
-            _ => Err(Failure::Data),
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
         }
+        #[derive(Default, Deserialize)]
+        struct Reply {
+            #[serde(default)]
+            code: String,
+        }
+        // A proxy can answer without a code, so the status still decides then.
+        let Reply { code } = response.json().await.unwrap_or_default();
+        Err(Rejection {
+            failure: rejection(status, &code),
+            // The server gives a rejected token and a missing permission the same code.
+            may_reject_token: status == StatusCode::UNAUTHORIZED
+                || status == StatusCode::FORBIDDEN && code == "access_denied",
+        })
     }
 }
 
@@ -323,11 +443,29 @@ impl Session {
         body: Option<Value>,
     ) -> Result<Response, Failure> {
         if let Some(account) = &self.account {
-            let bearer = account.bearer(&self.server, &self.cookie).await?;
-            return self
+            let (bearer, cached) = account.bearer(&self.server, &self.cookie, None).await?;
+            let result = self
                 .server
-                .send_with(method, path, Some((AUTHORIZATION, &bearer)), body)
+                .send_with(
+                    method.clone(),
+                    path,
+                    Some((AUTHORIZATION, &bearer)),
+                    body.clone(),
+                )
                 .await;
+            return match result {
+                // The denial precedes any change, so one retry with a fresh token is safe.
+                Err(rejection) if cached && rejection.may_reject_token => {
+                    let (bearer, _) = account
+                        .bearer(&self.server, &self.cookie, Some(&bearer))
+                        .await?;
+                    self.server
+                        .send_with(method, path, Some((AUTHORIZATION, &bearer)), body)
+                        .await
+                }
+                result => result,
+            }
+            .map_err(|rejection| rejection.failure);
         }
         self.server
             .send(method, path, Some(&self.cookie), body)
@@ -415,6 +553,10 @@ impl Session {
             json!({"body": body, "revision": revision}),
         )
         .await
+        .map_err(|error| match error {
+            Failure::Refused => Failure::MessageChanged,
+            error => error,
+        })
     }
 
     pub async fn delete_message(&self, channel_id: &str, message_id: &str) -> Result<(), Failure> {
@@ -455,20 +597,31 @@ impl Session {
         Ok(())
     }
 
+    /// Tells the server how far the user read, so other devices drop their marks.
+    pub async fn mark_read(&self, channel: &str, sequence: i64) -> Result<(), Failure> {
+        let id = uuid::Uuid::parse_str(channel).map_err(|_| Failure::Data)?;
+        self.send(
+            Method::POST,
+            &format!("/api/v1/channels/{id}/read"),
+            Some(json!({ "sequence": sequence })),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn send_message(
         &self,
         channel: &str,
         body: &str,
         request_id: uuid::Uuid,
-    ) -> Result<(), Failure> {
+    ) -> Result<Message, Failure> {
         let id = uuid::Uuid::parse_str(channel).map_err(|_| Failure::Data)?;
-        self.send(
+        self.request(
             Method::POST,
             &format!("/api/v1/channels/{id}/messages"),
             Some(json!({ "body": body, "requestId": request_id.to_string() })),
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     pub async fn grant(&self, channel_id: &str) -> Result<Grant, Failure> {
@@ -545,8 +698,64 @@ fn parse_origin(address: &str, allow_loopback_http: bool) -> Result<Url, Failure
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unreachable_installation_does_not_wait_for_the_session() {
+        let opened = installation_first(
+            async { Err::<(), _>(Failure::Network) },
+            std::future::pending::<Result<(), Failure>>(),
+        );
+        assert_eq!(opened.await, Err(Failure::Network));
+        let refused = installation_first(
+            async {
+                tokio::task::yield_now().await;
+                Err::<(), _>(Failure::Address)
+            },
+            async { Err::<(), _>(Failure::CredentialStore) },
+        );
+        assert_eq!(refused.await, Err(Failure::Address));
+    }
+
+    /// Answers one connection per reply and returns the requested paths.
+    /// The first line of a reply is its status, the rest is its JSON body.
+    pub(super) fn serve(
+        replies: Vec<&'static str>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|reply| {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+                    }
+                    let path = head.split(' ').nth(1).unwrap().to_owned();
+                    let length = head
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+                        .unwrap_or(0);
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    let (status, body) = reply.split_once('\n').unwrap();
+                    write!(
+                        &stream,
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    path
+                })
+                .collect()
+        });
+        (origin, requests)
+    }
 
     #[test]
     fn only_server_origins_are_accepted() {

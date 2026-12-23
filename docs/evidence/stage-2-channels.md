@@ -30,7 +30,7 @@ The archive action opens a dialog above the scrollable channel settings. It expl
 - `pnpm check` passed, including format, Oxlint with `@shadcn/lint`, generated API consistency, type, test and build checks. React Doctor reported no diagnostics for the changed Web components. Its score endpoint was unavailable.
 - The Go race suite passed against disposable PostgreSQL 19 and LiveKit 1.13.11. It exercised owner-only deletion, retries, removal of active and redacted messages, preservation of audit metadata, migration with an existing pending voice removal, rejection of new grants, and active LiveKit removal on archive and deletion.
 - All 14 Flashwright scenarios passed in Chromium and WebKit on macOS arm64. A connected guest kept reading archived text history, lost the composer, and switched to the remaining text channel upon deletion. Cancel preserved the channel, a guest's delete request returned 403, and the deleted channel's timeline was empty after the owner confirmed. The voice archive dialog also covered an injected failure and successful retry.
-- The check used a newly built Go server and Web renderer with the AUTH and ingress images from `1304b81`. Production, Firefox, physical mobile browsers and native administration interfaces were outside this run. The [implementation plan](../implementation-plan.md#channel-and-moderator-administration-follow-up) tracks native parity.
+- The check used a newly built Go server and Web renderer with the AUTH and ingress images from `1304b81`. Production, Firefox, physical mobile browsers and native administration interfaces were outside this run. The [implementation plan](../plans/stages-0-4.md#channel-and-moderator-administration-follow-up) tracks native parity.
 
 ## Administration review fixes
 

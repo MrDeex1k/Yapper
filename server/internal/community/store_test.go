@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -85,7 +86,7 @@ func TestConcurrentSetupCreatesOneOwner(t *testing.T) {
 func TestAdmissionControls(t *testing.T) {
 	s, owner := configuredStore(t)
 	ctx := t.Context()
-	if _, _, err := s.Guest(ctx, "uninvited", "", netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.Guest(ctx, "uninvited", "", netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("closed admission: %v", err)
 	}
 	if err := s.SetOpenAdmission(ctx, owner.ID, true); err != nil {
@@ -104,7 +105,7 @@ func TestAdmissionControls(t *testing.T) {
 	if restored, err := s.GuestIdentity(ctx, credential, netip.Addr{}); err != nil || restored.ID != guest.ID {
 		t.Fatalf("closing admission removed membership: %v", err)
 	}
-	if _, _, err = s.Guest(ctx, "new guest", "", netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err = s.Guest(ctx, "new guest", "", netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("closed admission allowed new guest: %v", err)
 	}
 
@@ -156,7 +157,7 @@ func TestAdmissionControls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := s.Guest(ctx, "late guest", token, netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.Guest(ctx, "late guest", token, netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("revoked invitation allowed admission: %v", err)
 	}
 }
@@ -173,7 +174,7 @@ func TestInvitationMigrationRetainsLegacyCodes(t *testing.T) {
 		VALUES($1,$2,1,now()+interval '24 hours')`, uuid.New().String(), digest(token)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(ctx); err != nil {
+	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
 	items, err := s.Invitations(ctx, owner.ID)
@@ -190,7 +191,7 @@ func TestInvitationMigrationRetainsLegacyCodes(t *testing.T) {
 	if _, err = s.Pool.Exec(ctx, "UPDATE invitations SET expires_at=now() WHERE token_hash=$1", digest(expired)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = s.Guest(ctx, "expired invite", expired, netip.Addr{}); !errors.Is(err, ErrDenied) {
+	if _, _, err = s.Guest(ctx, "expired invite", expired, netip.Addr{}); !errors.Is(err, ErrInvitation) {
 		t.Fatalf("expired invitation allowed admission: %v", err)
 	}
 }
@@ -257,11 +258,11 @@ func TestMessageRetryAndHistory(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
-			_, fresh, err := s.Send(t.Context(), owner.ID, channel, request, "hello")
+			_, message, err := s.Send(t.Context(), owner.ID, channel, request, "hello")
 			if err != nil {
 				t.Error(err)
 			}
-			if fresh {
+			if message != nil {
 				created.Add(1)
 			}
 		})
@@ -299,7 +300,7 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	request := uuid.New().String()
 	type result struct {
 		message Message
-		fresh   bool
+		created *CreatedMessage
 		err     error
 	}
 	results := make(chan result, 2)
@@ -308,8 +309,8 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	for _, channel := range []string{first, second} {
 		wg.Go(func() {
 			<-start
-			message, fresh, err := s.Send(ctx, owner.ID, channel, request, "hello")
-			results <- result{message, fresh, err}
+			message, created, err := s.Send(ctx, owner.ID, channel, request, "hello")
+			results <- result{message, created, err}
 		})
 	}
 	close(start)
@@ -320,9 +321,9 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	conflicts := 0
 	for result := range results {
 		switch {
-		case result.err == nil && result.fresh:
+		case result.err == nil && result.created != nil:
 			winner = result.message
-		case errors.Is(result.err, ErrConflict) && !result.fresh:
+		case errors.Is(result.err, ErrConflict) && result.created == nil:
 			conflicts++
 		default:
 			t.Fatalf("unexpected send: %+v", result)
@@ -331,9 +332,48 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	if winner.ID == "" || winner.Nickname != owner.Nickname || conflicts != 1 {
 		t.Fatalf("winner=%+v conflicts=%d", winner, conflicts)
 	}
-	retry, fresh, err := s.Send(ctx, owner.ID, winner.ChannelID, request, "hello")
-	if err != nil || fresh || retry != winner {
-		t.Fatalf("retry=%+v fresh=%v err=%v", retry, fresh, err)
+	retry, created, err := s.Send(ctx, owner.ID, winner.ChannelID, request, "hello")
+	if err != nil || created != nil || retry != winner {
+		t.Fatalf("retry=%+v created=%v err=%v", retry, created, err)
+	}
+}
+
+// A client applies a message without a read when it knows the previous revision, so a wrong one
+// would hide the message that a concurrent sender stored in between.
+func TestConcurrentSendsFormOneChainOfRevisions(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	channel := uuid.New().String()
+	if _, err := s.Pool.Exec(ctx, "INSERT INTO channels(id,name,kind) VALUES($1,'busy','text')", channel); err != nil {
+		t.Fatal(err)
+	}
+	const senders, each = 8, 10
+	created := make(chan *CreatedMessage, senders*each)
+	var wg sync.WaitGroup
+	for range senders {
+		wg.Go(func() {
+			for range each {
+				_, message, err := s.Send(ctx, owner.ID, channel, uuid.New().String(), "hello")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				created <- message
+			}
+		})
+	}
+	wg.Wait()
+	close(created)
+	next := map[int64]int64{}
+	for message := range created {
+		next[message.PreviousRevision] = message.Revision
+	}
+	revision, length := int64(0), 0
+	for ; next[revision] != 0; length++ {
+		revision = next[revision]
+	}
+	if length != senders*each {
+		t.Fatalf("chain of %d messages, want %d", length, senders*each)
 	}
 }
 
@@ -442,5 +482,46 @@ func TestVoiceResumeRetriesSameReplacementAfterRemovalFailure(t *testing.T) {
 	}
 	if _, err := start(previous.Identity, remove); !errors.Is(err, ErrDenied) {
 		t.Fatalf("completed predecessor was reusable: %v", err)
+	}
+}
+
+func TestEventAccessBatchKeepsOrderAndPrecedence(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	invitation, err := s.Invite(ctx, owner.ID, InvitationOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := func(name string, address netip.Addr) Participant {
+		t.Helper()
+		p, _, err := s.Guest(ctx, name, invitation, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	blocked := netip.MustParseAddr("192.0.2.9")
+	kept, kicked, banned := guest("kept", netip.Addr{}), guest("kicked", netip.Addr{}), guest("banned", blocked)
+	if _, err := s.Moderate(ctx, owner.ID, kicked.ID, Kick, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Moderate(ctx, owner.ID, banned.ID, Ban, true); err != nil {
+		t.Fatal(err)
+	}
+	results, err := s.CheckEventAccesses(ctx, []EventAccess{
+		{kicked, netip.Addr{}},
+		{kept, netip.MustParseAddr("2001:db8::1")},
+		{banned, blocked},
+		{Participant{ID: uuid.New().String()}, netip.Addr{}},
+		{kept, blocked},
+		{owner, netip.Addr{}},
+		{kept, netip.Addr{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []error{ErrKicked, nil, ErrBanned, ErrDenied, ErrIPBlocked, nil, nil}
+	if !slices.Equal(results, want) {
+		t.Fatalf("results = %v, want %v", results, want)
 	}
 }

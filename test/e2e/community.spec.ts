@@ -324,6 +324,26 @@ test("archives a text channel and permanently deletes it for connected clients",
     await join(guest, unique("Archive reader"), code);
     await guest.getByRole("button", { name, exact: true }).click();
     await expect(guest.getByText(message, { exact: true })).toBeVisible();
+
+    await guest.getByRole("button", { name: "general", exact: true }).click();
+    const address = `https://example.com/${randomUUID()}`;
+    await composer.fill(`See ${address}.`);
+    await composer.press("Enter");
+    const unreadChannel = guest.getByRole("button", { name: `${name} ${en.unreadMessages}` });
+    await expect(unreadChannel).toBeVisible();
+    await guest.reload();
+    const reported = guest.waitForResponse((response) => response.url().endsWith("/read"));
+    await unreadChannel.click();
+    await expect(guest.getByRole("link", { name: address, exact: true })).toHaveAttribute(
+      "href",
+      address,
+    );
+    await expect(guest.getByRole("button", { name, exact: true })).toBeVisible();
+    expect((await reported).ok()).toBe(true);
+    await guest.getByRole("button", { name: "general", exact: true }).click();
+    await guest.reload();
+    await expect(guest.getByRole("button", { name, exact: true })).toBeVisible();
+    await guest.getByRole("button", { name, exact: true }).click();
     const denied = await guest.request.post(deletePath, { headers: { Origin: origin }, data: {} });
     expect(denied.status()).toBe(403);
 
@@ -457,7 +477,34 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     );
 
     await drawer.click();
-    await guest.getByRole("button", { name: en.signOut }).click();
+    const accountMenu = guest.getByRole("button", { name: en.account, exact: true });
+    await accountMenu.click();
+    await guest.getByRole("menuitem", { name: en.changePassword }).click();
+    const change = guest.getByRole("dialog", { name: en.changePassword });
+    const newPassword = randomUUID();
+    const fillChange = async (current: string, repeated: string) => {
+      await change.getByLabel(en.currentPassword, { exact: true }).fill(current);
+      await change.getByLabel(en.newPassword, { exact: true }).fill(newPassword);
+      await change.getByLabel(en.repeatPassword, { exact: true }).fill(repeated);
+      await change.getByRole("button", { name: en.changePassword }).click();
+    };
+    await fillChange(password, randomUUID());
+    await expect(change.getByRole("alert")).toHaveText(en.passwordMismatch);
+    await fillChange(randomUUID(), newPassword);
+    await expect(change.getByRole("alert")).toHaveText(en.errorCurrentPassword);
+    await fillChange(password, newPassword);
+    await expect(change.getByRole("status")).toHaveText(en.passwordChanged);
+    await change.getByRole("button", { name: en.close }).click();
+
+    await accountMenu.click();
+    await guest.getByRole("menuitem", { name: en.signOutEverywhere }).click();
+    await Promise.all([
+      guest.waitForResponse(apiResponse("POST", "/api/auth/revoke-sessions", 200)),
+      guest
+        .getByRole("dialog", { name: en.signOutEverywhere })
+        .getByRole("button", { name: en.signOutEverywhere })
+        .click(),
+    ]);
     await expect(guest.getByRole("button", { name: en.staffSignIn })).toBeVisible();
     await guest.reload();
     await drawer.click();
@@ -480,7 +527,7 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     await openTool(page, en.moderation);
     await panel.locator("summary").filter({ hasText: en.provisionModerator }).click();
     await panel.getByLabel(en.username, { exact: true }).fill(username);
-    await panel.getByLabel(en.password, { exact: true }).fill(password);
+    await panel.getByLabel(en.password, { exact: true }).fill(newPassword);
     await panel.getByRole("button", { name: en.create, exact: true }).click();
     const result = panel.getByRole("status").filter({ hasText: en.moderatorAccountVerified });
     await expect(result).toContainText(`${username} · ${en.participant}`);
@@ -667,5 +714,40 @@ test("joins voice muted, switches microphone modes and leaves", async ({ page, b
     await expect(leave).toBeHidden();
   } finally {
     await context.close();
+  }
+});
+
+test("shows muted participants joining and leaving voice without delay", async ({
+  page,
+  browser,
+}) => {
+  await openOwner(page);
+  const code = await inviteGuests(page, 2);
+  const options = { baseURL: new URL(page.url()).origin, locale: "en-US" };
+  const contexts = await Promise.all([browser.newContext(options), browser.newContext(options)]);
+  try {
+    const [watcher, guest] = await Promise.all(contexts.map((context) => context.newPage()));
+    if (!watcher || !guest) throw new Error("The voice pages are missing.");
+    const name = unique("Quick guest");
+    await join(watcher, unique("Voice watcher"), code);
+    await join(guest, name, code);
+    const enter = async (target: Page) => {
+      await target.getByRole("button", { name: "Lounge", exact: true }).click();
+      await expect(target.getByRole("button", { name: en.unmute })).toBeEnabled({
+        timeout: 20_000,
+      });
+    };
+    await enter(watcher);
+    const listed = watcher.locator(".channel-people").getByTitle(name, { exact: true });
+    // LiveKit batches silent participants every 3 seconds. One round could hit the
+    // end of a batch by chance, so several have to be quick.
+    for (let round = 0; round < 4; round++) {
+      await enter(guest);
+      await expect(listed).toBeVisible({ timeout: 1_000 });
+      await guest.getByRole("button", { name: en.leaveVoice }).click();
+      await expect(listed).toBeHidden({ timeout: 1_000 });
+    }
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
   }
 });

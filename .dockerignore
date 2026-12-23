@@ -27,7 +27,3 @@ deploy/data
 **/*.log
 **/coverage
 **/test-results
-
-**/.test-build
-**/.test-tools
-apps/desktop/renderer

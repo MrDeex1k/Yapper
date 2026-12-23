@@ -148,6 +148,12 @@ func (a *CommunityAPI) deleteChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessions, err := a.store.DeleteChannel(r.Context(), p.participant.ID, id)
+	if err == nil {
+		select {
+		case a.purge <- struct{}{}:
+		default:
+		}
+	}
 	if err == nil && a.config.Media != nil {
 		a.config.Media.FinishPendingRemovals(r.Context(), sessions)
 	}
@@ -169,4 +175,5 @@ type currentUser struct {
 	Participant community.Participant `json:"participant"`
 	Account     bool                  `json:"account"`
 	community.Catalog
+	Unread []string `json:"unread"`
 }

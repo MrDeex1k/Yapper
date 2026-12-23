@@ -40,11 +40,11 @@ The diagram shows the architecture for the first private release. HTTP ingress a
 
 Rust and [GPUI](https://gpui.rs/) target Windows and Linux. GPUI renders the desktop interface. Native Rust code handles HTTP, WebSocket, session storage, and media integration. Web and all desktop clients share the versioned server contract and product behavior, including EN/PL copy. Go remains authoritative for application permissions and LiveKit continues to carry voice.
 
-Stage 2 validated a GPUI prototype and Stage 4 built the native client for Windows and Linux. The first private release baseline uses Web on macOS. The native Swift macOS client is implemented in Stage 7 and has its own acceptance checks. The Stage 1 Electron shell is a development reference. See the [desktop verification record](evidence/stage-4-desktop.md) and [macOS verification record](evidence/stage-7-macos.md).
+Stage 2 validated a GPUI prototype and Stage 4 built the native client for Windows and Linux. The first private release baseline uses Web on macOS. The native Swift macOS client is implemented in Stage 7 and has its own acceptance checks. The Stage 1 Electron development shell has been removed. See the [desktop verification record](evidence/stage-4-desktop.md) and [macOS verification record](evidence/stage-7-macos.md).
 
 ## Native mobile direction
 
-[Stage 6](stage-6-mobile-plan.md) uses Kotlin Multiplatform for shared HTTP, event handling, and community state. The Android interface uses Kotlin and Jetpack Compose. The iOS and iPadOS interface uses Swift and SwiftUI. Both use the same versioned server contract as Web and desktop. Platform code owns secure storage, the LiveKit SDK, microphone permission, audio routing, and background call lifecycle. Go remains authoritative for admission and permissions. The macOS target implements the same protocol in Swift. Foundation handles HTTP and event sockets, Keychain stores credentials by origin, and the LiveKit Swift SDK handles media. Apple clients share SwiftUI components and the Swift room adapter. Only the mobile Apple target links the Kotlin framework.
+[Stage 6](plans/stage-6-mobile-plan.md) uses Kotlin Multiplatform for shared HTTP, event handling, and community state. The Android interface uses Kotlin and Jetpack Compose. The iOS and iPadOS interface uses Swift and SwiftUI. Both use the same versioned server contract as Web and desktop. Platform code owns secure storage, the LiveKit SDK, microphone permission, audio routing, and background call lifecycle. Go remains authoritative for admission and permissions. The macOS target implements the same protocol in Swift. Foundation handles HTTP and event sockets, Keychain stores credentials by origin, and the LiveKit Swift SDK handles media. Apple clients share SwiftUI components and the Swift room adapter. Only the mobile Apple target links the Kotlin framework.
 
 ## Terminal client direction
 
@@ -58,9 +58,10 @@ Guests use a server-issued opaque credential and a persistent participant ID. Te
 
 - Browser guest credentials use same-origin secure HttpOnly cookies. Browser storage holds preferences and non-secret UI state, not privileged bearer tokens.
 - GPUI, mobile, and native macOS scope sessions by full server origin and use OS-backed credential storage. They issue application event tickets through the same API as Web. Consult the platform evidence for restart, logout, server switching, and revocation coverage.
-- The Stage 1 Electron shell kept credentials in its main process behind scoped IPC and used a sandboxed and context-isolated renderer. See the [Stage 1 evidence](evidence/stage-1.md) for the tested behavior.
 
 Registered users authenticate with Better Auth. Its JWT plugin issues a short-lived token for Go to verify using JWKS. Validate the configured issuer, intended audience, signature algorithm, expiry, and subject. Fetch keys only from the installation's configured trusted issuer. A token-provided URL must never choose the trust source.
+
+A password change ends every other session of the account. "Sign out everywhere" also ends the current one. Go sees both through the same session check that covers a normal sign-out. AUTH removes expired sessions when it starts and every hour.
 
 Cache JWKS with bounded refresh and planned key overlap during rotation. Unknown keys or invalid tokens fail closed. Established guest chat and voice must continue during AUTH downtime. Valid registered-user tokens may continue within their expiry and cached-key policy; new login and refresh depend on AUTH availability. Test and document these boundaries.
 
@@ -78,17 +79,23 @@ Persist messages before acknowledging delivery or broadcasting committed events.
 
 Go owns installations/settings, participants, account bindings, memberships, invitations, bans, categories, channels, messages, and moderation audit records. AUTH owns accounts, credentials, sessions, and signing-key persistence. Each service owns migrations for its own database and uses its own least-privilege database role.
 
-Use foreign keys and indexes suited to stable message pagination and participant references. Treat invite redemption and usage limits transactionally. Keep presence ephemeral; do not require Redis solely for presence on the initial single-node deployment. Evaluate any LiveKit Redis requirement against the pinned deployment version in Stage 0 and record the outcome.
+Go applies numbered SQL files from `server/internal/community/migrations` in one transaction and records each version in `schema_migrations`. Version 1 is an idempotent baseline, so a database from before numbered migrations upgrades the same way as an empty one. Go refuses a database whose recorded version is newer than the release. Add schema changes as the next numbered file and leave released files unchanged.
+
+Database sessions limit a statement to 10 seconds, a lock wait to 5 seconds, and an idle transaction to 30 seconds. A setting in the connection string takes precedence. An API request has 12 seconds for its database and AUTH work, except the event stream. Go logs statements of 500 ms or longer without their arguments.
+
+Use foreign keys and indexes suited to stable message pagination and participant references. Treat invite redemption and usage limits transactionally. Keep presence ephemeral; do not require Redis solely for presence on the initial single-node deployment. Deleting a text channel removes it from the catalog at once and queues its messages, which a background worker deletes in batches. Reads check that the channel still exists, so queued messages are not returned. Evaluate any LiveKit Redis requirement against the pinned deployment version in Stage 0 and record the outcome.
 
 ## Media admission and moderation
 
 Go checks membership and permissions before issuing a narrowly scoped, short-lived LiveKit grant. Clients never receive a LiveKit server secret. Media identity is tied to the authoritative participant ID, not a user-selected nickname.
 
-Go coordinates kick, ban, room departure, channel archival and deletion, and forced mute with LiveKit. Moderation changes and voice grant invalidations commit together. Go closes affected signaling connections, removes the corresponding LiveKit identities, and retries incomplete removals. Deleting a voice channel moves its current grants to the pending-removal table in the same transaction. That table keeps the original room and participant identifiers independently of the live catalog. A forced-muted identity can obtain a fresh subscribe-only grant. Lifting the mute revokes that grant so the next join receives current publication permissions. Self-hosted LiveKit can still accept valid tokens at its private port, so all public signaling must pass the Go gate.
+Go coordinates kick, ban, room departure, channel archival and deletion, and forced mute with LiveKit. Moderation changes and voice grant invalidations commit together. Go closes affected signaling connections, removes the corresponding LiveKit identities, and retries incomplete removals. LiveKit may leave a removal unanswered while it cleans up the same participant, so Go also accepts the participant's absence as a completed removal. Deleting a voice channel moves its current grants to the pending-removal table in the same transaction. That table keeps the original room and participant identifiers independently of the live catalog. A forced-muted identity can obtain a fresh subscribe-only grant. Lifting the mute revokes that grant so the next join receives current publication permissions. Self-hosted LiveKit can still accept valid tokens at its private port, so all public signaling must pass the Go gate.
+
+LiveKit sends the joins and departures of participants who publish nothing in batches every 3 seconds, with no setting for that interval. After each admitted signaling connection, Go waits until the participant is active, then flips the unused metrics permission and keeps the others LiveKit already holds. It skips participants already marked as publishers. LiveKit broadcasts that change at once. If the participant may publish and its publishing transport is connected, LiveKit also announces its departure without the batch delay. Departures of forced-muted participants can still take up to 3 seconds to appear. The departure part relies on LiveKit 1.14.1 internals, so run the Web E2E voice tests when upgrading LiveKit.
 
 Go stores the latest verified guest address for optional IP blocking. The ingress reconstructs that address from the actual connection. A block supplements credential bans and applies to new and existing guest connections from the address. IP addresses stay out of the participant and audit responses. Live WebSocket connections check current membership and kick generation. Role changes take effect at the permission check regardless of token issue time.
 
-Chat history is stored in PostgreSQL and transported by the application protocol, not treated as durable LiveKit room data. Audio is not recorded. The Web client serializes active room replacement, and every leave identifies its own grant. A network recovery request can replace its previous grant only while it is still current and unrevoked. PostgreSQL tracks pending LiveKit removals so a replacement grant does not start voice alongside a stale session.
+Chat history is stored in PostgreSQL and transported by the application protocol, not treated as durable LiveKit room data. Audio is not recorded. The Web client serializes active room replacement, and every leave identifies its own grant. A channel change sends no leave, because the new grant revokes the earlier identity; the client releases that identity itself only when no grant arrives. A network recovery request can replace its previous grant only while it is still current and unrevoked. PostgreSQL tracks pending LiveKit removals so a replacement grant does not start voice alongside a stale session.
 
 GPUI uses the LiveKit Rust SDK with signaling through Go. The [desktop verification record](evidence/stage-4-desktop.md) records verified behavior and remaining platform checks. Android and Swift use bearer media grants through the same Go gate. See the [signaling contract](contracts.md#voice-switching-and-recovery).
 
@@ -97,10 +104,10 @@ GPUI uses the LiveKit Rust SDK with signaling through Go. The [desktop verificat
 These checks are tracked in the stage evidence. Refer to [Validation](validation.md) for outstanding release gates.
 
 1. Pin the Elysia 2 release line, Bun, Better Auth, and JWT/JWKS integration. Run login, expiry, rotation, and revocation tests.
-2. Stage 1 covered guest credential persistence and registered login in Web, and guest credential persistence in the Electron development shell. Verify both flows in Web and on the Windows and Linux GPUI packages before the first private release.
+2. Stage 1 covered guest credential persistence and registered login in Web, and guest credential persistence in the Electron development shell, since removed. Verify both flows in Web and on the Windows and Linux GPUI packages before the first private release.
 3. Demonstrate enforceable media moderation with self-hosted LiveKit.
 4. Validate mobile browser devices, reconnect, and foreground audio on real devices.
-5. The repository uses the Oxlint JS plugin for `@shadcn/lint`, Bun fmt for supported files, and standalone Oxfmt for `.astro` source. See the [development checks](development.md#javascript-and-typescript-quality).
+5. The repository uses `bun lint` with the `@shadcn/lint` JS plugin, Bun fmt for supported files, and standalone Oxfmt for `.astro` source. See the [development checks](development.md#javascript-and-typescript-quality).
 
 Record the failing behavior, evidence, and proposed alternative when an implementation blocker requires changing an approved technology.
 

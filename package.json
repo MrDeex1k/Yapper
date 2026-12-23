@@ -6,41 +6,41 @@
   "scripts": {
     "dev": "node --env-file=.env scripts/dev.ts",
     "build": "node scripts/tasks.ts build",
-    "test": "node scripts/tasks.ts test",
+    "test": "pnpm test:scripts && node scripts/tasks.ts test",
     "typecheck": "pnpm typecheck:scripts && node scripts/tasks.ts typecheck",
-    "typecheck:scripts": "tsc -p tsconfig.scripts.json",
-    "lint": "oxlint --deny-warnings .",
+    "typecheck:scripts": "bun check --no-script -p tsconfig.scripts.json",
+    "lint": "bun lint --deny-warnings .",
     "format": "bun fmt --flavor oxfmt . && oxfmt -c oxfmt.astro.json \"apps/landing/**/*.astro\"",
     "format:check": "bun fmt --flavor oxfmt --check . && oxfmt -c oxfmt.astro.json --check \"apps/landing/**/*.astro\"",
     "check": "pnpm format:check && pnpm lint && pnpm check:api && pnpm typecheck && pnpm test && pnpm build",
+    "check:full": "node scripts/check-full.ts",
     "test:integration": "bun --env-file=.env apps/auth/test/integration.ts && pnpm test:server",
     "ops": "node scripts/operations.ts",
     "setup:dev": "node scripts/setup-dev.ts",
     "migrate:auth": "bun --env-file=.env apps/auth/src/migrate.ts",
+    "test:scripts": "node --test \"scripts/*.test.ts\"",
     "test:server": "node --env-file=.env scripts/test-server.ts",
     "generate:api": "node scripts/check-contract.ts --write",
     "check:api": "node scripts/check-contract.ts",
     "test:containers": "node --env-file=.env scripts/test-containers.ts",
     "migrate:server": "node --env-file=.env scripts/migrate-server.ts",
-    "test:desktop": "node scripts/test-desktop.ts",
     "test:e2e": "node --env-file=.env test/e2e/run.ts",
     "test:turn": "node scripts/test-turn.ts"
   },
   "devDependencies": {
     "@astrojs/compiler-rs": "0.6.0",
-    "@electron/packager": "20.3.1",
-    "@playwright/test": "npm:flashwright-test@1.64.1-flashwright.14",
+    "@playwright/test": "npm:flashwright-test@1.64.1-flashwright.19",
     "@shadcn/lint": "0.2.5",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
-    "turbo": "2.11.14",
-    "typescript": "7.0.2"
+    "ajv": "8.20.0",
+    "oxfmt": "0.84.0",
+    "turbo": "2.11.17",
+    "typescript": "7.1.2"
   },
   "engines": {
-    "node": ">=26.15.0 <27",
-    "pnpm": "12.29.0"
+    "node": ">=26.15.1 <27",
+    "pnpm": "12.30.1"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }

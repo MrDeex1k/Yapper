@@ -14,7 +14,9 @@ use crate::{
     api::{Error, Installation, Membership, Server, Session, Storage},
     copy::{Label, Language},
     field::{Field, safe_text},
-    read_event, shortcut_view,
+    read_event,
+    settings::Settings,
+    shortcut_view,
     shortcuts::{Shortcut, Shortcuts},
 };
 
@@ -25,20 +27,33 @@ pub(crate) struct Joined {
     pub storage: Storage,
 }
 
+/// What the launcher does with the address that it starts with.
+pub(crate) enum Opening {
+    Connect(String),
+    Edit(String),
+}
+
 pub(crate) async fn launch(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
-    language: &mut Language,
+    settings: &mut Settings,
     shortcuts: &mut Shortcuts,
-    address: String,
+    opening: Opening,
     staff: bool,
 ) -> io::Result<Option<Joined>> {
+    let (address, connect) = match opening {
+        Opening::Connect(address) => (address, true),
+        Opening::Edit(address) => (address, false),
+    };
     let mut model = Launcher {
         address: Field::with_text(address),
         staff,
         ..Launcher::default()
     };
-    let result = interact(terminal, input, language, shortcuts, &mut model).await;
+    if connect {
+        model.submit();
+    }
+    let result = interact(terminal, input, settings, shortcuts, &mut model).await;
     if !matches!(result, Ok(Some(_))) {
         model.close().await;
     }
@@ -48,21 +63,24 @@ pub(crate) async fn launch(
 async fn interact(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
-    language: &mut Language,
+    settings: &mut Settings,
     shortcuts: &mut Shortcuts,
     model: &mut Launcher,
 ) -> io::Result<Option<Joined>> {
     loop {
-        terminal.draw(|frame| model.draw(frame, *language, shortcuts))?;
+        terminal.draw(|frame| model.draw(frame, settings.language, shortcuts))?;
         tokio::select! {
             event = read_event(input, InputMode::Normal) => match event? {
                 None => break,
                 Some(Event::Key(key)) if key.code == shortcut_view::SETTINGS_KEY => {
-                    if !shortcut_view::edit(terminal, input, shortcuts, *language).await? {
+                    if !shortcut_view::edit(terminal, input, shortcuts, settings.language).await? {
                         break;
                     }
                 }
-                Some(Event::Key(key)) if key.code == KeyCode::F(1) => language.switch(),
+                Some(Event::Key(key)) if key.code == KeyCode::F(1) => settings.switch_language(),
+                Some(Event::Key(key)) if key.code == KeyCode::Esc && model.is_connecting() => {
+                    model.stop_connecting();
+                }
                 Some(event) if model.job.is_none() => model.input(event).await,
                 _ => {}
             },
@@ -84,7 +102,7 @@ async fn interact(
                         Err(error) => {
                             model.invite = Field::default();
                             model.notice = Some(error);
-                            if matches!(error, Error::Denied | Error::Blocked) {
+                            if matches!(error, Error::Denied | Error::Banned | Error::AddressBlocked) {
                                 model.server = Some((session.server.clone(), installation));
                                 model.pending = None;
                                 if session.is_account() {
@@ -149,6 +167,17 @@ impl Launcher {
             }
         }
         self.discard_pending().await;
+    }
+
+    /// Returns whether the launcher is still opening the entered address.
+    fn is_connecting(&self) -> bool {
+        self.job.is_some() && self.server.is_none() && self.pending.is_none()
+    }
+
+    fn stop_connecting(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.abort();
+        }
     }
 
     async fn discard_pending(&mut self) {
@@ -258,17 +287,35 @@ impl Launcher {
             let staff = self.staff;
             let address = self.address.text.clone();
             self.job = Some(tokio::spawn(async move {
-                let (server, installation) = Server::connect(&address).await?;
+                let server = Server::open(&address)?;
                 if staff {
+                    let installation = server.installation().await?;
                     return Ok(Outcome::Form {
                         server,
                         installation,
                         notice: None,
                     });
                 }
-                let notice = match server.restore().await {
-                    Ok(Some(session)) => {
-                        return Ok(finish(session, installation, Storage::Remember).await);
+                let entering = async {
+                    Ok(match server.restore().await {
+                        Ok(Some(session)) => {
+                            let membership = session.membership().await;
+                            Ok(Some((session, membership)))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(error) => Err(error),
+                    })
+                };
+                // An unavailable server ends both, so its error does not wait for the guest.
+                let (installation, entered) = tokio::try_join!(server.installation(), entering)?;
+                let notice = match entered {
+                    Ok(Some((session, membership))) => {
+                        return Ok(Outcome::Membership {
+                            session,
+                            installation,
+                            storage: Storage::Remember,
+                            membership,
+                        });
                     }
                     Ok(None) => None,
                     Err(Error::Vault) => Some(Error::Vault),
@@ -310,7 +357,9 @@ impl Launcher {
             ("F1".to_owned(), lang.label(Label::SwitchLanguage)),
             ("F2".to_owned(), settings),
         ]);
-        if self.job.is_none() && (self.server.is_some() || self.pending.is_some()) {
+        if self.is_connecting()
+            || self.job.is_none() && (self.server.is_some() || self.pending.is_some())
+        {
             entries.push(("Esc".to_owned(), lang.label(Label::Back)));
         }
         entries.push(("Ctrl+C".to_owned(), lang.shortcut(Shortcut::Quit)));

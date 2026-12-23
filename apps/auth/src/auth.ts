@@ -3,7 +3,9 @@ import { betterAuth } from "better-auth";
 import { jwt, username } from "better-auth/plugins";
 import type { Jwk } from "better-auth/plugins/jwt";
 import type { Pool } from "pg";
+import { accountSecurity } from "./account";
 import type { AuthConfig } from "./config";
+import { rollback } from "./database";
 
 export const signingKeyLifetimeSeconds = 30 * 24 * 60 * 60;
 const signingKeyGraceSeconds = 10 * 60;
@@ -23,6 +25,7 @@ export function createAuth(config: AuthConfig, database: Pool) {
     session: { expiresIn: 60 * 60 * 24, updateAge: 60 * 60 },
     plugins: [
       username({ maxUsernameLength: 32 }),
+      accountSecurity(database),
       jwt({
         adapter: {
           // The default adapter reads a bounded page before filtering expired keys.
@@ -67,7 +70,7 @@ export function createAuth(config: AuthConfig, database: Pool) {
               await connection.query("COMMIT");
               return key;
             } catch (error) {
-              await connection.query("ROLLBACK");
+              await rollback(connection);
               throw error;
             } finally {
               connection.release();

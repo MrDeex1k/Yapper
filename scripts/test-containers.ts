@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import type { components } from "../packages/api/src/generated.ts";
+import { checkResponse, contractCoverage } from "./api-contract.ts";
 type Schemas = components["schemas"];
 type Guest = { id: string; cookie: string };
 type SmokeState = { channel: string; guest: Guest };
@@ -23,8 +24,9 @@ const call = async <T = Record<string, unknown>>(
   path: string,
   { body, cookie, token, clientIpHeader, method }: RequestOptions = {},
 ) => {
+  const verb = method ?? (body === undefined ? "GET" : "POST");
   const response = await fetch(base + path, {
-    method: method ?? (body === undefined ? "GET" : "POST"),
+    method: verb,
     headers: {
       Origin: base,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -41,6 +43,7 @@ const call = async <T = Record<string, unknown>>(
   } catch {
     data = null;
   }
+  checkResponse(verb, path, response.status, data);
   return {
     response,
     get data(): T {
@@ -507,11 +510,11 @@ for (const nickname of ["Guest One", "Guest Two"]) {
       .map((c) => c.split(";")[0])
       .join("; "),
   });
-  expect(
-    (await call("/api/v1/guests", { body: { nickname: "replay", invitation } })).response.status,
-    403,
-    "invite replay",
-  );
+  const replay = await call<Schemas["Error"]>("/api/v1/guests", {
+    body: { nickname: "replay", invitation },
+  });
+  expect(replay.response.status, 403, "invite replay");
+  expect(replay.data.code, "invalid_invitation", "invite replay code");
 }
 const [firstGuest, secondGuest] = guests;
 assert(firstGuest && secondGuest, "Two admitted guests are required");
@@ -671,16 +674,21 @@ expect(
   200,
   "archive channel",
 );
-expect(
-  (
-    await call(`/api/v1/channels/${added.id}/messages`, {
-      body: { requestId: randomUUID(), body: "Blocked" },
-      cookie: firstGuest.cookie,
-    })
-  ).response.status,
-  403,
-  "reject archived write",
-);
+const archivedWrite = await call<Schemas["Error"]>(`/api/v1/channels/${added.id}/messages`, {
+  body: { requestId: randomUUID(), body: "Blocked" },
+  cookie: firstGuest.cookie,
+});
+expect(archivedWrite.response.status, 403, "reject archived write");
+expect(archivedWrite.data.code, "channel_archived", "archived write code");
+for (const [label, path, body] of [
+  ["rename category", `/api/v1/categories/${category.id}`, { name: "Community team" }],
+  ["move category", `/api/v1/categories/${category.id}/move`, { direction: -1 }],
+  ["rename channel", `/api/v1/channels/${channel}`, { name: "general" }],
+  ["move channel", `/api/v1/channels/${channel}/move`, { direction: 1 }],
+  ["delete channel", `/api/v1/channels/${added.id}/delete`, {}],
+] as const) {
+  expect((await call(path, { body, token })).response.status, 200, label);
+}
 console.info(
   "PASS: authorized category and channel writes, preserved default channel, read-only archival.",
 );
@@ -701,6 +709,21 @@ const history = (
   })
 ).data.messages;
 expect(history.length, 1, "shared history");
+const unreadChannels = async (cookie: string) =>
+  (await call<Schemas["Me"]>("/api/v1/me", { cookie })).data.unread;
+assert.deepEqual(await unreadChannels(firstGuest.cookie), [], "own message stays read");
+assert.deepEqual(await unreadChannels(secondGuest.cookie), [channel], "unread for others");
+expect(
+  (
+    await call(`/api/v1/channels/${channel}/read`, {
+      body: { sequence: history[0]!.sequence },
+      cookie: secondGuest.cookie,
+    })
+  ).response.status,
+  200,
+  "mark channel read",
+);
+assert.deepEqual(await unreadChannels(secondGuest.cookie), [], "read position");
 expect(
   (await call<Schemas["Me"]>("/api/v1/me", { cookie: firstGuest.cookie })).data.participant.id,
   firstGuest.id,
@@ -734,14 +757,25 @@ expect(
   409,
   "owner account cannot be rebound",
 );
-const moderatorLogin = await call("/api/auth/sign-in/username", { body: moderatorCredentials });
-expect(moderatorLogin.response.status, 200, "moderator login");
-const moderatorCookie = moderatorLogin.response.headers
-  .getSetCookie()
-  .map((c) => c.split(";")[0])
-  .join("; ");
-const modToken = (await call<{ token: string }>("/api/auth/token", { cookie: moderatorCookie }))
-  .data.token;
+const attemptSignIn = async (credentials: Schemas["ModeratorInput"]) => {
+  // AUTH allows three sign-ins per ten seconds from one address.
+  for (let attempt = 0; ; attempt++) {
+    const login = await call("/api/auth/sign-in/username", { body: credentials });
+    if (login.response.status !== 429 || attempt === 2) return login;
+    const wait = Number(login.response.headers.get("X-Retry-After")) || 10;
+    await new Promise((done) => setTimeout(done, wait * 1000));
+  }
+};
+const signIn = async (credentials: Schemas["ModeratorInput"]) => {
+  const login = await attemptSignIn(credentials);
+  expect(login.response.status, 200, `login of ${credentials.username}`);
+  const cookie = login.response.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
+  return (await call<{ token: string }>("/api/auth/token", { cookie })).data.token;
+};
+let modToken = await signIn(moderatorCredentials);
 const mod = (await call<Schemas["Me"]>("/api/v1/me", { token: modToken })).data.participant;
 expect(mod.role, "moderator", "moderator binding");
 const moderate = (id: string, body: Schemas["ModerationAction"], authToken: string) =>
@@ -751,21 +785,36 @@ expect(
   403,
   "moderator protection of owner",
 );
+const resetPath = `/api/v1/participants/${mod.id}/password`;
+const changedPassword = randomBytes(24).toString("hex");
+expect(
+  (await call(resetPath, { body: { password: changedPassword }, token: modToken })).response.status,
+  403,
+  "moderator cannot reset a password",
+);
+expect(
+  (await call(resetPath, { body: { password: changedPassword }, token })).response.status,
+  200,
+  "owner reset a moderator password",
+);
+expect(
+  (await call("/api/v1/me", { token: modToken })).response.status,
+  403,
+  "a password reset ends open sessions",
+);
+expect(
+  (await attemptSignIn(moderatorCredentials)).response.status,
+  401,
+  "former moderator password",
+);
+modToken = await signIn({ ...moderatorCredentials, password: changedPassword });
 const eligible = { username: "smokerolecandidate", password };
 expect(
   (await call(provision, { body: eligible, token })).response.status,
   200,
   "provision role candidate",
 );
-const candidateLogin = await call("/api/auth/sign-in/username", { body: eligible });
-expect(candidateLogin.response.status, 200, "role candidate login");
-const candidateCookie = candidateLogin.response.headers
-  .getSetCookie()
-  .map((c) => c.split(";")[0])
-  .join("; ");
-const candidateToken = (
-  await call<{ token: string }>("/api/auth/token", { cookie: candidateCookie })
-).data.token;
+const candidateToken = await signIn(eligible);
 const candidate = (await call<Schemas["Me"]>("/api/v1/me", { token: candidateToken })).data
   .participant;
 expect(
@@ -825,6 +874,21 @@ try {
 } finally {
   voiceSocket.close();
 }
+const guestVoice = await call<Schemas["VoiceGrant"]>("/api/v1/voice/grant", {
+  body: { channelId: voiceChannel.id },
+  cookie: secondGuest.cookie,
+});
+expect(guestVoice.response.status, 201, "guest voice grant");
+expect(
+  (
+    await call(`/api/v1/participants/${secondGuest.id}/remove-from-voice`, {
+      body: { channelId: voiceChannel.id, mediaIdentity: guestVoice.data.identity },
+      token,
+    })
+  ).response.status,
+  200,
+  "owner removes a guest from voice",
+);
 // Event tickets expire after 10 seconds, so issue this one only when its socket opens.
 const issued = await call<{ ticket: string }>("/api/v1/events/ticket", {
   body: {},
@@ -960,6 +1024,11 @@ expect(
   0,
   "disable retention",
 );
+expect(
+  (await call<Schemas["MessageRetention"]>("/api/v1/message-retention", { token })).data.days,
+  0,
+  "read retention",
+);
 console.info(
   "PASS: timeline, send retry after edit, owner retention and moderator deletion with durable reconciliation.",
 );
@@ -1067,6 +1136,9 @@ await writeFile(".tmp/container-smoke-state.json", JSON.stringify({ channel, gue
 if (process.argv.includes("--verify-internal-tls")) {
   verifyInternalTls();
 }
+const coverage = contractCoverage();
+assert.deepEqual(coverage.missing, [], "Every API operation needs a checked success");
+console.info(`PASS: ${coverage.checked} API operations match the contract.`);
 console.info(
   "PASS: complete container setup/login, two guest identities, invitations, shared durable chat, concurrent retry deduplication, ban, revoked JWT and private ingress.",
 );

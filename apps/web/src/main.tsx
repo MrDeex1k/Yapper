@@ -5,10 +5,10 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   RouterProvider,
   createMemoryHistory,
@@ -16,36 +16,33 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import {
-  ArrowRight,
-  ChevronDown,
-  Hash,
-  LogOut,
-  MicOff,
-  Send,
-  Server,
-  Settings,
-  Volume2,
-} from "lucide-react";
+import { ArrowRight, ChevronDown, Hash, MicOff, Server, Settings, Volume2 } from "lucide-react";
 import { Button, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CommunityState, CurrentUser } from "@yapper/api";
-import { api, APIError, logout, restoreAccount } from "./api";
+import {
+  accountExpired,
+  api,
+  APIError,
+  logout,
+  logoutEverywhere,
+  observeExpiry,
+  restoreAccount,
+} from "./api";
 import { useConversation } from "./use-conversation";
 import { useVoice } from "./use-voice";
 import { VoicePanel } from "./voice-panel";
 import { errorText } from "./errors";
-import { CatalogPanel, groupedChannels } from "./catalog-panel";
-import { ModerationPanel, isStaff } from "./moderation-panel";
 import { MessageHistory } from "./message-history";
-import { AdmissionPanel } from "./admission-panel";
+import { MessageComposer, createDrafts } from "./message-composer";
+import { groupedChannels, isStaff, type ModerationNotice, type StaffPanel } from "./staff";
 import {
+  AccountMenu,
   CategoryRowMenu,
   ChannelRowMenu,
-  RolesPanel,
   MemberMenu,
-  type ModerationNotice,
-} from "./server-actions";
+  StaffPanels,
+} from "./staff-tools";
 import { AccountFields, StaffSignIn } from "./staff-sign-in";
 import brandIcon from "./assets/yapper-icon.jpg";
 import "./style.css";
@@ -69,12 +66,12 @@ function Brand() {
 }
 
 function App() {
+  const expired = useSyncExternalStore(observeExpiry, accountExpired);
   const [locale, setLocale] = useState(initialLocale);
   const [state, setState] = useState<CommunityState | null>(null);
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
-  const [needsServer, setNeedsServer] = useState(false);
   const t = messages[locale];
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -88,18 +85,14 @@ function App() {
     let active = true;
     void (async () => {
       try {
-        if (window.yapperDesktop && !(await window.yapperDesktop.getServer())) {
-          if (active) {
-            setNeedsServer(true);
-            setLoading(false);
-          }
-          return;
-        }
+        const restored = restoreAccount();
+        // A server that is not set up yet has no account to restore, so its answer decides first.
+        restored.catch(() => undefined);
         const next = await api.state();
         if (!active) return;
         setState(next);
         if (next.configured) {
-          await restoreAccount();
+          await restored;
           try {
             const me = await api.me();
             if (active) setUser(me);
@@ -118,8 +111,9 @@ function App() {
     };
   }, []);
   async function enter() {
-    setUser(await api.me());
-    setState(await api.state());
+    const [nextUser, nextState] = await Promise.all([api.me(), api.state()]);
+    setUser(nextUser);
+    setState(nextState);
   }
   const language = (
     <label className="locale-switch">
@@ -134,51 +128,19 @@ function App() {
       </select>
     </label>
   );
-  if (needsServer)
-    return (
-      <div className="entry-shell">
-        <header className="entry-header">
-          <Brand />
-          {language}
-        </header>
-        <main className="entry-main">
-          <section className="entry-content">
-            <h1>{t.chooseServer}</h1>
-            <p className="description">{t.serverAddressHint}</p>
-            <form
-              className="entry-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const form = new FormData(event.currentTarget);
-                void window.yapperDesktop
-                  ?.setServer(String(form.get("address") ?? ""))
-                  .then(() => location.reload())
-                  .catch(setError);
-              }}
-            >
-              <label>
-                {t.serverAddress}
-                <Input name="address" required maxLength={2048} placeholder="voice.example.com" />
-              </label>
-              {error !== null && (
-                <p className="error-message" role="alert">
-                  {t.errorInvalid}
-                </p>
-              )}
-              <Button type="submit">
-                {t.connectServer}
-                <ArrowRight size={18} />
-              </Button>
-            </form>
-          </section>
-        </main>
-      </div>
-    );
   if (loading)
     return (
       <main className="loading-screen">
         <Brand />
         <output>{t.loading}</output>
+      </main>
+    );
+  if (expired)
+    return (
+      <main className="loading-screen">
+        <Brand />
+        <p role="alert">{t.sessionExpired}</p>
+        <Button onClick={() => location.reload()}>{t.reconnect}</Button>
       </main>
     );
   if (user && state)
@@ -195,6 +157,10 @@ function App() {
         }
         onSignOut={async () => {
           await logout();
+          setUser(null);
+        }}
+        onSignOutEverywhere={async () => {
+          await logoutEverywhere();
           setUser(null);
         }}
       />
@@ -295,7 +261,7 @@ function Entry({
             </span>
             <div className="entry-server-details">
               <strong>{state.name}</strong>
-              {!window.yapperDesktop && <span>{location.origin}</span>}
+              <span>{location.origin}</span>
             </div>
           </div>
         </aside>
@@ -370,8 +336,6 @@ function EntryFields({ state, locale }: { state: CommunityState; locale: Locale 
   );
 }
 
-type ConversationPanel = "admission" | "catalog" | "moderation" | "roles";
-
 function Conversation({
   user: initialUser,
   state,
@@ -379,6 +343,7 @@ function Conversation({
   language,
   onStaffSignIn,
   onSignOut,
+  onSignOutEverywhere,
   onAdmissionChange,
 }: {
   user: CurrentUser;
@@ -387,12 +352,12 @@ function Conversation({
   language: React.ReactNode;
   onStaffSignIn: (user: CurrentUser) => void;
   onSignOut: () => Promise<void>;
+  onSignOutEverywhere: () => Promise<void>;
   onAdmissionChange: (openAdmission: boolean) => void;
 }) {
   const t = messages[locale];
   const [user, setUser] = useState(initialUser);
-  const [queryClient] = useState(() => new QueryClient());
-  useEffect(() => () => queryClient.clear(), [queryClient]);
+  const [drafts] = useState(() => createDrafts(initialUser.participant.id));
   const textChannels = user.channels.filter((c) => c.kind === "text");
   const { channel: requestedChannelId } = workspaceRoute.useSearch();
   const navigate = workspaceRoute.useNavigate();
@@ -416,15 +381,20 @@ function Conversation({
       if (!signal?.aborted && revision > appliedRevision.current) {
         appliedRevision.current = revision;
         setUser(next);
+        return next;
       }
     } catch (error) {
       if (revision > appliedRevision.current) throw error;
     }
   }, []);
-  const conversation = useConversation(channelId, refreshCommunity);
-  const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
+  const conversation = useConversation(channelId, initialUser.participant.id, refreshCommunity);
+  const voice = useVoice(
+    user.participant.micMuted,
+    conversation.status === "kicked",
+    () => !drafts.hasUnsaved() || window.confirm(t.reloadWithDrafts),
+  );
   const [error, setError] = useState<unknown>(null);
-  const [panel, setPanel] = useState<ConversationPanel | null>(null);
+  const [panel, setPanel] = useState<StaffPanel | null>(null);
   const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
   const [channelsOpen, setChannelsOpen] = useState(false);
@@ -447,7 +417,7 @@ function Conversation({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [channelsOpen, closeChannels]);
-  function togglePanel(next: ConversationPanel) {
+  function togglePanel(next: StaffPanel) {
     closeChannels();
     setModerationTarget((target) => ({ ...target, id: "" }));
     setPanel((visible) => (visible === next ? null : next));
@@ -460,14 +430,14 @@ function Conversation({
       document.getElementById("server-tools-toggle")?.focus();
     }
   }
-  function moderate(target: string) {
+  const moderate = useCallback((target: string) => {
     setModerationTarget((previous) => ({ id: target, request: previous.request + 1 }));
     setPanel("moderation");
-  }
-  function updateModerationNotice(notice: ModerationNotice | null) {
+  }, []);
+  const updateModerationNotice = useCallback((notice: ModerationNotice | null) => {
     if (notice === null) setError(null);
     setModerationNotice(notice);
-  }
+  }, []);
   function switchChannel(nextChannelId: string) {
     closeChannels();
     if (nextChannelId === channelId) return;
@@ -509,6 +479,7 @@ function Conversation({
         state={state}
         locale={locale}
         channelId={channelId}
+        unread={conversation.unread}
         voice={voice}
         onChannel={switchChannel}
         onClose={closeChannels}
@@ -524,12 +495,19 @@ function Conversation({
         locale={locale}
         language={language}
         onStaffSignIn={onStaffSignIn}
-        onSignOut={onSignOut}
+        onSignOut={async () => {
+          await onSignOut();
+          drafts.clear();
+        }}
+        onSignOutEverywhere={async () => {
+          await onSignOutEverywhere();
+          drafts.clear();
+        }}
         onError={setError}
       />
       <main className="conversation">
-        <QueryClientProvider client={queryClient}>
-          <ConversationPanels
+        {isStaff(user.participant) && (
+          <StaffPanels
             panel={panel}
             user={user}
             openAdmission={state.openAdmission}
@@ -540,7 +518,7 @@ function Conversation({
             moderationTarget={moderationTarget}
             memberRevision={conversation.memberRevision}
           />
-        </QueryClientProvider>
+        )}
         <MessageHistory
           key={channelId}
           items={conversation.messages}
@@ -554,6 +532,7 @@ function Conversation({
           locked={conversation.status === "kicked"}
           user={user}
           locale={locale}
+          drafts={drafts}
           onModerate={moderate}
           onModerationError={setError}
           onModerationNotice={updateModerationNotice}
@@ -572,7 +551,8 @@ function Conversation({
               channelId={channelId}
               name={selectedTextChannel.name}
               locale={locale}
-              onSent={conversation.refresh}
+              drafts={drafts}
+              onSent={conversation.sent}
               disabled={conversation.status === "kicked"}
             />
           )}
@@ -609,145 +589,6 @@ function ConnectionStatus({
   );
 }
 
-function ConversationPanels({
-  panel,
-  user,
-  locale,
-  openAdmission,
-  onAdmissionChange,
-  onCatalogChange,
-  onClose,
-  moderationTarget,
-  memberRevision,
-}: {
-  panel: ConversationPanel | null;
-  user: CurrentUser;
-  locale: Locale;
-  openAdmission: boolean;
-  onAdmissionChange: (open: boolean) => void;
-  onCatalogChange: () => Promise<void>;
-  onClose: () => void;
-  moderationTarget: { id: string; request: number };
-  memberRevision: number;
-}) {
-  if (panel === "moderation" && isStaff(user.participant)) {
-    return (
-      <ModerationPanel
-        actor={user.participant}
-        target={moderationTarget}
-        revision={memberRevision}
-        locale={locale}
-        onClose={onClose}
-      />
-    );
-  }
-  const owner = user.participant.role === "owner";
-  if (panel === "roles" && owner) {
-    return (
-      <RolesPanel
-        actorId={user.participant.id}
-        revision={memberRevision}
-        locale={locale}
-        onClose={onClose}
-      />
-    );
-  }
-  if (panel === "admission" && owner)
-    return (
-      <AdmissionPanel
-        openAdmission={openAdmission}
-        locale={locale}
-        onAdmissionChange={onAdmissionChange}
-        onClose={onClose}
-      />
-    );
-  if (panel === "catalog" && isStaff(user.participant))
-    return (
-      <CatalogPanel
-        catalog={user}
-        canDelete={owner}
-        locale={locale}
-        onChanged={onCatalogChange}
-        onClose={onClose}
-      />
-    );
-  return null;
-}
-
-function MessageComposer({
-  channelId,
-  name,
-  locale,
-  onSent,
-  disabled,
-}: {
-  channelId: string;
-  name: string;
-  locale: Locale;
-  onSent: (channelId: string) => void;
-  disabled: boolean;
-}) {
-  const t = messages[locale];
-  const [draft, setDraft] = useState("");
-  const [pending, setPending] = useState<{ requestId: string; body: string } | null>(null);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  async function send(event: FormEvent) {
-    event.preventDefault();
-    if (disabled || sending || !draft.trim()) return;
-    const input =
-      pending && pending.body === draft.trim()
-        ? pending
-        : { requestId: crypto.randomUUID(), body: draft.trim() };
-    setPending(input);
-    setSending(true);
-    setError(null);
-    try {
-      await api.send(channelId, input);
-      onSent(channelId);
-      setDraft("");
-      setPending(null);
-    } catch (e) {
-      setError(e);
-    } finally {
-      setSending(false);
-    }
-  }
-  return (
-    <>
-      {error !== null && (
-        <p className="error-message" role="alert">
-          {errorText(error, locale)}
-        </p>
-      )}
-      <form className="composer" onSubmit={(event) => void send(event)}>
-        <textarea
-          aria-label={t.messagePlaceholder}
-          placeholder={`${t.messagePlaceholder} #${name}`}
-          value={draft}
-          maxLength={2000}
-          rows={2}
-          disabled={disabled || sending}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void send(event);
-            }
-          }}
-        />
-        <Button
-          type="submit"
-          size="icon"
-          disabled={disabled || sending || !draft.trim()}
-          aria-label={sending ? t.sending : pending ? t.retrySend : t.send}
-        >
-          <Send size={19} />
-        </Button>
-      </form>
-    </>
-  );
-}
 function openRowActions(event: React.MouseEvent<HTMLElement>) {
   const trigger = event.currentTarget.querySelector<HTMLButtonElement>(".row-actions-trigger");
   if (!trigger) return;
@@ -762,6 +603,7 @@ function ConversationSidebar({
   state,
   locale,
   channelId,
+  unread,
   voice,
   onChannel,
   onClose,
@@ -777,13 +619,14 @@ function ConversationSidebar({
   state: CommunityState;
   locale: Locale;
   channelId: string;
+  unread: ReadonlySet<string>;
   voice: ReturnType<typeof useVoice>;
   onChannel: (channelId: string) => void;
   onClose: () => void;
-  panel: ConversationPanel | null;
+  panel: StaffPanel | null;
   kicked: boolean;
-  onPanel: (panel: ConversationPanel) => void;
-  onChanged: () => Promise<void>;
+  onPanel: (panel: StaffPanel) => void;
+  onChanged: () => Promise<unknown>;
   onError: (error: unknown) => void;
   onModerationNotice: (notice: ModerationNotice | null) => void;
 }) {
@@ -791,7 +634,7 @@ function ConversationSidebar({
   const toolsRef = useRef<HTMLDetailsElement>(null);
   const owner = user.participant.role === "owner";
   const showCatalogActions = isStaff(user.participant);
-  function openTool(next: ConversationPanel) {
+  function openTool(next: StaffPanel) {
     if (toolsRef.current) toolsRef.current.open = false;
     onPanel(next);
   }
@@ -881,6 +724,7 @@ function ConversationSidebar({
                           <Button
                             variant="ghost"
                             className="channel-button"
+                            data-unread={unread.has(item.id)}
                             aria-current={
                               kind === "text" && item.id === channelId ? "page" : undefined
                             }
@@ -892,12 +736,22 @@ function ConversationSidebar({
                                 void voice.join(item.id);
                               }
                             }}
+                            {...(kind === "voice" && {
+                              onPointerEnter: voice.preload,
+                              onPointerDown: voice.preload,
+                              onFocus: voice.preload,
+                            })}
                             disabled={kind === "voice" && kicked}
                             title={kind === "voice" ? t.joinVoice : undefined}
                           >
                             {kind === "text" ? <Hash size={16} /> : <Volume2 size={16} />}
                             <span className="channel-name">{item.name}</span>
                             {item.archived && <small>{t.archived}</small>}
+                            {unread.has(item.id) && (
+                              <span className="unread-mark">
+                                <span className="sr-only">{t.unreadMessages}</span>
+                              </span>
+                            )}
                           </Button>
                           {showCatalogActions && (
                             <ChannelRowMenu
@@ -956,6 +810,7 @@ function WorkspaceProfile({
   language,
   onStaffSignIn,
   onSignOut,
+  onSignOutEverywhere,
   onError,
 }: {
   user: CurrentUser;
@@ -963,6 +818,7 @@ function WorkspaceProfile({
   language: React.ReactNode;
   onStaffSignIn: (user: CurrentUser) => void;
   onSignOut: () => Promise<void>;
+  onSignOutEverywhere: () => Promise<void>;
   onError: (error: unknown) => void;
 }) {
   const t = messages[locale];
@@ -975,14 +831,12 @@ function WorkspaceProfile({
       </div>
       <span className="mobile-workspace-language">{language}</span>
       {user.account ? (
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={t.signOut}
-          onClick={() => void onSignOut().catch(onError)}
-        >
-          <LogOut size={17} />
-        </Button>
+        <AccountMenu
+          locale={locale}
+          onSignOut={onSignOut}
+          onSignOutEverywhere={onSignOutEverywhere}
+          onError={onError}
+        />
       ) : (
         <StaffSignIn locale={locale} onEnter={onStaffSignIn} />
       )}

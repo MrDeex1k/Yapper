@@ -26,8 +26,9 @@ export function createApp(
       if (
         !new Set([
           "/api/auth/sign-in/username",
-          "/api/auth/sign-in/email",
           "/api/auth/sign-out",
+          "/api/auth/revoke-sessions",
+          "/api/auth/account/password",
           "/api/auth/get-session",
           "/api/auth/token",
           "/api/auth/jwks",

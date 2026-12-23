@@ -18,6 +18,7 @@ pub(crate) enum Shortcut {
     Microphone,
     Older,
     Leave,
+    Voice,
     Refresh,
     Staff,
     Language,
@@ -26,7 +27,7 @@ pub(crate) enum Shortcut {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Focus,
         Self::Open,
         Self::ScrollUp,
@@ -34,6 +35,7 @@ impl Shortcut {
         Self::Microphone,
         Self::Older,
         Self::Leave,
+        Self::Voice,
         Self::Refresh,
         Self::Staff,
         Self::Language,
@@ -50,6 +52,7 @@ impl Shortcut {
             Self::Microphone => Binding::Function(5),
             Self::Older => Binding::Function(6),
             Self::Leave => Binding::Function(7),
+            Self::Voice => Binding::Function(9),
             Self::Refresh => Binding::Function(8),
             Self::Staff => Binding::ShiftF9,
             Self::Language => Binding::Function(1),
@@ -133,7 +136,7 @@ pub(crate) struct Shortcuts {
 
 impl Shortcuts {
     pub fn load() -> Self {
-        Self::at(config_dir().map(|dir| dir.join("yapper-terminal").join("shortcuts.json")))
+        Self::at(config_path("shortcuts.json"))
     }
 
     fn at(path: Option<PathBuf>) -> Self {
@@ -200,7 +203,21 @@ fn key(overrides: &BTreeMap<Shortcut, Binding>, action: Shortcut) -> Binding {
     overrides
         .get(&action)
         .copied()
-        .unwrap_or_else(|| action.default_key())
+        .unwrap_or_else(|| match action {
+            Shortcut::Voice => voice_key(overrides),
+            _ => action.default_key(),
+        })
+}
+
+/// Returns the default voice key, or the next free one.
+///
+/// This action is newer than the others, so saved preferences may already use its key.
+fn voice_key(overrides: &BTreeMap<Shortcut, Binding>) -> Binding {
+    (9..=12)
+        .map(Binding::Function)
+        .chain(('a'..='z').map(Binding::Alt))
+        .find(|key| !overrides.values().any(|used| used == key))
+        .unwrap_or_else(|| Shortcut::Voice.default_key())
 }
 
 fn load_file(path: &Path) -> io::Result<BTreeMap<Shortcut, Binding>> {
@@ -229,17 +246,21 @@ fn load_file(path: &Path) -> io::Result<BTreeMap<Shortcut, Binding>> {
     Ok(overrides)
 }
 
-fn save_file(path: &Path, overrides: &BTreeMap<Shortcut, Binding>) -> io::Result<()> {
+pub(crate) fn save_file(path: &Path, contents: &impl Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing settings directory"))?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(&mut file, overrides)?;
+    serde_json::to_writer_pretty(&mut file, contents)?;
     file.write_all(b"\n")?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
+}
+
+pub(crate) fn config_path(file: &str) -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("yapper-terminal").join(file))
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -269,12 +290,12 @@ mod tests {
         let path = directory.path().join("profile").join("shortcuts.json");
         let mut shortcuts = Shortcuts::at(Some(path.clone()));
         assert_eq!(
-            shortcuts.assign(Shortcut::Microphone, Binding::Function(9)),
+            shortcuts.assign(Shortcut::Microphone, Binding::Function(10)),
             Ok(())
         );
         let mut reloaded = Shortcuts::at(Some(path.clone()));
         let event = |number| KeyEvent::new(KeyCode::F(number), KeyModifiers::NONE);
-        assert_eq!(reloaded.action(event(9)), Some(Shortcut::Microphone));
+        assert_eq!(reloaded.action(event(10)), Some(Shortcut::Microphone));
         assert_eq!(reloaded.action(event(5)), None);
         reloaded.reset().unwrap();
         assert_eq!(
@@ -295,10 +316,21 @@ mod tests {
             Err(Problem::Unsupported)
         );
         assert_eq!(
-            shortcuts.assign(Shortcut::Microphone, Binding::Function(9)),
+            shortcuts.assign(Shortcut::Microphone, Binding::Function(10)),
             Err(Problem::Save)
         );
         assert_eq!(shortcuts.key(Shortcut::Microphone), Binding::Function(5));
+    }
+
+    #[test]
+    fn older_preferences_keep_a_key_that_voice_settings_now_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shortcuts.json");
+        std::fs::write(&path, br#"{"microphone":{"function":9}}"#).unwrap();
+        let shortcuts = Shortcuts::at(Some(path));
+        assert_eq!(shortcuts.startup_notice, None);
+        assert_eq!(shortcuts.key(Shortcut::Microphone), Binding::Function(9));
+        assert_eq!(shortcuts.key(Shortcut::Voice), Binding::Function(10));
     }
 
     #[test]

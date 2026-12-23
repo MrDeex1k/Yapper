@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +100,11 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer api.Close()
+	var workers sync.WaitGroup
+	workerCtx, stopWorkers := context.WithCancel(t.Context())
+	defer workers.Wait()
+	defer stopWorkers()
+	workers.Go(func() { api.RunEventAccess(workerCtx) })
 	server := httptest.NewServer(api)
 	defer server.Close()
 	request := func(path string, body any, cookie *http.Cookie, requestOrigin string) (*http.Response, []byte) {
@@ -176,6 +183,75 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 	if _, event, err := ws.Read(ctx); err != nil || !bytes.Contains(event, []byte(`"type":"catalog.changed"`)) {
 		t.Fatalf("catalog invalidation=%s, %v", event, err)
 	}
+	t.Run("a read channel is announced to the reader only", func(t *testing.T) {
+		channels, err := store.Channels(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := channels[slices.IndexFunc(channels, func(c community.Channel) bool { return c.Kind == "text" })].ID
+		message, _, err := store.Send(t.Context(), owner.ID, text, uuid.New().String(), "hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.publish("channel.read", channelReadPayload{ChannelID: text, Sequence: 1}, owner.ID)
+		// The second request changes nothing, so it announces nothing.
+		for range 2 {
+			res, data := request("/api/v1/channels/"+text+"/read", map[string]int64{"sequence": message.Sequence}, cookie, origin)
+			if res.StatusCode != 200 {
+				t.Fatalf("read=%d %s", res.StatusCode, data)
+			}
+		}
+		api.broadcast("members.changed", struct{}{})
+		want := fmt.Sprintf(`{"channelId":"%s","sequence":%d}`, text, message.Sequence)
+		if _, event, err := ws.Read(ctx); err != nil || !bytes.Contains(event, []byte(want)) {
+			t.Fatalf("read event=%s, %v, want %s", event, err, want)
+		}
+		if _, event, err := ws.Read(ctx); err != nil || !bytes.Contains(event, []byte("members.changed")) {
+			t.Fatalf("next event=%s, %v", event, err)
+		}
+	})
+	t.Run("reading the profile renews the guest cookie", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		renewed := w.Result().Cookies()
+		if w.Code != 200 || len(renewed) != 1 || renewed[0].Name != cookie.Name || renewed[0].Value != cookie.Value ||
+			renewed[0].MaxAge != cookie.MaxAge || !renewed[0].HttpOnly || renewed[0].SameSite != http.SameSiteStrictMode {
+			t.Fatalf("profile=%d cookies=%v", w.Code, renewed)
+		}
+	})
+	t.Run("a wake-up purges a deleted channel", func(t *testing.T) {
+		cleanupCtx, stop := context.WithCancel(t.Context())
+		var cleanup sync.WaitGroup
+		defer cleanup.Wait()
+		defer stop()
+		cleanup.Go(func() { api.RunMessageCleanup(cleanupCtx) })
+		if err := store.SaveChannel(t.Context(), owner.ID, "", "doomed", "text", ""); err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		if err := pool.QueryRow(t.Context(), "SELECT id::text FROM channels WHERE name='doomed'").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.Send(t.Context(), owner.ID, id, uuid.New().String(), "gone soon"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DeleteChannel(t.Context(), owner.ID, id); err != nil {
+			t.Fatal(err)
+		}
+		api.purge <- struct{}{}
+		for {
+			var left int
+			if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM messages WHERE channel_id=$1)+(SELECT count(*) FROM channel_purges)", id).Scan(&left); err != nil {
+				t.Fatal(err)
+			}
+			if left == 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	replay, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/v1/events", &websocket.DialOptions{HTTPHeader: header, Subprotocols: []string{"yapper.v1", "yapper.ticket." + issued.Ticket}})
 	if err == nil {
 		replay.CloseNow()
@@ -239,6 +315,44 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 			t.Fatalf("accepted %d handshakes on one ticket, want 1", accepted)
 		}
 	})
+	t.Run("a restart is announced and refuses new streams", func(t *testing.T) {
+		restarting, err := NewCommunity(store, nil, nil, CommunityConfig{Origin: origin, SetupToken: strings.Repeat("a", 64), SetupExpires: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"open", "late"} {
+			restarting.tickets[name] = ticket{who: principal{participant: participant}, expires: time.Now().Add(time.Minute)}
+		}
+		endpoint := httptest.NewServer(restarting)
+		defer endpoint.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		dial := func(name string) *websocket.Conn {
+			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(endpoint.URL, "http")+"/api/v1/events", &websocket.DialOptions{HTTPHeader: header, Subprotocols: []string{"yapper.v1", "yapper.ticket." + name}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.CloseNow() })
+			return conn
+		}
+		conn := dial("open")
+		if _, ready, err := conn.Read(ctx); err != nil || !bytes.Contains(ready, []byte(`"heartbeat":20`)) {
+			t.Fatalf("ready=%s, %v", ready, err)
+		}
+		closed := make(chan struct{})
+		go func() { restarting.Close(); close(closed) }()
+		if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusServiceRestart {
+			t.Fatalf("restart close status: %v", err)
+		}
+		select {
+		case <-closed:
+		case <-ctx.Done():
+			t.Fatal("shutdown did not finish")
+		}
+		if _, _, err := dial("late").Read(ctx); websocket.CloseStatus(err) != websocket.StatusServiceRestart {
+			t.Fatalf("a stream opened during shutdown: %v", err)
+		}
+	})
 	staleTicket := issue(t)
 	if !api.applyModeration(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil).WithContext(t.Context()), owner.ID, participant.ID, community.Kick, false) {
 		t.Fatal("kick failed")
@@ -275,6 +389,52 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 			break
 		}
 	}
+	t.Run("a ban applies without another event", func(t *testing.T) {
+		invite, err := store.Invite(t.Context(), owner.ID, community.InvitationOptions{MaxUses: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, data := request("/api/v1/guests", map[string]string{"nickname": "quiet", "invitation": invite}, nil, origin)
+		if res.StatusCode != 201 {
+			t.Fatalf("join=%d %s", res.StatusCode, data)
+		}
+		var quiet community.Participant
+		if err := json.Unmarshal(data, &quiet); err != nil {
+			t.Fatal(err)
+		}
+		_, data = request("/api/v1/events/ticket", map[string]string{}, res.Cookies()[0], origin)
+		var issued struct {
+			Ticket string `json:"ticket"`
+		}
+		if err := json.Unmarshal(data, &issued); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		conn, _, err := dial(ctx, issued.Ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.CloseNow()
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// A burst above the former queue size must not disconnect a reading client.
+		for range 100 {
+			api.broadcast("message.created", map[string]string{"id": "burst"})
+		}
+		for range 100 {
+			if _, _, err := conn.Read(ctx); err != nil {
+				t.Fatalf("burst disconnected the stream: %v", err)
+			}
+		}
+		if _, err := store.Moderate(t.Context(), owner.ID, quiet.ID, community.Ban, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+			t.Fatalf("banned stream stayed open: %v", err)
+		}
+	})
 	res, _ = request("/api/v1/events/ticket", map[string]string{}, cookie, origin)
 	if res.StatusCode != 403 {
 		t.Fatal("banned credential reconnected")
@@ -341,7 +501,7 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 			unblock()
 			t.Fatal("ready was not queued before stream publication")
 		}
-		for range 40 {
+		for range 2 * eventQueue {
 			checked.broadcast("message.created", map[string]string{"id": "test"})
 		}
 		unblock()
@@ -349,6 +509,67 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 		case <-finished:
 		case <-check.Done():
 			t.Fatal("full queue leaked WebSocket handler")
+		}
+	})
+
+	t.Run("a staff stream follows its session instead of its token", func(t *testing.T) {
+		var active, available atomic.Bool
+		active.Store(true)
+		available.Store(true)
+		authHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if !available.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"active":%t}`, active.Load())
+		}))
+		defer authHTTP.Close()
+		auth, err := identity.NewAuthClient(authHTTP.URL, strings.Repeat("s", 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		staff, err := NewCommunity(store, nil, auth, CommunityConfig{Origin: origin, SetupToken: strings.Repeat("a", 64), SetupExpires: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer staff.Close()
+		expired := identity.Account{RegisteredClaims: jwt.RegisteredClaims{Subject: "subject", ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Minute))}, SessionID: "session"}
+		staff.tickets["staff"] = ticket{who: principal{participant: owner, account: &expired}, expires: time.Now().Add(time.Minute)}
+		endpoint := httptest.NewServer(staff)
+		defer endpoint.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(endpoint.URL, "http")+"/api/v1/events", &websocket.DialOptions{HTTPHeader: header, Subprotocols: []string{"yapper.v1", "yapper.ticket.staff"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.CloseNow()
+		delivered := func(step string) {
+			t.Helper()
+			staff.broadcast("members.changed", struct{}{})
+			if _, _, err := conn.Read(ctx); err != nil {
+				t.Fatalf("%s closed the stream: %v", step, err)
+			}
+		}
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal("no ready event", err)
+		}
+		if err := staff.checkStreams(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		delivered("an expired token")
+		available.Store(false)
+		if err := staff.checkStreams(ctx, true); !errors.Is(err, identity.ErrUnavailable) {
+			t.Fatalf("AUTH outage was not reported: %v", err)
+		}
+		delivered("an AUTH outage")
+		available.Store(true)
+		active.Store(false)
+		if err := staff.checkStreams(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+			t.Fatalf("a signed-out session kept its stream: %v", err)
 		}
 	})
 }

@@ -47,6 +47,9 @@ type ticket struct {
 type stream struct {
 	connection *websocket.Conn
 	queue      chan []byte
+	who        principal
+	deny       context.CancelCauseFunc
+	confirmed  time.Time // guarded by CommunityAPI.mu
 }
 type CommunityAPI struct {
 	store        *community.Store
@@ -57,9 +60,15 @@ type CommunityAPI struct {
 	mu           sync.Mutex
 	tickets      map[string]ticket
 	streams      map[*stream]struct{}
+	closing      bool // guarded by mu
+	serving      sync.WaitGroup
+	purge        chan struct{} // wakes the maintenance worker after a channel deletion
 	guestLimit   requestLimit
 	messageLimit requestLimit
+	traffic      traffic
 }
+
+const eventsPath = "/api/v1/events"
 
 func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *identity.AuthClient, config CommunityConfig) (*CommunityAPI, error) {
 	u, err := url.Parse(config.Origin)
@@ -69,7 +78,8 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	if len(config.SetupToken) < 32 || config.SetupExpires.IsZero() {
 		return nil, errors.New("setup token and expiry required")
 	}
-	a := &CommunityAPI{store: store, verifier: verifier, auth: auth, config: config, mux: http.NewServeMux(), tickets: map[string]ticket{}, streams: map[*stream]struct{}{}}
+	a := &CommunityAPI{store: store, verifier: verifier, auth: auth, config: config, mux: http.NewServeMux(), tickets: map[string]ticket{}, streams: map[*stream]struct{}{}, purge: make(chan struct{}, 1)}
+	a.traffic.started = time.Now()
 	a.mux.HandleFunc("POST /api/v1/voice/grant", a.voiceGrant)
 	a.mux.HandleFunc("POST /api/v1/voice/leave", a.voiceLeave)
 	if config.Media != nil {
@@ -77,6 +87,10 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	}
 	a.catalogRoutes()
 	a.mux.HandleFunc("GET /api/v1/state", a.state)
+	a.mux.HandleFunc("GET /internal/live", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"live": true})
+	})
+	a.mux.HandleFunc("GET /internal/ready", a.ready)
 	a.mux.HandleFunc("GET /internal/diagnostics", a.diagnostics)
 	a.mux.HandleFunc("POST /api/v1/setup", a.setup)
 	a.mux.HandleFunc("POST /api/v1/guests", a.join)
@@ -88,7 +102,7 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	a.moderationRoutes()
 	a.messageRoutes()
 	a.mux.HandleFunc("POST /api/v1/events/ticket", a.issueTicket)
-	a.mux.HandleFunc("GET /api/v1/events", a.events)
+	a.mux.HandleFunc("GET "+eventsPath, a.events)
 	a.mux.Handle("/", New(verifier))
 	return a, nil
 }
@@ -100,7 +114,7 @@ func (a *CommunityAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	address := a.clientAddress(r)
-	if a.config.TrustIngress && !address.IsValid() && r.URL.Path != "/internal/diagnostics" {
+	if a.config.TrustIngress && !address.IsValid() && !strings.HasPrefix(r.URL.Path, "/internal/") {
 		fail(w, 403, "access_denied")
 		return
 	}
@@ -130,6 +144,10 @@ func resultError(w http.ResponseWriter, err error) {
 		fail(w, 403, "ip_blocked")
 	case errors.Is(err, community.ErrNoGuestIP):
 		fail(w, 409, "ip_unavailable")
+	case errors.Is(err, community.ErrInvitation):
+		fail(w, 403, "invalid_invitation")
+	case errors.Is(err, community.ErrArchived):
+		fail(w, 403, "channel_archived")
 	case errors.Is(err, community.ErrDenied), errors.Is(err, identity.ErrUnauthorized), errors.Is(err, community.ErrKicked):
 		fail(w, 403, "access_denied")
 	case errors.Is(err, community.ErrConflict), errors.Is(err, identity.ErrAccountConflict):
@@ -139,6 +157,9 @@ func resultError(w http.ResponseWriter, err error) {
 	case errors.Is(err, community.ErrNotConfigured):
 		fail(w, 409, "not_configured")
 	default:
+		if logged, ok := w.(*loggedResponse); ok {
+			logged.cause = err
+		}
 		fail(w, 503, "service_unavailable")
 	}
 }
@@ -253,7 +274,7 @@ func (a *CommunityAPI) setup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]bool{"configured": true})
 }
 func (a *CommunityAPI) join(w http.ResponseWriter, r *http.Request) {
-	if !allowRequest(w, &a.guestLimit, identity.ClientAddress(r.Context()).String(), a.config.GuestJoinsPerMinute) {
+	if !allowRequest(w, &a.guestLimit, identity.ClientAddress(r.Context()).String(), a.config.GuestJoinsPerMinute, a.config.GuestJoinsPerMinute) {
 		return
 	}
 	var body struct {
@@ -285,8 +306,11 @@ func (a *CommunityAPI) join(w http.ResponseWriter, r *http.Request) {
 		resultError(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: a.cookieName(), Value: secret, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(a.config.Origin, "https:"), SameSite: http.SameSiteStrictMode, MaxAge: 365 * 24 * 3600})
+	a.setGuestCookie(w, secret)
 	writeJSON(w, 201, p)
+}
+func (a *CommunityAPI) setGuestCookie(w http.ResponseWriter, secret string) {
+	http.SetCookie(w, &http.Cookie{Name: a.cookieName(), Value: secret, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(a.config.Origin, "https:"), SameSite: http.SameSiteStrictMode, MaxAge: 365 * 24 * 3600})
 }
 func (a *CommunityAPI) me(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.require(w, r)
@@ -298,7 +322,18 @@ func (a *CommunityAPI) me(w http.ResponseWriter, r *http.Request) {
 		resultError(w, err)
 		return
 	}
-	writeJSON(w, 200, currentUser{Participant: p.participant, Account: p.account != nil, Catalog: catalog})
+	unread, err := a.store.UnreadChannels(r.Context(), p.participant.ID)
+	if err != nil {
+		resultError(w, err)
+		return
+	}
+	// Guests cannot sign in again, so every start extends the life of their identity.
+	if p.account == nil {
+		if cookie, err := r.Cookie(a.cookieName()); err == nil {
+			a.setGuestCookie(w, cookie.Value)
+		}
+	}
+	writeJSON(w, 200, currentUser{Participant: p.participant, Account: p.account != nil, Catalog: catalog, Unread: unread})
 }
 func (a *CommunityAPI) history(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.require(w, r); !ok {
@@ -321,7 +356,7 @@ func (a *CommunityAPI) send(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !allowRequest(w, &a.messageLimit, p.participant.ID, a.config.MessagesPerMinute) {
+	if !allowRequest(w, &a.messageLimit, p.participant.ID, a.config.MessagesPerMinute, messageBurst) {
 		return
 	}
 	id := r.PathValue("id")
@@ -336,13 +371,13 @@ func (a *CommunityAPI) send(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_message")
 		return
 	}
-	m, fresh, err := a.store.Send(r.Context(), p.participant.ID, id, body.RequestID, body.Body)
+	m, created, err := a.store.Send(r.Context(), p.participant.ID, id, body.RequestID, body.Body)
 	if err != nil {
 		resultError(w, err)
 		return
 	}
-	if fresh {
-		a.broadcast("message.created", m)
+	if created != nil {
+		a.broadcast("message.created", created)
 	}
 	writeJSON(w, 200, m)
 }
@@ -371,17 +406,67 @@ func (a *CommunityAPI) issueTicket(w http.ResponseWriter, r *http.Request) {
 
 const kickedCloseCode websocket.StatusCode = 4001
 
+const (
+	// heartbeatInterval is advertised in the ready event. A client that receives
+	// nothing for longer than this can treat the connection as lost.
+	heartbeatInterval = 20 * time.Second
+	heartbeatTimeout  = 10 * time.Second
+	// closeTimeout bounds how long a shutdown waits for closing handshakes.
+	closeTimeout = 3 * time.Second
+)
+
+var (
+	errRestarting = errors.New("server is restarting")
+)
+
+// keepAlive finds connections that died without a closing handshake.
+func keepAlive(ctx context.Context, conn *websocket.Conn, interval, timeout time.Duration) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			bounded, cancel := context.WithTimeout(ctx, timeout)
+			err := conn.Ping(bounded)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// current checks the session itself: the short-lived token only had to be valid
+// when the ticket was issued.
 func (a *CommunityAPI) current(ctx context.Context, p principal) error {
 	if err := a.store.CheckEventAccess(ctx, p.participant, p.address); err != nil {
 		return err
 	}
 	if p.account != nil {
-		if p.account.ExpiresAt == nil || time.Now().After(p.account.ExpiresAt.Time) {
-			return identity.ErrUnauthorized
-		}
 		return a.auth.CheckSessionActive(ctx, *p.account)
 	}
 	return nil
+}
+
+// admit confirms the ticket's holder at the address that opens the stream.
+func (a *CommunityAPI) admit(r *http.Request, who *principal, observedAt time.Time) error {
+	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+	defer cancel()
+	if who.account == nil {
+		if err := a.store.CheckGuestAddress(ctx, who.address); err != nil {
+			return err
+		}
+		who.address = identity.ClientAddress(ctx)
+	}
+	if err := a.current(ctx, *who); err != nil {
+		return err
+	}
+	if who.account != nil {
+		return nil
+	}
+	return a.store.RecordGuestAddress(ctx, who.participant, who.address, observedAt)
 }
 func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	observedAt := time.Now()
@@ -403,22 +488,10 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "access_denied")
 		return
 	}
-	if t.who.account == nil {
-		if err := a.store.CheckGuestAddress(r.Context(), t.who.address); err != nil {
-			resultError(w, err)
-			return
-		}
-		t.who.address = identity.ClientAddress(r.Context())
-	}
-	if err := a.current(r.Context(), t.who); err != nil {
+	confirmed := time.Now()
+	if err := a.admit(r, &t.who, observedAt); err != nil {
 		resultError(w, err)
 		return
-	}
-	if t.who.account == nil {
-		if err := a.store.RecordGuestAddress(r.Context(), t.who.participant, t.who.address, observedAt); err != nil {
-			resultError(w, err)
-			return
-		}
 	}
 	origin, _ := url.Parse(a.config.Origin)
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"yapper.v1"}, OriginPatterns: []string{origin.Host}})
@@ -428,58 +501,84 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(1024)
 	ctx := conn.CloseRead(r.Context())
-	s := &stream{connection: conn, queue: make(chan []byte, 32)}
-	initial, _ := json.Marshal(map[string]any{"version": 1, "type": "ready", "payload": map[string]bool{"reconcile": true}})
-	s.queue <- initial
-	a.mu.Lock()
-	a.streams[s] = struct{}{}
-	a.mu.Unlock()
-	defer func() { a.mu.Lock(); delete(a.streams, s); a.mu.Unlock() }()
-	// Recheck after registration so a ban racing the handshake cannot escape disconnect.
-	checkCurrent := func(ctx context.Context) bool {
-		err := a.current(ctx, t.who)
-		if errors.Is(err, community.ErrKicked) {
-			_ = conn.Close(kickedCloseCode, "kicked")
-		}
-		return err == nil
-	}
-	if !checkCurrent(ctx) {
+	access, deny := context.WithCancelCause(ctx)
+	defer deny(nil)
+	s := &stream{connection: conn, queue: make(chan []byte, eventQueue), who: t.who, deny: deny, confirmed: confirmed}
+	s.queue <- readyEvent()
+	if !a.register(s) {
+		_ = conn.Close(websocket.StatusServiceRestart, "restarting")
 		return
 	}
+	defer a.unregister(s)
+	go func() {
+		if err := keepAlive(access, conn, heartbeatInterval, heartbeatTimeout); err != nil {
+			deny(err)
+		}
+	}()
+	// Recheck after registration so a ban racing the handshake cannot escape disconnect.
+	recheck, cancel := context.WithTimeout(ctx, accessCheckTimeout)
+	if err := a.current(recheck, t.who); accessDenied(err) {
+		deny(err)
+	}
+	cancel()
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
+	beat := time.NewTimer(heartbeatInterval)
+	defer beat.Stop()
+	write := func(data []byte) error {
+		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return conn.Write(writeCtx, websocket.MessageText, data)
+	}
 	for {
 		select {
-		case <-ctx.Done():
-			return
+		case <-access.Done():
 		case data := <-s.queue:
-			if !checkCurrent(ctx) {
+			// Denial wins over an event that was queued at the same time.
+			if access.Err() != nil {
+				break
+			}
+			if write(data) != nil {
 				return
 			}
-			writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err = conn.Write(writeCtx, websocket.MessageText, data)
-			cancel()
-			if err != nil {
+			beat.Reset(heartbeatInterval)
+		case <-beat.C:
+			// Browsers cannot observe protocol pings, so clients also get an event.
+			if write(heartbeat) != nil {
 				return
 			}
+			beat.Reset(heartbeatInterval)
 		case <-timer.C:
-			checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			current := checkCurrent(checkCtx)
-			cancel()
-			if !current {
+			if !a.recentlyConfirmed(s, time.Now()) {
 				return
 			}
+		}
+		if access.Err() != nil {
+			switch cause := context.Cause(access); {
+			case errors.Is(cause, community.ErrKicked):
+				_ = conn.Close(kickedCloseCode, "kicked")
+			case errors.Is(cause, errRestarting):
+				_ = conn.Close(websocket.StatusServiceRestart, "restarting")
+			}
+			return
 		}
 	}
 }
-func (a *CommunityAPI) broadcast(kind string, payload any) {
-	data, err := json.Marshal(map[string]any{"version": 1, "type": kind, "payload": payload})
+func (a *CommunityAPI) broadcast(kind string, payload any) { a.publish(kind, payload, "") }
+
+// publish sends an event to the streams of one participant, or to everyone when the
+// participant is empty.
+func (a *CommunityAPI) publish(kind string, payload any, participant string) {
+	data, err := encodeEvent(kind, payload)
 	if err != nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for s := range a.streams {
+		if participant != "" && s.who.participant.ID != participant {
+			continue
+		}
 		select {
 		case s.queue <- data:
 		default:
@@ -488,12 +587,45 @@ func (a *CommunityAPI) broadcast(kind string, payload any) {
 		}
 	}
 }
-func (a *CommunityAPI) Close() {
+
+// register refuses streams that would outlive a shutdown.
+func (a *CommunityAPI) register(s *stream) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.closing {
+		return false
+	}
+	a.serving.Add(1)
+	a.streams[s] = struct{}{}
+	return true
+}
+
+func (a *CommunityAPI) unregister(s *stream) {
+	a.mu.Lock()
+	delete(a.streams, s)
+	a.mu.Unlock()
+	a.serving.Done()
+}
+
+// Close tells every client that the server restarts and waits for the closing
+// handshakes: http.Server.Shutdown does not wait for upgraded connections.
+func (a *CommunityAPI) Close() {
+	a.mu.Lock()
+	a.closing = true
 	for s := range a.streams {
-		_ = s.connection.CloseNow()
-		delete(a.streams, s)
+		s.deny(errRestarting)
+	}
+	a.mu.Unlock()
+	done := make(chan struct{})
+	go func() { a.serving.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(closeTimeout):
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for s := range a.streams {
+			_ = s.connection.CloseNow()
+		}
 	}
 }
 

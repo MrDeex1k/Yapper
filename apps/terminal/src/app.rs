@@ -1,41 +1,49 @@
 use std::{collections::HashMap, io};
 
+use chrono::{Datelike, Local, NaiveDate};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
+use tokio::sync::mpsc;
 use uuid::Uuid;
+use yapper_message_text::Day;
 
 use crate::{
     Input, InputMode,
-    api::{Channel, Error, Kind, Storage},
+    api::{Channel, Kind, Storage},
     copy::{Label, Language},
     events::Link,
-    field::{Field, safe_message, safe_text},
-    launcher::{Joined, draw_value},
-    read_event, shortcut_view,
+    field::{Direction, Field, safe_message, safe_text},
+    launcher::Joined,
+    read_event,
+    settings::Settings,
+    shortcut_view,
     shortcuts::{Binding, Shortcut, Shortcuts},
-    voice,
-    workspace::{Action, Snapshot, Workspace},
+    staff::{self, Outcome},
+    voice, voice_view,
+    workspace::{Action, Delivery, Snapshot, Workspace},
 };
 
 const COMPOSE_LIMIT: usize = 2000;
+/// The most rows of a draft that the composer shows at once.
+const COMPOSE_ROWS: u16 = 5;
 const WIDE_TERMINAL: u16 = 76;
 const ACCENT: Color = Color::Cyan;
 
 pub(crate) async fn run(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
-    language: &mut Language,
+    settings: &mut Settings,
     shortcuts: &mut Shortcuts,
     joined: Joined,
 ) -> io::Result<bool> {
     let session = joined.session;
-    let mut work = Workspace::start(session.clone(), joined.membership);
+    let mut work = Workspace::start(session.clone(), joined.membership, settings.voice().clone());
     let mut model = App {
         name: joined.name,
         storage: joined.storage,
@@ -43,9 +51,12 @@ pub(crate) async fn run(
         ..App::default()
     };
     let result = interact(
-        terminal, input, language, shortcuts, &mut model, &mut work, &session,
+        terminal, input, settings, shortcuts, &mut model, &mut work, &session,
     )
     .await;
+    // A queued message and the call may need a few seconds to end.
+    let closing = settings.language.label(Label::Closing);
+    let _ = terminal.draw(|frame| frame.render_widget(Paragraph::new(closing), frame.area()));
     work.close().await;
     session.sign_out().await;
     result
@@ -54,7 +65,7 @@ pub(crate) async fn run(
 async fn interact(
     terminal: &mut DefaultTerminal,
     input: &mut Input,
-    language: &mut Language,
+    settings: &mut Settings,
     shortcuts: &mut Shortcuts,
     model: &mut App,
     work: &mut Workspace,
@@ -75,33 +86,47 @@ async fn interact(
         } else {
             selected
         };
-        model.update(&snapshot);
+        model.update(&snapshot, &work.actions);
+        let language = settings.language;
         terminal
-            .draw(|frame| model.draw(frame, &snapshot, &voice, *language, shortcuts, selected))?;
+            .draw(|frame| model.draw(frame, &snapshot, &voice, language, shortcuts, selected))?;
+        model.load_older(&snapshot, &work.actions);
         tokio::select! {
             event = read_event(input, InputMode::Normal) => match event? {
                 None => return Ok(false),
                 Some(Event::Key(key)) if key.code == shortcut_view::SETTINGS_KEY => {
-                    if !shortcut_view::edit(terminal, input, shortcuts, *language).await? {
+                    if !shortcut_view::edit(terminal, input, shortcuts, language).await? {
                         return Ok(false);
                     }
                 }
                 Some(Event::Key(key)) => match shortcuts.action(key) {
-                    Some(Shortcut::Language) => language.switch(),
+                    Some(Shortcut::Language) => settings.switch_language(),
                     Some(Shortcut::Server) => return Ok(true),
                     Some(Shortcut::Quit) => return Ok(false),
                     Some(Shortcut::Microphone) => voice.microphone(),
                     Some(Shortcut::Leave) => voice.leave(),
+                    Some(Shortcut::Voice) => {
+                        if !voice_view::edit(terminal, input, settings, work).await? {
+                            return Ok(false);
+                        }
+                    }
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
-                        match crate::staff::manage(terminal, input, *language, session, &snapshot.membership, &work.voice, model.cursor).await? {
-                            Some(true) => { let _ = work.actions.try_send(Action::Refresh); }
-                            Some(false) => {}
-                            None => return Ok(false),
+                        match staff::manage(terminal, input, language, session, work, model.cursor).await? {
+                            Outcome::Closed => {}
+                            Outcome::SignedOut => return Ok(true),
+                            Outcome::Quit => return Ok(false),
                         }
                     }
                     action => model.key(key, action, &snapshot, work),
                 },
                 Some(Event::Paste(text)) => model.paste(&text, &snapshot, work),
+                Some(Event::FocusGained) => {
+                    work.focused.send_replace(true);
+                    work.wake.notify_one();
+                }
+                Some(Event::FocusLost) => {
+                    work.focused.send_replace(false);
+                }
                 _ => {},
             },
             updated = work.snapshot.changed(), if snapshot_open => snapshot_open = updated.is_ok(),
@@ -116,21 +141,23 @@ struct App {
     storage: Storage,
     cursor: Option<Uuid>,
     focus: Focus,
-    drafts: HashMap<Uuid, Draft>,
-    sending: Option<(Uuid, Uuid)>,
+    drafts: HashMap<Uuid, Field>,
     list: ListState,
     scroll_back: usize,
+    shown: Option<Shown>,
+    /// Whether the oldest loaded message is on screen.
+    at_top: bool,
+    /// The page of older messages that was requested last.
+    requested: Option<(Uuid, i64)>,
 }
 
-#[derive(Default)]
-struct Draft {
-    field: Field,
-    request: Option<Uuid>,
-}
-
-enum ComposeInput {
-    Send,
-    Edit(KeyEvent),
+/// The end of the history as it was last drawn.
+struct Shown {
+    channel: Uuid,
+    /// The newest received message.
+    sequence: i64,
+    /// Rows below that message.
+    below: usize,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -141,34 +168,48 @@ enum Focus {
 }
 
 impl App {
-    fn update(&mut self, snapshot: &Snapshot) {
+    fn update(&mut self, snapshot: &Snapshot, actions: &mpsc::UnboundedSender<Action>) {
         if !self
             .cursor
             .is_some_and(|id| channel_entries(snapshot).any(|entry| entry.id == id))
         {
             self.cursor = channel_entries(snapshot).next().map(|entry| entry.id);
         }
-        if let (Some((channel, attempt)), Some((sent, result))) = (self.sending, snapshot.sent)
-            && attempt == sent
-        {
-            self.sending = None;
-            let draft = self.drafts.entry(channel).or_default();
-            match result {
-                Ok(()) | Err(Error::Gone) => {
-                    self.drafts.remove(&channel);
+        for message in snapshot.outbox.iter() {
+            // The server rejected this text, so the user can correct it in the composer.
+            if let Delivery::Failed(error) = message.delivery
+                && !error.is_temporary()
+            {
+                let field = self.drafts.entry(message.channel).or_default();
+                if field.text.is_empty() {
+                    *field = Field::with_text(message.body.clone());
+                    let _ = actions.send(Action::Discard(message.request));
                 }
-                Err(Error::Network | Error::RateLimit | Error::Data) => {}
-                Err(_) => draft.request = None,
             }
         }
     }
 
+    /// Requests older messages when the user reaches the oldest loaded one.
+    fn load_older(&mut self, snapshot: &Snapshot, actions: &mpsc::UnboundedSender<Action>) {
+        let history = &snapshot.history;
+        if let Some(channel) = history.channel
+            && self.at_top
+            && history.loaded
+            && history.before > 0
+            && self.requested != Some((channel, history.before))
+        {
+            self.requested = Some((channel, history.before));
+            let _ = actions.send(Action::Older(channel));
+        }
+    }
+
     fn paste(&mut self, text: &str, snapshot: &Snapshot, work: &Workspace) {
-        if self.focus == Focus::Compose && !matches!(snapshot.link, Link::Removed(_)) {
-            let draft = self.draft(composer_channel(snapshot, *work.selected.borrow()));
-            if let Some(draft) = draft.filter(|draft| draft.request.is_none()) {
-                draft.field.paste(text, COMPOSE_LIMIT);
-            }
+        if self.focus == Focus::Compose
+            && !matches!(snapshot.link, Link::Removed(_))
+            && let Some(channel) = composer_channel(snapshot, *work.selected.borrow())
+        {
+            let field = self.drafts.entry(channel).or_default();
+            field.paste_lines(text, COMPOSE_LIMIT);
         }
     }
 
@@ -192,16 +233,21 @@ impl App {
             }
             Some(Shortcut::Older) => {
                 if let Some(channel) = *work.selected.borrow() {
-                    let _ = work.actions.try_send(Action::Older(channel));
+                    let _ = work.actions.send(Action::Older(channel));
                 }
             }
             Some(Shortcut::Refresh) => {
-                let _ = work.actions.try_send(Action::Refresh);
+                let _ = work.actions.send(Action::Refresh);
+                work.wake.notify_one();
             }
-            Some(Shortcut::ScrollUp) => self.scroll_back = self.scroll_back.saturating_add(8),
+            Some(Shortcut::ScrollUp) => {
+                self.scroll_back = self.scroll_back.saturating_add(8);
+                // Scrolling again repeats a request that failed.
+                self.requested = None;
+            }
             Some(Shortcut::ScrollDown) => self.scroll_back = self.scroll_back.saturating_sub(8),
             Some(Shortcut::Open) if self.focus == Focus::Channels => self.open(snapshot, work),
-            Some(Shortcut::Open) => self.compose(ComposeInput::Send, snapshot, work),
+            Some(Shortcut::Open) => self.send(snapshot, work),
             None => self.edit_key(key, snapshot, work),
             _ => {}
         }
@@ -224,9 +270,7 @@ impl App {
                     self.cursor = choices.get(next).copied().or(self.cursor);
                 }
             }
-            _ if self.focus == Focus::Compose => {
-                self.compose(ComposeInput::Edit(key), snapshot, work)
-            }
+            _ if self.focus == Focus::Compose => self.write(key, snapshot, work),
             _ => {}
         }
     }
@@ -245,49 +289,56 @@ impl App {
                 self.focus = Focus::Compose;
             }
             Kind::Voice if !channel.archived => {
-                let _ = work.actions.try_send(Action::Join(channel.id));
+                let _ = work.actions.send(Action::Join(channel.id));
             }
             _ => {}
         }
     }
 
-    fn draft(&mut self, channel: Option<Uuid>) -> Option<&mut Draft> {
-        channel.map(|channel| self.drafts.entry(channel).or_default())
-    }
-
-    fn compose(&mut self, input: ComposeInput, snapshot: &Snapshot, work: &Workspace) {
+    /// Queues the written message, and first repeats one that could not be delivered.
+    fn send(&mut self, snapshot: &Snapshot, work: &Workspace) {
         let Some(channel) = composer_channel(snapshot, *work.selected.borrow()) else {
             return;
         };
-        if self.sending.is_some() {
+        if let Some((_, error)) = snapshot.failed(channel)
+            && error.is_temporary()
+        {
+            let _ = work.actions.send(Action::Retry(channel));
+        }
+        let field = self.drafts.entry(channel).or_default();
+        let body = field.text.trim();
+        if !body.is_empty() {
+            let _ = work.actions.send(Action::Send {
+                channel,
+                body: body.to_owned(),
+            });
+            *field = Field::default();
+            self.scroll_back = 0;
+        }
+    }
+
+    fn write(&mut self, key: KeyEvent, snapshot: &Snapshot, work: &Workspace) {
+        let Some(channel) = composer_channel(snapshot, *work.selected.borrow()) else {
+            return;
+        };
+        let field = self.drafts.entry(channel).or_default();
+        let clear = key.code == KeyCode::Char('u') && key.modifiers == KeyModifiers::CONTROL;
+        if clear
+            && field.text.is_empty()
+            && let Some((message, _)) = snapshot.failed(channel)
+        {
+            let _ = work.actions.send(Action::Discard(message.request));
             return;
         }
-        let draft = self.drafts.entry(channel).or_default();
-        if matches!(input, ComposeInput::Send) {
-            let body = draft.field.text.trim();
-            if !body.is_empty() {
-                let request = draft.request.unwrap_or_else(Uuid::new_v4);
-                let attempt = Uuid::new_v4();
-                if work
-                    .actions
-                    .try_send(Action::Send {
-                        channel,
-                        attempt,
-                        request,
-                        body: body.to_owned(),
-                    })
-                    .is_ok()
-                {
-                    draft.request = Some(request);
-                    self.sending = Some((channel, attempt));
-                    self.scroll_back = 0;
-                }
+        match (key.code, key.modifiers) {
+            (KeyCode::Up, KeyModifiers::NONE) => field.move_line(Direction::Up),
+            (KeyCode::Down, KeyModifiers::NONE) => field.move_line(Direction::Down),
+            // Terminals report Shift+Enter as Enter, so a new line needs another key.
+            (KeyCode::Enter, KeyModifiers::ALT) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                field.paste_lines("\n", COMPOSE_LIMIT);
             }
-        } else if let ComposeInput::Edit(key) = input {
-            if key.code == KeyCode::Char('u') && key.modifiers == KeyModifiers::CONTROL {
-                *draft = Draft::default();
-            } else if draft.request.is_none() {
-                draft.field.edit(key, COMPOSE_LIMIT);
+            _ => {
+                field.edit(key, COMPOSE_LIMIT);
             }
         }
     }
@@ -413,7 +464,12 @@ impl App {
             } else {
                 ""
             };
-            ListItem::new(format!("{prefix} {}{archive}", safe_text(&entry.name)))
+            let name = format!("{prefix} {}{archive}", safe_text(&entry.name));
+            ListItem::new(if snapshot.unread.contains(&entry.id) {
+                Line::from(format!("●{name}")).fg(ACCENT).bold()
+            } else {
+                Line::from(format!(" {name}"))
+            })
         });
         let index = channel_entries(snapshot).position(|entry| Some(entry.id) == self.cursor);
         self.list.select(index);
@@ -438,10 +494,21 @@ impl App {
         open: Binding,
         selected: Option<Uuid>,
     ) {
+        self.at_top = false;
+        let empty = Field::default();
+        let draft = selected
+            .and_then(|id| self.drafts.get(&id))
+            .unwrap_or(&empty)
+            .wrapped(area.width);
+        let rows = u16::try_from(draft.rows.len())
+            .unwrap_or(u16::MAX)
+            .min(COMPOSE_ROWS)
+            .min(area.height / 3)
+            .max(1);
         let [title, history, compose] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(1),
-            Constraint::Length(2),
+            Constraint::Length(rows + 1),
         ])
         .areas(area);
         let history_data = &snapshot.history;
@@ -464,18 +531,53 @@ impl App {
             title,
         );
         let mut lines = Vec::new();
+        let anchor = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.channel == channel.id)
+            .map(|shown| shown.sequence);
+        // Where the lines below the last drawn message start.
+        let mut newer = 0;
+        let mut day = None;
         for entry in &history_data.messages {
-            let nickname = safe_text(&entry.nickname);
-            let message = safe_message(&entry.body);
-            let mut parts = message.split('\n');
-            if let Some(first) = parts.next() {
-                lines.push(Line::from(vec![
-                    Span::styled(nickname, Style::default().bold()),
-                    Span::raw("  "),
-                    Span::raw(first.to_owned()),
-                ]));
+            let time = entry.created_at.map(|time| time.with_timezone(&Local));
+            let mut heading = vec![Span::styled(
+                safe_text(&entry.nickname),
+                Style::default().bold(),
+            )];
+            if let Some(time) = time {
+                let date = time.date_naive();
+                if day.replace(date) != Some(date) {
+                    lines.push(Line::raw(day_heading(date, lang)).dim());
+                }
+                heading.push(Span::raw(format!("  {}", time.format("%H:%M"))).dim());
             }
-            lines.extend(parts.map(|line| Line::raw(line.to_owned())));
+            lines.extend(message_lines(heading, &entry.body));
+            if anchor.is_some_and(|sequence| entry.sequence <= sequence) {
+                newer = lines.len();
+            }
+        }
+        let received = lines.len();
+        let nickname = &snapshot.membership.participant.nickname;
+        // A failed message holds back the later ones, so none of them is on its way.
+        let held = snapshot.failed(channel.id).is_some();
+        let unsent = snapshot
+            .outbox
+            .iter()
+            .filter(|entry| entry.channel == channel.id);
+        for entry in unsent {
+            let state = match entry.delivery {
+                Delivery::Waiting | Delivery::Sending if !held => {
+                    Span::raw(lang.label(Label::Sending)).dim()
+                }
+                _ => Span::raw(lang.label(Label::NotSent)).yellow(),
+            };
+            let heading = vec![
+                Span::styled(safe_text(nickname), Style::default().bold()),
+                Span::raw("  "),
+                state,
+            ];
+            lines.extend(message_lines(heading, &entry.body).map(Stylize::dim));
         }
         if lines.is_empty() {
             let empty = if history_data.loaded {
@@ -485,7 +587,25 @@ impl App {
             };
             lines.push(Line::raw(empty));
         }
+        if let Some(shown) = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.channel == channel.id)
+            && self.scroll_back > 0
+            && newer > 0
+        {
+            // The text that the user reads stays in place when messages arrive below it.
+            self.scroll_back = (self.scroll_back + rows_of(&lines[newer..], history.width))
+                .saturating_sub(shown.below)
+                .max(1);
+        }
+        self.shown = history_data.messages.last().map(|newest| Shown {
+            channel: channel.id,
+            sequence: newest.sequence,
+            below: rows_of(&lines[received..], history.width),
+        });
         let (first, offset) = history_window(&lines, history, &mut self.scroll_back);
+        self.at_top = (first, offset) == (0, 0);
         frame.render_widget(
             Paragraph::new(lines.split_off(first))
                 .wrap(Wrap { trim: false })
@@ -493,34 +613,101 @@ impl App {
             history,
         );
 
-        let draft = self.drafts.get(&channel.id);
-        let sending = self.sending.is_some_and(|(id, _)| id == channel.id);
         let label = if channel.archived {
             Line::raw(lang.label(Label::ReadOnly))
-        } else if sending {
-            Line::raw(lang.label(Label::Sending))
-        } else if draft.is_some_and(|draft| draft.request.is_some()) {
+        } else if held {
             Line::raw(format!(
                 "{open}  {}    Ctrl+U  {}",
                 lang.label(Label::RetryAction),
                 lang.label(Label::ClearDraft)
             ))
         } else {
-            Line::raw(lang.label(Label::Message))
+            Line::from(vec![
+                Span::raw(lang.label(Label::Message)),
+                Span::raw(format!("    Alt+Enter  {}", lang.label(Label::NewLine))).dim(),
+            ])
         };
         let [label_area, input_area] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(compose);
-        let focused = self.focus == Focus::Compose && !channel.archived && !sending;
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(compose);
+        let focused = self.focus == Focus::Compose && !channel.archived;
         frame.render_widget(
             Paragraph::new(label).style(focus_style(focused)),
             label_area,
         );
         if !channel.archived {
-            let empty = Field::default();
-            let field = draft.map_or(&empty, |draft| &draft.field);
-            draw_value(frame, input_area, field, focused, false);
+            let height = usize::from(input_area.height);
+            let first = (draft.row + 1).saturating_sub(height);
+            let text: Vec<_> = draft
+                .rows
+                .into_iter()
+                .skip(first)
+                .take(height)
+                .map(Line::raw)
+                .collect();
+            frame.render_widget(Paragraph::new(text), input_area);
+            if focused && height > 0 && input_area.width > 0 {
+                let row = u16::try_from(draft.row - first).unwrap_or_default();
+                frame.set_cursor_position((input_area.x + draft.column, input_area.y + row));
+            }
         }
     }
+}
+
+/// Puts the first line of a message next to its heading and the others below.
+fn message_lines(
+    mut heading: Vec<Span<'static>>,
+    body: &str,
+) -> impl Iterator<Item = Line<'static>> {
+    let body = safe_message(body);
+    let links = yapper_message_text::links(&body);
+    heading.push(Span::raw("  "));
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for line in body.split('\n') {
+        let end = start + line.len();
+        let mut spans = std::mem::take(&mut heading);
+        let mut from = start;
+        // A link has no white space, so it always fits in one line.
+        for link in links
+            .iter()
+            .filter(|link| start <= link.start && link.end <= end)
+        {
+            spans.push(Span::raw(body[from..link.start].to_owned()));
+            spans.push(
+                Span::raw(body[link.clone()].to_owned())
+                    .fg(ACCENT)
+                    .underlined(),
+            );
+            from = link.end;
+        }
+        spans.push(Span::raw(body[from..end].to_owned()));
+        lines.push(Line::from(spans));
+        start = end + 1;
+    }
+    lines.into_iter()
+}
+
+fn day_heading(date: NaiveDate, lang: Language) -> String {
+    // Chrono keeps these values within the calendar, so they always fit.
+    let small = |value: u32| u8::try_from(value).unwrap_or_default();
+    Day {
+        year: date.year(),
+        month: small(date.month()),
+        day: small(date.day()),
+        weekday: small(date.weekday().num_days_from_monday()),
+    }
+    .heading(lang.into())
+}
+
+fn rows_of(lines: &[Line<'_>], width: u16) -> usize {
+    lines
+        .iter()
+        .map(|line| {
+            Paragraph::new(line.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(width)
+        })
+        .sum()
 }
 
 fn composer_channel(snapshot: &Snapshot, selected: Option<Uuid>) -> Option<Uuid> {
@@ -535,9 +722,7 @@ fn history_window(lines: &[Line<'_>], area: Rect, scroll_back: &mut usize) -> (u
     let target = scroll_back.saturating_add(height);
     let mut rows = 0;
     for (index, line) in lines.iter().enumerate().rev() {
-        rows += Paragraph::new(line.clone())
-            .wrap(Wrap { trim: false })
-            .line_count(area.width);
+        rows += rows_of(std::slice::from_ref(line), area.width);
         if rows >= target {
             // Only the offset inside the first logical line goes to Ratatui.
             // Server message limits keep it within the widget's u16 range.
@@ -571,12 +756,63 @@ mod tests {
     use ratatui::{layout::Rect, text::Line};
     use uuid::Uuid;
 
-    use super::{composer_channel, history_window};
+    use tokio::sync::mpsc;
+
+    use super::{ACCENT, App, composer_channel, history_window, message_lines};
     use crate::{
-        api::{Channel, Kind, Membership, Participant},
+        api::{Channel, Error, Kind, Membership, Participant},
         events::Link,
-        workspace::{History, Snapshot},
+        workspace::{Action, Delivery, History, Outgoing, Snapshot},
     };
+
+    #[test]
+    fn a_rejected_message_returns_to_an_empty_composer() {
+        let channel = Uuid::new_v4();
+        let request = Uuid::new_v4();
+        let rejected = Outgoing {
+            channel,
+            request,
+            body: "too long".into(),
+            delivery: Delivery::Failed(Error::MessageText),
+        };
+        let mut snapshot = Snapshot {
+            membership: Arc::new(Membership {
+                participant: Participant {
+                    id: Uuid::nil(),
+                    nickname: "guest".into(),
+                    role: "participant".into(),
+                    mic_muted: false,
+                    banned: false,
+                },
+                categories: Vec::new(),
+                unread: None,
+                channels: Vec::new(),
+            }),
+            history: Arc::new(History::default()),
+            outbox: Arc::new(vec![rejected]),
+            unread: Arc::default(),
+            link: Link::Online,
+            notice: None,
+        };
+        let (actions, mut sent) = mpsc::unbounded_channel();
+        let mut app = App::default();
+        app.drafts.entry(channel).or_default().text = "next".into();
+        app.update(&snapshot, &actions);
+        assert_eq!(app.drafts[&channel].text, "next");
+        assert!(sent.try_recv().is_err());
+
+        app.drafts.clear();
+        app.update(&snapshot, &actions);
+        assert_eq!(app.drafts[&channel].text, "too long");
+        assert!(matches!(sent.try_recv(), Ok(Action::Discard(id)) if id == request));
+
+        // A temporary failure stays in the queue, where the user can repeat it.
+        Arc::make_mut(&mut snapshot.outbox)[0].delivery = Delivery::Failed(Error::Network);
+        app.drafts.clear();
+        app.update(&snapshot, &actions);
+        assert!(app.drafts.is_empty());
+        assert!(sent.try_recv().is_err());
+    }
 
     #[test]
     fn composer_uses_only_the_writable_channel_on_screen() {
@@ -595,6 +831,7 @@ mod tests {
                     banned: false,
                 },
                 categories: Vec::new(),
+                unread: None,
                 channels: vec![
                     Channel {
                         id: shown,
@@ -622,7 +859,8 @@ mod tests {
             history: Arc::new(history),
             link: Link::Online,
             notice: None,
-            sent: None,
+            outbox: Arc::new(Vec::new()),
+            unread: Arc::default(),
         };
         assert_eq!(composer_channel(&snapshot, Some(shown)), Some(shown));
         assert_eq!(composer_channel(&snapshot, Some(other)), None);
@@ -630,6 +868,20 @@ mod tests {
         assert_eq!(composer_channel(&snapshot, Some(other)), Some(other));
         Arc::make_mut(&mut snapshot.history).channel = Some(archived);
         assert_eq!(composer_channel(&snapshot, Some(archived)), None);
+    }
+
+    #[test]
+    fn links_stand_out_on_their_own_line() {
+        let lines: Vec<_> =
+            message_lines(vec!["Ada".into()], "see\nhttps://a.example, ok").collect();
+        assert_eq!(lines[0].to_string(), "Ada  see");
+        assert_eq!(lines[1].to_string(), "https://a.example, ok");
+        let link = lines[1]
+            .spans
+            .iter()
+            .find(|span| span.style.fg == Some(ACCENT))
+            .unwrap();
+        assert_eq!(link.content, "https://a.example");
     }
 
     #[test]

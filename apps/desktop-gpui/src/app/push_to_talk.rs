@@ -1,20 +1,34 @@
-use super::{Call, CallState, Yapper};
+use super::{Call, CallState, Yapper, preferences::Preferences};
 use gpui::{Context, Focusable, KeyDownEvent, KeyUpEvent, Modifiers, Window};
+use gpui_component::WindowExt;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MicrophoneMode {
     Manual,
     PushToTalk,
     PushToTalkKeyHeld,
+    /// The key that works in other apps. Losing the focus does not release it.
+    PushToTalkGlobalKeyHeld,
 }
 
 impl MicrophoneMode {
+    pub(super) fn saved(preferences: &Preferences) -> Self {
+        if preferences.push_to_talk {
+            Self::PushToTalk
+        } else {
+            Self::Manual
+        }
+    }
+
     pub(super) fn is_push_to_talk(self) -> bool {
         self != Self::Manual
     }
 
     pub(super) fn release_key(&mut self) -> bool {
-        if *self != Self::PushToTalkKeyHeld {
+        if !matches!(
+            self,
+            Self::PushToTalkKeyHeld | Self::PushToTalkGlobalKeyHeld
+        ) {
             return false;
         }
         *self = Self::PushToTalk;
@@ -23,7 +37,7 @@ impl MicrophoneMode {
 }
 
 impl Call {
-    fn can_speak(&self) -> bool {
+    pub(super) fn can_speak(&self) -> bool {
         self.state == CallState::Connected && self.can_publish && !self.deafened
     }
 }
@@ -35,7 +49,9 @@ impl Yapper {
         } else {
             MicrophoneMode::PushToTalk
         };
-        if let Some(call) = &self.call {
+        self.preferences.push_to_talk = self.microphone_mode.is_push_to_talk();
+        self.preferences.save();
+        if let Some(call) = &mut self.call {
             call.set_microphone_intent(false);
         }
         window.focus(&self.workspace_focus, cx);
@@ -68,16 +84,17 @@ impl Yapper {
             window.prevent_default();
             return;
         }
-        if event.is_held
+        if self.microphone_mode == MicrophoneMode::PushToTalkGlobalKeyHeld
+            || event.is_held
             || key.modifiers != Modifiers::default()
             || !window.is_window_active()
-            || [&self.message_input, &self.staff_search]
-                .iter()
-                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            || window.has_active_dialog(cx)
+            || self.message_input.focus_handle(cx).is_focused(window)
+            || self.staff_search.focus_handle(cx).is_focused(window)
         {
             return;
         }
-        if let Some(call) = self.call.as_ref().filter(|call| call.can_speak()) {
+        if let Some(call) = self.call.as_mut().filter(|call| call.can_speak()) {
             self.microphone_mode = MicrophoneMode::PushToTalkKeyHeld;
             call.set_microphone_intent(true);
             cx.stop_propagation();
@@ -100,12 +117,36 @@ impl Yapper {
         }
     }
 
+    /// Releases Space when it would type or the window loses the focus.
     pub(super) fn release_push_to_talk(&mut self, cx: &mut Context<Self>) {
+        if self.microphone_mode == MicrophoneMode::PushToTalkKeyHeld {
+            self.release_held_key(cx);
+        }
+    }
+
+    pub(super) fn release_held_key(&mut self, cx: &mut Context<Self>) {
         if self.microphone_mode.release_key() {
-            if let Some(call) = &self.call {
+            if let Some(call) = &mut self.call {
                 call.set_microphone_intent(false);
             }
             cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MicrophoneMode;
+
+    #[test]
+    fn either_held_key_returns_to_silence_once() {
+        for mut mode in [
+            MicrophoneMode::PushToTalkKeyHeld,
+            MicrophoneMode::PushToTalkGlobalKeyHeld,
+        ] {
+            assert!(mode.release_key());
+            assert!(mode == MicrophoneMode::PushToTalk);
+            assert!(!mode.release_key());
         }
     }
 }

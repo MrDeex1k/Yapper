@@ -51,7 +51,7 @@ func (s *Store) StartVoice(ctx context.Context, actor Participant, channel, subj
 	var channelID string
 	err = tx.QueryRow(ctx, "SELECT id::text FROM channels WHERE id=$1 AND kind='voice' AND NOT archived FOR SHARE", channel).Scan(&channelID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return MediaSession{}, ErrDenied
+		return MediaSession{}, channelDenial(ctx, tx, channel, "voice")
 	}
 	if err != nil {
 		return MediaSession{}, err
@@ -110,10 +110,16 @@ func (s *Store) StartVoice(ctx context.Context, actor Participant, channel, subj
 	if err != nil {
 		return MediaSession{}, err
 	}
+	// The join has already changed state, so a denial here must not look like a rejected
+	// request: clients repeat those, and a repeat would undo the action that won.
 	if tag.RowsAffected() != 1 {
-		return MediaSession{}, ErrDenied
+		return MediaSession{}, ErrConflict
 	}
-	return s.VoiceSession(ctx, session.Identity)
+	current, err := s.VoiceSession(ctx, session.Identity)
+	if errors.Is(err, ErrDenied) {
+		err = ErrConflict
+	}
+	return current, err
 }
 func (s *Store) VoiceSession(ctx context.Context, identity string) (MediaSession, error) {
 	var m MediaSession
@@ -159,16 +165,27 @@ func (s *Store) ForgetVoice(ctx context.Context, identity string) error {
 	_, err := s.Pool.Exec(ctx, "DELETE FROM media_sessions WHERE identity=$1 AND revoked", identity)
 	return err
 }
-func (s *Store) AllVoiceSessions(ctx context.Context) ([]MediaSession, error) {
-	rows, err := s.Pool.Query(ctx, "SELECT participant_id::text,identity,channel_id::text,auth_subject,auth_session_id FROM media_sessions")
+
+// VoiceSessionState reports whether a stored session may still be used.
+type VoiceSessionState struct {
+	MediaSession
+	Allowed       bool
+	ResumePending bool
+}
+
+func (s *Store) AllVoiceSessions(ctx context.Context) ([]VoiceSessionState, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT m.participant_id::text,m.identity,m.channel_id::text,m.auth_subject,m.auth_session_id,
+		NOT m.revoked AND NOT p.banned
+		AND (m.auth_subject!='' OR NOT EXISTS(SELECT FROM ip_blocks b WHERE b.address=m.client_ip)),m.resume_from<>''
+		FROM media_sessions m JOIN participants p ON p.id=m.participant_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := []MediaSession{}
+	result := []VoiceSessionState{}
 	for rows.Next() {
-		var m MediaSession
-		if err = rows.Scan(&m.ParticipantID, &m.Identity, &m.ChannelID, &m.AuthSubject, &m.AuthSessionID); err != nil {
+		var m VoiceSessionState
+		if err = rows.Scan(&m.ParticipantID, &m.Identity, &m.ChannelID, &m.AuthSubject, &m.AuthSessionID, &m.Allowed, &m.ResumePending); err != nil {
 			return nil, err
 		}
 		result = append(result, m)

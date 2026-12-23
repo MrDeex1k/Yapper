@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import yapper.StaffOption
 import yapper.StaffPage
 import yapper.applyStaff
@@ -21,6 +22,8 @@ import yapper.channelStaffActions
 import yapper.voiceStaffActions
 import yapper.Channel
 import yapper.staffSections
+
+private const val SEARCH_DELAY_MS = 300L
 
 internal class StaffPanelState {
     var section by mutableStateOf("")
@@ -31,11 +34,11 @@ internal class StaffPanelState {
     var page by mutableStateOf<StaffPage?>(null)
     var form by mutableStateOf<StaffActionForm?>(null)
     var invitation by mutableStateOf<String?>(null)
-    var error by mutableStateOf<String?>(null)
 }
 
 internal class StaffActionForm(val action: StaffOption) {
     val inputs = action.fields.map { it.value }.toMutableStateList()
+    var error by mutableStateOf<String?>(null)
 }
 
 @Composable
@@ -49,6 +52,8 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
     val filterRole = panel.role
     LaunchedEffect(panel, section, cursor, search, filterRole, panel.page == null, busy) {
         if (section.isNotEmpty() && !busy && panel.page == null) {
+            // Each typed character restarts this effect, so only a pause in typing sends a request.
+            if (search.isNotEmpty()) delay(SEARCH_DELAY_MS)
             model.client.filteredStaffPage(section, cursor, search, filterRole, model.locale) {
                 if (model.staffPanel === panel && panel.section == section && panel.cursor == cursor && panel.search == search && panel.role == filterRole) panel.page = it
             }
@@ -66,7 +71,6 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
                     }
                 }
             }
-            panel.error?.let { Text(copy(it), color = Danger) }
         }
         if (channel != null) {
             val current = model.state.membership?.channels?.firstOrNull { it.id == channel.id }
@@ -75,7 +79,7 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
             }
         } else if (section.isEmpty()) {
             items(staffSections(role)) { item ->
-                TextButton(onClick = { panel.section = item; panel.page = null; panel.error = null }) { Text(copy(item)) }
+                TextButton(onClick = { panel.section = item; panel.page = null }) { Text(copy(item)) }
             }
         } else {
             val current = panel.page
@@ -104,10 +108,13 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
         fun submit(values: List<String>) {
             model.client.applyStaff(action, values) { result ->
                 if (model.staffPanel === panel && panel.form === form) {
-                    panel.error = result.error
-                    panel.invitation = result.value
-                    if (result.error == null) panel.page = null
-                    panel.form = null
+                    // After an error the form stays open with the entered values.
+                    form.error = result.error
+                    if (result.error == null) {
+                        panel.invitation = result.value
+                        panel.page = null
+                        panel.form = null
+                    }
                 }
             }
         }
@@ -119,10 +126,12 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
                             password = field.kind == "password",
                             keyboard = if (field.kind == "number") KeyboardType.Number else KeyboardType.Text)
                     }
+                    if (action.key == "resetPassword") Text(copy("passwordResetNotice"), color = Muted, fontSize = 13.sp)
                     if (action.key in setOf("archiveChannel", "deleteChannel")) {
                         Text(model.state.membership?.channels?.firstOrNull { it.id == action.subject }?.name.orEmpty())
                         Text(copy(if (action.key == "deleteChannel") "deleteChannelWarning" else "archiveChannelWarning"))
                     }
+                    form.error?.let { Text(copy(it), color = Danger, fontSize = 13.sp) }
                     if (action.key == "moveCategory") {
                         TextButton(enabled = !busy, onClick = { submit(listOf("")) }) { Text(copy("uncategorized")) }
                         model.state.membership?.categories.orEmpty().forEach { category ->

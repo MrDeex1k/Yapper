@@ -5,31 +5,31 @@ use crate::{
     voice::{self, Command, Event, Peer},
 };
 use gpui::{
-    AppContext, Bounds, Context, Entity, FocusHandle, Task, Window, WindowBounds, WindowOptions,
-    px, size,
+    AppContext, Context, Entity, FocusHandle, QuitMode, Task, Window, WindowOptions, px, size,
 };
 use gpui_component::{
     Root,
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, TextareaState},
 };
 use livekit::{PlayoutDeviceInfo, RecordingDeviceInfo};
 use preferences::Preferences;
 use push_to_talk::MicrophoneMode;
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc, watch},
 };
+use yapper_event_policy::Unread;
+use yapper_voice_policy::MicrophoneReturn;
 
+mod account;
 mod appearance;
+mod attention;
 mod chat;
 mod chat_view;
 mod events;
+mod global_key;
+mod placement;
 mod preferences;
 mod push_to_talk;
 mod staff;
@@ -43,27 +43,33 @@ pub fn run() -> gpui::Result<()> {
     let window_error = startup_error.clone();
     gpui_platform::application()
         .with_assets(appearance::Assets)
+        // Otherwise the app would quit before `quit_after_last_window` finishes.
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_component::init(cx);
             appearance::configure(cx);
 
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+            let announced = attention::Announced::default();
+            attention::quit_after_last_window(announced.clone(), cx);
 
-            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+            let preferences = Preferences::load();
+            let (bounds, display) = placement::restore(preferences.window.as_ref(), cx);
             let window_task = cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(560.), px(480.))),
+                    window_bounds: Some(bounds),
+                    display_id: display,
+                    window_min_size: Some(size(
+                        px(placement::MIN_WIDTH),
+                        px(placement::MIN_HEIGHT),
+                    )),
                     ..Default::default()
                 },
                 |window, cx| {
-                    window.set_window_title("Yapper");
-                    let app = cx.new(|cx| Yapper::new(window, cx, handle));
+                    let app = cx.new(|cx| {
+                        let mut app = Yapper::new(window, cx, handle, preferences, announced);
+                        app.open_last_server(window, cx);
+                        app
+                    });
                     cx.new(|cx| Root::new(app, window, cx))
                 },
             );
@@ -89,7 +95,7 @@ struct Yapper {
     password: Entity<InputState>,
     nickname: Entity<InputState>,
     invitation: Entity<InputState>,
-    message_input: Entity<InputState>,
+    message_input: Entity<TextareaState>,
     staff_search: Entity<InputState>,
     roles: Option<staff::Roles>,
     staff_revision: u64,
@@ -102,12 +108,25 @@ struct Yapper {
     catalog_refresh: Arc<Notify>,
     event_task: Option<Task<()>>,
     events_connected: bool,
+    events_wake: Arc<Notify>,
     call: Option<Call>,
     chat: Option<chat::Chat>,
     inactive_chats: HashMap<String, chat::Chat>,
     chat_task: Option<Task<()>>,
     chat_refresh: Arc<Notify>,
+    /// Channels with messages from others that the user has not read on any device.
+    unread: Unread<String>,
+    report_task: Option<Task<()>>,
+    verify_task: Option<Task<()>>,
+    window_active: bool,
+    /// The open channel got a message from someone else while the window was in the background.
+    missed: Option<i64>,
+    announced: attention::Announced,
+    /// The number of channels in the window title.
+    titled: usize,
+    placement_task: Option<Task<()>>,
     microphone_mode: MicrophoneMode,
+    global_key: Option<global_key::Listener>,
     channels_open: bool,
     show_sign_in_form: bool,
     switching_server: bool,
@@ -126,10 +145,10 @@ struct Call {
     microphones: Vec<RecordingDeviceInfo>,
     outputs: Vec<PlayoutDeviceInfo>,
     deafened: bool,
-    muted_peers: HashSet<String>,
     state: CallState,
     can_publish: bool,
     microphone_active: bool,
+    microphone_return: MicrophoneReturn,
 }
 
 #[derive(PartialEq, Eq)]
@@ -141,13 +160,22 @@ enum CallState {
 }
 
 impl Yapper {
-    fn new(window: &mut Window, cx: &mut Context<Self>, runtime: Handle) -> Self {
-        let preferences = Preferences::load();
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        runtime: Handle,
+        preferences: Preferences,
+        announced: attention::Announced,
+    ) -> Self {
+        Self::watch_attention(window, cx);
+        Self::watch_placement(window, cx);
+        Self::watch_global_key(cx);
         appearance::apply_message_size(preferences.message_size(), cx);
         let language = match preferences.language.as_deref() {
             Some("pl") => Language::Polish,
             _ => Language::English,
         };
+        let microphone_mode = MicrophoneMode::saved(&preferences);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("voice.example.com"));
         let nickname = cx.new(|cx| InputState::new(window, cx));
         let invitation = cx.new(|cx| InputState::new(window, cx).masked(true));
@@ -165,15 +193,18 @@ impl Yapper {
             }
         })
         .detach();
-        let message_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(language.copy().message_placeholder));
+        let message_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder(language.copy().message_placeholder)
+        });
         cx.subscribe_in(
             &message_input,
             window,
             |app, _, event, window, cx| match event {
-                InputEvent::PressEnter {
-                    secondary: false, ..
-                } => app.send_chat(window, cx),
+                // Shift+Enter has already added a line.
+                InputEvent::PressEnter { shift: false, .. } => app.send_chat(window, cx),
                 InputEvent::Focus => app.release_push_to_talk(cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
@@ -188,12 +219,7 @@ impl Yapper {
             }
         })
         .detach();
-        cx.observe_window_activation(window, |app, window, cx| {
-            if !window.is_window_active() {
-                app.release_push_to_talk(cx);
-            }
-        })
-        .detach();
+        Self::watch_activity(window, cx);
         Self {
             runtime,
             language,
@@ -216,12 +242,22 @@ impl Yapper {
             catalog_refresh: Arc::new(Notify::new()),
             event_task: None,
             events_connected: false,
+            events_wake: Arc::new(Notify::new()),
             call: None,
             chat: None,
             inactive_chats: HashMap::new(),
             chat_task: None,
             chat_refresh: Arc::new(Notify::new()),
-            microphone_mode: MicrophoneMode::Manual,
+            unread: Unread::default(),
+            report_task: None,
+            verify_task: None,
+            window_active: attention::is_in_use(window),
+            missed: None,
+            announced,
+            titled: 0,
+            placement_task: None,
+            microphone_mode,
+            global_key: None,
             channels_open: false,
             show_sign_in_form: false,
             switching_server: false,
@@ -235,18 +271,26 @@ impl Yapper {
         self.connect_address(self.address.read(cx).value().to_string(), window, cx);
     }
 
+    fn open_last_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = self.preferences.last_server().map(str::to_owned) else {
+            return;
+        };
+        self.address.update(cx, |input, cx| {
+            input.set_value(address.clone(), window, cx);
+        });
+        self.connect_address(address, window, cx);
+    }
+
     fn connect_address(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_request_pending {
             return;
         }
         self.session_request_pending = true;
         self.error = None;
-        let result = self.runtime.spawn(async move {
-            let (server, installation) = Server::connect(&address).await?;
-            // Fresh admission can replace a saved credential. Keep the chooser open on restore errors.
-            let admission = server.restore().await?;
-            Ok::<_, Failure>((server, installation, admission))
-        });
+        // Fresh admission can replace a saved credential. Keep the chooser open on restore errors.
+        let result = self
+            .runtime
+            .spawn(async move { Server::open(&address).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await.unwrap_or(Err(Failure::Network));
             let _ = this.update_in(cx, |app, window, cx| {
@@ -307,7 +351,7 @@ impl Yapper {
         cx.notify();
     }
 
-    fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sign_out(&mut self, scope: account::SignOut, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_request_pending || self.call.is_some() {
             return;
         }
@@ -319,7 +363,12 @@ impl Yapper {
             return;
         };
         self.session_request_pending = true;
-        let result = self.runtime.spawn(async move { session.sign_out().await });
+        let result = self.runtime.spawn(async move {
+            match scope {
+                account::SignOut::ThisDevice => session.sign_out().await,
+                account::SignOut::Everywhere => session.sign_out_everywhere().await,
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await.unwrap_or(Err(Failure::Network));
             let _ = this.update_in(cx, |app, window, cx| {
@@ -395,7 +444,7 @@ impl Yapper {
         if let Some(call) = &mut self.call {
             if call.channel_id != id && !self.switching_server {
                 self.switching_channel = Some((session, id, name));
-                call.leave();
+                call.switch();
             }
             self.channels_open = false;
             cx.notify();
@@ -416,13 +465,20 @@ impl Yapper {
             microphones: Vec::new(),
             outputs: Vec::new(),
             deafened: false,
-            muted_peers: HashSet::new(),
             state: CallState::Joining,
             can_publish: false,
             microphone_active: false,
+            microphone_return: MicrophoneReturn::default(),
         });
-        self.runtime
-            .spawn(voice::run(session, id, receive, desired_microphone, send));
+        let settings = self.preferences.voice.clone();
+        self.runtime.spawn(voice::run(
+            session,
+            id,
+            settings,
+            receive,
+            desired_microphone,
+            send,
+        ));
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.recv().await {
                 let ended = matches!(&event, Event::Ended(_));
@@ -481,6 +537,13 @@ impl Yapper {
                 {
                     call.set_microphone_intent(true);
                 }
+                if call.state == CallState::Reconnecting
+                    && call.microphone_return.resumed(Instant::now())
+                    && can_publish
+                    && !call.deafened
+                {
+                    call.set_microphone_intent(true);
+                }
                 if call.state != CallState::Leaving {
                     call.state = CallState::Connected;
                 }
@@ -504,6 +567,20 @@ impl Yapper {
                 self.error = None;
             }
             Event::Reconnecting => {
+                if call.state != CallState::Leaving {
+                    call.state = CallState::Reconnecting;
+                }
+                call.microphone_active = false;
+                let interrupted = self.microphone_mode == MicrophoneMode::Manual
+                    && call.microphone_intent.borrow().is_some();
+                call.set_microphone_intent(false);
+                if interrupted {
+                    call.microphone_return.interrupted(Instant::now());
+                }
+                self.microphone_mode.release_key();
+            }
+            Event::Replacing => {
+                // A replacement session starts muted, like every new one.
                 if call.state != CallState::Leaving {
                     call.state = CallState::Reconnecting;
                 }
@@ -535,6 +612,7 @@ impl Yapper {
             return;
         }
         self.switching_server = false;
+        self.preferences.forget_last_server();
         self.installation = None;
         self.clear_session(window, cx);
         cx.notify();
@@ -552,6 +630,11 @@ impl Yapper {
         self.chat_task = None;
         self.chat = None;
         self.inactive_chats.clear();
+        self.unread = Unread::default();
+        self.missed = None;
+        self.announced.withdraw_all(cx).detach();
+        self.report_task = None;
+        self.verify_task = None;
         self.message_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.channels_open = false;
@@ -562,14 +645,25 @@ impl Yapper {
 }
 
 impl Call {
-    fn set_microphone_intent(&self, enabled: bool) {
+    /// Turns the microphone on or off, which also cancels its pending return after a gap.
+    fn set_microphone_intent(&mut self, enabled: bool) {
+        self.microphone_return.cancel();
         self.microphone_intent
             .send_replace(enabled.then_some(self.connection));
     }
 
     fn leave(&mut self) {
+        self.end(Command::Leave);
+    }
+
+    /// Ends this call so that the one in another channel can start right after it.
+    fn switch(&mut self) {
+        self.end(Command::Switch);
+    }
+
+    fn end(&mut self, command: Command) {
         self.state = CallState::Leaving;
         self.set_microphone_intent(false);
-        let _ = self.commands.send(Command::Leave);
+        let _ = self.commands.send(command);
     }
 }

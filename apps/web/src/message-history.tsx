@@ -1,22 +1,50 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Hash, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
 import { api } from "./api";
 import { errorText } from "./errors";
-import { MemberMenu, type ModerationNotice } from "./server-actions";
-import { isStaff } from "./moderation-panel";
+import { isStaff, type ModerationNotice } from "./staff";
+import { MemberMenu } from "./staff-tools";
+import { MessageText } from "./message-text";
+import type { Drafts, Edit } from "./message-composer";
 
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),
   pl: new Intl.DateTimeFormat("pl", { hour: "2-digit", minute: "2-digit" }),
 };
+const dayFormatters = {
+  en: new Intl.DateTimeFormat("en", { dateStyle: "full" }),
+  pl: new Intl.DateTimeFormat("pl", { dateStyle: "full" }),
+};
+const dayLabels = { en: new WeakMap<Message, string>(), pl: new WeakMap<Message, string>() };
+function dayLabel(message: Message, locale: Locale) {
+  const cache = dayLabels[locale];
+  const known = cache.get(message);
+  if (known !== undefined) return known;
+  const label = dayFormatters[locale].format(new Date(message.createdAt));
+  cache.set(message, label);
+  return label;
+}
 
-export function MessageHistory({
+/** Older messages load by themselves when this little is left above the visible ones. */
+const loadOlderPx = 300;
+
+/** Memoized, because speaking changes in a call redraw the workspace several times a second. */
+export const MessageHistory = memo(function MessageHistory({
   items,
   user,
   locale,
+  drafts,
   archived,
   locked,
   historyReady,
@@ -32,6 +60,7 @@ export function MessageHistory({
   items: Message[];
   user: CurrentUser;
   locale: Locale;
+  drafts: Drafts;
   archived: boolean;
   locked: boolean;
   historyReady: boolean;
@@ -47,10 +76,18 @@ export function MessageHistory({
   const t = messages[locale];
   const history = useRef<HTMLElement>(null);
   const followLatest = useRef(true);
+  const shown = useRef({ firstId: "", height: 0 });
   useLayoutEffect(() => {
     const node = history.current;
-    if (node && followLatest.current) node.scrollTop = node.scrollHeight;
+    if (!node) return;
+    const { firstId, height } = shown.current;
+    if (followLatest.current) node.scrollTop = node.scrollHeight;
+    else if (items[0]?.id !== firstId && items.some((item) => item.id === firstId))
+      // Older messages went in above, so the ones being read stay where they were.
+      node.scrollTop += node.scrollHeight - height;
+    shown.current = { firstId: items[0]?.id ?? "", height: node.scrollHeight };
   }, [items]);
+  const days = items.map((item) => dayLabel(item, locale));
   return (
     <section
       ref={history}
@@ -62,6 +99,8 @@ export function MessageHistory({
       onScroll={(event) => {
         const node = event.currentTarget;
         followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+        shown.current.height = node.scrollHeight;
+        if (hasOlder && !loadingOlder && !locked && node.scrollTop < loadOlderPx) onLoadOlder();
       }}
     >
       {hasOlder && (
@@ -89,35 +128,39 @@ export function MessageHistory({
           <p>{t.emptyChatDescription}</p>
         </div>
       )}
-      {items.map((message) => (
-        <MessageRow
-          key={message.id}
-          message={message}
-          locale={locale}
-          own={message.authorId === user.participant.id}
-          actor={user.participant}
-          archived={archived}
-          locked={locked}
-          onChanged={onChanged}
-          onModerate={onModerate}
-          onModerationError={onModerationError}
-          onModerationNotice={onModerationNotice}
-        />
+      {items.map((message, index) => (
+        <Fragment key={message.id}>
+          {days[index] !== days[index - 1] && <p className="message-day">{days[index]}</p>}
+          <MessageRow
+            message={message}
+            locale={locale}
+            drafts={drafts}
+            own={message.authorId === user.participant.id}
+            actor={user.participant}
+            archived={archived}
+            locked={locked}
+            onChanged={onChanged}
+            onModerate={onModerate}
+            onModerationError={onModerationError}
+            onModerationNotice={onModerationNotice}
+          />
+        </Fragment>
       ))}
     </section>
   );
-}
+});
 
-type Action = { kind: "edit"; body: string; revision: number } | { kind: "delete" };
+type Action = ({ kind: "edit" } & Edit) | { kind: "delete" };
 
 function validEdit(body: string) {
   const length = Array.from(body.trim()).length;
   return length >= 1 && length <= 2000;
 }
 
-function MessageRow({
+const MessageRow = memo(function MessageRow({
   message,
   locale,
+  drafts,
   own,
   actor,
   archived,
@@ -129,6 +172,7 @@ function MessageRow({
 }: {
   message: Message;
   locale: Locale;
+  drafts: Drafts;
   own: boolean;
   actor: CurrentUser["participant"];
   archived: boolean;
@@ -140,7 +184,10 @@ function MessageRow({
 }) {
   const t = messages[locale];
   const staff = isStaff(actor);
-  const [action, setAction] = useState<Action | null>(null);
+  const [action, setAction] = useState<Action | null>(() => {
+    const edit = own ? drafts.edit(message.id) : undefined;
+    return edit ? { kind: "edit", ...edit } : null;
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -148,16 +195,25 @@ function MessageRow({
   const actionKind = action?.kind;
   const isEditStale = action?.kind === "edit" && action.revision !== message.revision;
   useEffect(() => {
-    if (actionKind) form.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    // A form restored with its text was not opened just now, so it leaves the focus alone.
+    if (actionKind && previousTrigger.current)
+      form.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, [actionKind]);
+  function change(next: Action | null) {
+    setAction(next);
+    drafts.setEdit(
+      message.id,
+      next?.kind === "edit" ? { body: next.body, revision: next.revision } : null,
+    );
+  }
   function open(next: Action, trigger: HTMLElement) {
     previousTrigger.current = trigger;
     setError(null);
-    setAction(next);
+    change(next);
   }
   function cancel() {
     setError(null);
-    setAction(null);
+    change(null);
     previousTrigger.current?.focus();
   }
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -236,7 +292,7 @@ function MessageRow({
           </time>
           {message.editedAt && <small>{t.messageEdited}</small>}
         </header>
-        {action?.kind !== "edit" && <p>{message.body}</p>}
+        {action?.kind !== "edit" && <MessageText body={message.body} />}
         {action && (
           <MessageActionForm
             form={form}
@@ -249,13 +305,11 @@ function MessageRow({
             newerBody={isEditStale ? message.body : null}
             onUseLatest={() => {
               setError(null);
-              setAction((current) =>
-                current?.kind === "edit" ? { ...current, revision: message.revision } : current,
-              );
+              if (action.kind === "edit") change({ ...action, revision: message.revision });
             }}
-            onBody={(body) =>
-              setAction((current) => (current?.kind === "edit" ? { ...current, body } : current))
-            }
+            onBody={(body) => {
+              if (action.kind === "edit") change({ ...action, body });
+            }}
             onCancel={cancel}
             onSave={save}
           />
@@ -263,7 +317,7 @@ function MessageRow({
       </div>
     </article>
   );
-}
+});
 
 function MessageActionForm({
   form,

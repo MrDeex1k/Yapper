@@ -29,6 +29,9 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		return healthcheck(os.Args[2:])
+	}
 	verifier, err := identity.NewVerifier(os.Getenv("AUTH_ISSUER"), "yapper-api", os.Getenv("AUTH_JWKS_URL"))
 	if err != nil {
 		return err
@@ -54,6 +57,7 @@ func run() error {
 	if password, ok := os.LookupEnv("DATABASE_PASSWORD"); ok {
 		config.ConnConfig.Password = password
 	}
+	community.ConfigurePool(config)
 	pool, err := pgxpool.NewWithConfig(startup, config)
 	if err != nil {
 		return errors.New("invalid database configuration")
@@ -64,7 +68,10 @@ func run() error {
 	}
 	store := &community.Store{Pool: pool}
 	if len(os.Args) == 2 && os.Args[1] == "migrate" {
-		return store.Migrate(startup)
+		// Rebuilding an index of a large history takes longer than a normal start.
+		update, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		return store.Migrate(update)
 	}
 	expires, err := time.Parse(time.RFC3339, os.Getenv("SETUP_TOKEN_EXPIRES_AT"))
 	if err != nil {
@@ -108,7 +115,8 @@ func run() error {
 	defer stop()
 	var workers sync.WaitGroup
 	workers.Go(func() { mediaService.Reconcile(ctx) })
-	workers.Go(func() { api.RunMessageRetention(ctx) })
+	workers.Go(func() { api.RunMessageCleanup(ctx) })
+	workers.Go(func() { api.RunEventAccess(ctx) })
 	defer func() { stop(); workers.Wait() }()
 	done := make(chan error, 1)
 	go func() { done <- serve() }()
@@ -133,6 +141,25 @@ func run() error {
 		}
 		return err
 	}
+}
+
+// healthcheck lets the scratch image check itself. It asks only whether the
+// process serves HTTP: a dependency outage must not mark this container unhealthy.
+func healthcheck(args []string) error {
+	target := "http://127.0.0.1:8080"
+	if len(args) != 0 {
+		target = args[0]
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	response, err := client.Get(target + "/internal/live")
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("health check answered %d", response.StatusCode)
+	}
+	return nil
 }
 
 func loadHTTPServerTLS(certFile, keyFile string) (*tls.Config, error) {
