@@ -716,3 +716,38 @@ test("joins voice muted, switches microphone modes and leaves", async ({ page, b
     await context.close();
   }
 });
+
+test("shows muted participants joining and leaving voice without delay", async ({
+  page,
+  browser,
+}) => {
+  await openOwner(page);
+  const code = await inviteGuests(page, 2);
+  const options = { baseURL: new URL(page.url()).origin, locale: "en-US" };
+  const contexts = await Promise.all([browser.newContext(options), browser.newContext(options)]);
+  try {
+    const [watcher, guest] = await Promise.all(contexts.map((context) => context.newPage()));
+    if (!watcher || !guest) throw new Error("The voice pages are missing.");
+    const name = unique("Quick guest");
+    await join(watcher, unique("Voice watcher"), code);
+    await join(guest, name, code);
+    const enter = async (target: Page) => {
+      await target.getByRole("button", { name: "Lounge", exact: true }).click();
+      await expect(target.getByRole("button", { name: en.unmute })).toBeEnabled({
+        timeout: 20_000,
+      });
+    };
+    await enter(watcher);
+    const listed = watcher.locator(".channel-people").getByTitle(name, { exact: true });
+    // LiveKit batches silent participants every 3 seconds. One round could hit the
+    // end of a batch by chance, so several have to be quick.
+    for (let round = 0; round < 4; round++) {
+      await enter(guest);
+      await expect(listed).toBeVisible({ timeout: 1_000 });
+      await guest.getByRole("button", { name: en.leaveVoice }).click();
+      await expect(listed).toBeHidden({ timeout: 1_000 });
+    }
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+});

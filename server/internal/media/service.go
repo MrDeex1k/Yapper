@@ -22,7 +22,6 @@ import (
 	lkauth "github.com/livekit/protocol/auth"
 	"github.com/livekit/protocol/livekit"
 	lksdk "github.com/livekit/server-sdk-go/v2"
-	"github.com/twitchtv/twirp"
 )
 
 type Service struct {
@@ -169,11 +168,7 @@ func (s *Service) remove(ctx context.Context, m community.MediaSession) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := s.room.RemoveParticipant(bounded, &livekit.RoomParticipantIdentity{Room: m.ChannelID, Identity: m.Identity})
-	if problem, ok := errors.AsType[twirp.Error](err); ok && problem.Code() == twirp.NotFound {
-		return nil
-	}
-	return err
+	return removeParticipant(bounded, s.room, m.ChannelID, m.Identity)
 }
 
 // admissionTimeout bounds the checks of one signaling handshake, not the connection.
@@ -264,6 +259,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
+	// The proxy returns when the signaling connection ends, which also ends the announcement.
+	announcing, stopAnnouncing := context.WithTimeout(r.Context(), announceTimeout)
+	var announcement sync.WaitGroup
+	defer announcement.Wait()
+	defer stopAnnouncing()
+	room := s.room
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(s.target)
@@ -309,6 +310,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !trackedDuringCheck {
 				return net.ErrClosed
 			}
+			announcement.Go(func() {
+				// Without it the call still works; others only see the change later.
+				if err := announce(announcing, room, m.ChannelID, m.Identity); err != nil && announcing.Err() == nil {
+					slog.Warn("voice participant not announced", "error", err)
+				}
+			})
 			return nil
 		},
 	}

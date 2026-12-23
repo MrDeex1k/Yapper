@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -692,6 +693,47 @@ func TestSelfHostedReplayGate(t *testing.T) {
 		}
 		if _, err := service.room.GetParticipant(ctx, &livekit.RoomParticipantIdentity{Room: channel, Identity: replacement.Identity}); err != nil {
 			t.Fatal("cleanup removed the replacement participant", err)
+		}
+	})
+	t.Run("leaving right after joining is prompt", func(t *testing.T) {
+		invitation, err := store.Invite(ctx, owner.ID, community.InvitationOptions{MaxUses: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasty, _, err := store.Guest(ctx, "hasty", invitation, netip.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveChannel(ctx, owner.ID, "", "Short visits", "voice", ""); err != nil {
+			t.Fatal(err)
+		}
+		channels, err := store.Channels(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		voice := channels[slices.IndexFunc(channels, func(c community.Channel) bool { return c.Name == "Short visits" })].ID
+		// LiveKit loses the race between its own cleanup and the removal only in some rounds.
+		for round := range 40 {
+			grant, err := service.Grant(ctx, hasty, voice, "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			address := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/livekit/rtc?protocol=15&access_token=" + url.QueryEscape(grant.Token)
+			ws, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPHeader: header})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = ws.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			err = service.Leave(ctx, hasty.ID, grant.Identity)
+			_ = ws.CloseNow()
+			if took := time.Since(start); err != nil || took > time.Second {
+				t.Fatalf("round %d: leave took %v: %v", round, took, err)
+			}
+			requireRemoved(t, ctx, service, voice, grant.Identity)
 		}
 	})
 	t.Run("abandoned grant is removed after the recovery window", func(t *testing.T) {
