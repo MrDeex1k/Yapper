@@ -4,7 +4,9 @@ use crate::{
     signaling,
     voice::{self, Command, Event, Peer},
 };
-use gpui::{AppContext, Context, Entity, FocusHandle, Task, Window, WindowOptions, px, size};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, QuitMode, Task, Window, WindowOptions, px, size,
+};
 use gpui_component::{
     Root,
     input::{InputEvent, InputState, TextareaState},
@@ -41,16 +43,14 @@ pub fn run() -> gpui::Result<()> {
     let window_error = startup_error.clone();
     gpui_platform::application()
         .with_assets(appearance::Assets)
+        // Otherwise the app would quit before `quit_after_last_window` finishes.
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_component::init(cx);
             appearance::configure(cx);
 
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+            let announced = attention::Announced::default();
+            attention::quit_after_last_window(announced.clone(), cx);
 
             let preferences = Preferences::load();
             let (bounds, display) = placement::restore(preferences.window.as_ref(), cx);
@@ -66,7 +66,7 @@ pub fn run() -> gpui::Result<()> {
                 },
                 |window, cx| {
                     let app = cx.new(|cx| {
-                        let mut app = Yapper::new(window, cx, handle, preferences);
+                        let mut app = Yapper::new(window, cx, handle, preferences, announced);
                         app.open_last_server(window, cx);
                         app
                     });
@@ -164,9 +164,9 @@ impl Yapper {
         cx: &mut Context<Self>,
         runtime: Handle,
         preferences: Preferences,
+        announced: attention::Announced,
     ) -> Self {
-        let announced = attention::Announced::default();
-        Self::watch_attention(announced.clone(), window, cx);
+        Self::watch_attention(window, cx);
         Self::watch_placement(window, cx);
         Self::watch_global_key(cx);
         appearance::apply_message_size(preferences.message_size(), cx);
@@ -630,7 +630,7 @@ impl Yapper {
         self.inactive_chats.clear();
         self.unread = Unread::default();
         self.missed = None;
-        self.announced.withdraw_all(cx);
+        self.announced.withdraw_all(cx).detach();
         self.report_task = None;
         self.message_input
             .update(cx, |input, cx| input.set_value("", window, cx));

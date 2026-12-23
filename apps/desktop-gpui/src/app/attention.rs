@@ -1,10 +1,8 @@
 //! Tells the user about new messages while they look at something else.
 
 use super::Yapper;
-use gpui::{App, Context, SystemNotification, Window};
-#[cfg(target_os = "windows")]
-use std::time::Duration;
-use std::{cell::RefCell, collections::HashSet, mem, rc::Rc};
+use gpui::{App, Context, FutureExt, SystemNotification, Task, Window};
+use std::{cell::RefCell, collections::HashSet, mem, rc::Rc, time::Duration};
 
 /// Identifies the app to Windows, which keeps the notification settings of each app.
 pub(super) const APP_ID: &str = "pl.yapper.gpui";
@@ -19,7 +17,7 @@ fn title(waiting: usize) -> String {
     }
 }
 
-/// The channels with a notification from this run, shared with the code that runs at exit.
+/// The channels with a notification from this run, shared with the code that quits the app.
 #[derive(Clone, Default)]
 pub(super) struct Announced(Rc<RefCell<HashSet<String>>>);
 
@@ -40,11 +38,40 @@ impl Announced {
         }
     }
 
-    pub(super) fn withdraw_all(&self, cx: &App) {
-        for channel in mem::take(&mut *self.0.borrow_mut()) {
-            cx.dismiss_system_notification(&channel).detach();
-        }
+    pub(super) fn withdraw_all(&self, cx: &App) -> Task<()> {
+        let withdrawals: Vec<Task<()>> = mem::take(&mut *self.0.borrow_mut())
+            .iter()
+            .map(|channel| cx.dismiss_system_notification(channel))
+            .collect();
+        cx.foreground_executor().spawn(async move {
+            for withdrawal in withdrawals {
+                withdrawal.await;
+            }
+        })
     }
+}
+
+/// How long a closed app may stay to withdraw its notifications.
+const EXIT_LIMIT: Duration = Duration::from_secs(1);
+
+/// Quits after the last window closes and its notifications are gone.
+///
+/// Windows withdraws them on the main thread, which does no such work once the app is quitting.
+pub(super) fn quit_after_last_window(announced: Announced, cx: &App) {
+    cx.on_window_closed(move |cx, _| {
+        if !cx.windows().is_empty() {
+            return;
+        }
+        let withdrawal = announced
+            .withdraw_all(cx)
+            .with_timeout(EXIT_LIMIT, cx.background_executor());
+        cx.spawn(async move |cx| {
+            let _ = withdrawal.await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    })
+    .detach();
 }
 
 /// How often Windows is asked which app is in front.
@@ -95,6 +122,10 @@ impl Yapper {
 
     fn update_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = is_in_use(window);
+        if !active {
+            // Also without a change: Windows can report the app in front late, after a key press.
+            self.release_push_to_talk(cx);
+        }
         if self.window_active == active {
             return;
         }
@@ -103,16 +134,10 @@ impl Yapper {
             self.events_wake.notify_one();
             self.schedule_report(cx);
             self.note_seen(cx);
-        } else {
-            self.release_push_to_talk(cx);
         }
     }
 
-    pub(super) fn watch_attention(
-        announced: Announced,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn watch_attention(window: &mut Window, cx: &mut Context<Self>) {
         cx.set_app_identity(APP_ID, NAME);
         window.set_window_title(NAME);
 
@@ -127,13 +152,6 @@ impl Yapper {
                 });
             });
         });
-
-        // The window and this entity are gone by then, so only the shared list is left.
-        App::on_app_quit(cx, move |cx| {
-            announced.withdraw_all(cx);
-            async {}
-        })
-        .detach();
 
         cx.observe_in(&cx.entity(), window, |app, _, window, _| {
             let waiting = app.unread.channels().count() + usize::from(app.missed.is_some());
