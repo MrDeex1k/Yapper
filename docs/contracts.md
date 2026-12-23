@@ -97,4 +97,4 @@ When Go cannot reach AUTH or PostgreSQL, it returns `503 service_unavailable`. C
 
 ## Native client conformance
 
-GPUI, Android, iPhone, iPad, and macOS use this contract for admission, chat, and voice. Guest requests carry the server-issued cookie and the installation Origin. Registered sessions use AUTH tokens for application authorization. Native clients hold their own credentials for each origin. See the [platform evidence](validation.md) and [Stage 8 plan](stage-8-terminal-plan.md).
+GPUI, Android, iPhone, iPad, and macOS use this contract for admission, chat, and voice. Guest requests carry the server-issued cookie and the installation Origin. Registered sessions use AUTH tokens for application authorization. Native clients hold their own credentials for each origin. See the [platform evidence](validation.md) and [Stage 8 plan](plans/stage-8-terminal-plan.md).

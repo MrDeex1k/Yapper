@@ -1,6 +1,6 @@
 # Stage 6 — Native Android and iOS clients
 
-**Status: phone and tablet clients implemented, with physical-device and distribution acceptance pending.** The [native apps](../apps/mobile/README.md) reuse the existing Web feature set. Tablet windows have a two-pane workspace at wider sizes and share the phone navigation in narrow windows. The real-device milestone is two physical phones joining the same self-hosted server as separate guests and talking to each other.
+**Status: phone and tablet clients implemented, with physical-device and distribution acceptance pending.** The [native apps](../../apps/mobile/README.md) reuse the existing Web feature set. Tablet windows have a two-pane workspace at wider sizes and share the phone navigation in narrow windows. The real-device milestone is two physical phones joining the same self-hosted server as separate guests and talking to each other.
 
 ## First mobile release scope
 
@@ -18,13 +18,13 @@
 | iOS and iPadOS                     | Swift and SwiftUI, with the shared Kotlin framework linked in Xcode, Keychain for credentials, and the LiveKit Swift SDK and Apple audio session APIs.                                                                      |
 | Existing server                    | Go remains authoritative for community state, permissions, and voice admission. Better Auth owns staff accounts. Application events and media signaling use separate connections. Both SDKs signal through Go.              |
 
-Credentials and sessions are scoped by canonical server origin. Android and Apple SDKs use bearer media signaling. Application events use a ticket and the installation Origin. See the [HTTP and event contracts](contracts.md) and [identity boundaries](architecture.md#identity-and-authorization).
+Credentials and sessions are scoped by canonical server origin. Android and Apple SDKs use bearer media signaling. Application events use a ticket and the installation Origin. See the [HTTP and event contracts](../contracts.md) and [identity boundaries](../architecture.md#identity-and-authorization).
 
 Stage 7 shares Swift presentation and audio code with the Apple mobile target. Its Swift transport and session logic build independently of the mobile Kotlin framework.
 
 ## Work sequence
 
-The [mobile verification record](evidence/stage-6-mobile.md) tracks implementation results and open physical-device checks. The original milestones below define acceptance for the stage.
+The [mobile verification record](../evidence/stage-6-mobile.md) tracks implementation results and open physical-device checks. The original milestones below define acceptance for the stage.
 
 | Milestone                       | Work                                                                                                                                                                                                                                                                                                                                                                                                                  | Exit check                                                                                                                                                                             |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -33,7 +33,7 @@ The [mobile verification record](evidence/stage-6-mobile.md) tracks implementati
 | 3. Voice and lifecycle          | Add voice controls and a persistent active-call surface. Test microphone denial and recovery, route changes including Bluetooth, foreground-to-background transitions, device lock, interruptions and Wi-Fi/cellular switching. Check revocation and cleanup when leaving or switching servers.                                                                                                                       | A real Android phone and iPhone pass the voice matrix, with accurate microphone state and no duplicate voice session after reconnect.                                                  |
 | 4. Private build and acceptance | Review Polish and English, VoiceOver and TalkBack, and phone/tablet layouts. Prepare installable signed Android and iOS builds for the agreed private channel and exercise an update over a prior test build.                                                                                                                                                                                                         | A tester can install, join, chat, call, and update using the published private instructions. Record supported versions, device evidence, and known limits.                             |
 
-Android background calls must account for the microphone foreground service and its while-in-use permission restrictions. On iOS, verify background audio, route handling and interruptions through the app's audio session. Start with an explicitly joined call on each platform. Confirm that relaunch and reconnect never start an unexpected microphone capture. The only automatic return is a microphone that was on before a network gap of at most ten seconds, as [Product](product.md#voice-communication) describes.
+Android background calls must account for the microphone foreground service and its while-in-use permission restrictions. On iOS, verify background audio, route handling and interruptions through the app's audio session. Start with an explicitly joined call on each platform. Confirm that relaunch and reconnect never start an unexpected microphone capture. The only automatic return is a microphone that was on before a network gap of at most ten seconds, as [Product](../product.md#voice-communication) describes.
 
 ## Acceptance
 

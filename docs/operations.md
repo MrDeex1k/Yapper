@@ -1,6 +1,6 @@
 # Installation and operations
 
-The local Compose smoke installation has passed. A temporary Cloudflare Tunnel test also verified public HTTPS, login and chat over WSS. The tunnel was removed after testing. Stage 3 rehearsed backup, clean-project restore, update, and diagnostics locally. The desktop LAN call and local TURN fixture have separate evidence. Public-network media and deployment-host acceptance remain open. See the [Stage 3 record](evidence/stage-3-automated.md), [desktop call](evidence/stage-4-desktop.md), and [TURN test](development.md#turn-deployment-test). `compose.yaml` provides Caddy, Go, AUTH, PostgreSQL and LiveKit. Use `compose.smoke.yaml` only for loopback HTTP testing.
+`compose.yaml` provides Caddy, Go, AUTH, PostgreSQL, and LiveKit. Use `compose.smoke.yaml` only for loopback HTTP testing. Backup, restore, update, and diagnostics were rehearsed locally; media over a public network and acceptance on a deployment host remain open. See the [Stage 3 record](evidence/stage-3-automated.md).
 
 The base Compose configuration requires `YAPPER_DOMAIN` (trusted public domain), `YAPPER_PUBLIC_IP` (advertised media address), and the distinct secrets/database settings in `.env.example`. Ingress uses TCP 80/443; media uses TCP 7881 and UDP 7882. Internal signaling port 7880 must remain private so clients cannot bypass Go admission/revocation. The optional [TURN overlay](#turntls-on-one-public-ipv4-address) adds restrictive-network fallback. Generated development settings are not a production installation procedure.
 
@@ -66,7 +66,14 @@ Set `YAPPER_AUTH_IMAGE`, `YAPPER_SERVER_IMAGE`, and `YAPPER_INGRESS_IMAGE` to re
 
 The base ingress prefers hybrid key exchange when the client supports it. Add `-f compose.pqc.yaml` after the base file to require TLS 1.3 with `X25519MLKEM768` on the application hostname. Keep the existing trusted public certificate and ACME renewal. This policy applies to HTTPS and application WebSockets. On the TURN overlay, the TURN listener and WebRTC media retain their own negotiation.
 
-Add `-f compose.internal-tls.yaml` independently to secure Caddy → Go/AUTH, Go → AUTH/JWKS, Go → LiveKit signaling and Room Service, and both database connections. This also covers the database migration containers. The LiveKit TLS proxy shares its network namespace and forwards to LiveKit's loopback listener. A supervisor inside the LiveKit container restarts a crashed LiveKit process with bounded backoff, so the shared network namespace and the proxy stay in place. If the LiveKit container itself is restarted or recreated, the proxy detects the detached namespace and exits so Docker's restart policy reattaches it. Configure an absolute `YAPPER_INTERNAL_TLS_DIR` in the protected environment file. Provide the public CA certificate as `ca.crt` and a separate `tls.crt` and `tls.key` for each of the directories `auth`, `server`, `postgres`, and `livekit`. Each leaf needs a DNS subject alternative name matching its directory name. Keep the CA signing key offline. Protect each private key and grant read access only to its service. The pinned containers run AUTH as UID 1000, Go as UID 10001, PostgreSQL Alpine as UID 70, and the LiveKit TLS proxy as root. PostgreSQL accepts a key owned by its service account with mode `0600`, or a root-owned key readable by the service group with mode `0640`. Restart each affected service after a certificate replacement. Supply replacement internal service certificates before restoring to another host.
+Add `-f compose.internal-tls.yaml` independently to protect the internal connections: Caddy to Go and AUTH, Go to AUTH and LiveKit, and all database connections, including migrations.
+
+1. Set an absolute `YAPPER_INTERNAL_TLS_DIR` in the protected environment file.
+2. Put the public CA certificate there as `ca.crt`. Keep the CA signing key offline.
+3. Add `tls.crt` and `tls.key` in each of the directories `auth`, `server`, `postgres`, and `livekit`. Each certificate needs a DNS subject alternative name that matches its directory name.
+4. Let only its own service read each key. AUTH runs as UID 1000, Go as UID 10001, PostgreSQL as UID 70, and the LiveKit TLS proxy as root. PostgreSQL accepts a key that it owns with mode `0600`, or a root-owned key readable by its group with mode `0640`.
+
+Restart each affected service after replacing its certificate, and supply new internal certificates before restoring to another host. The LiveKit TLS proxy shares LiveKit's network namespace. A crashed LiveKit process restarts inside its container, and after a restart of the whole container the proxy exits so that Docker attaches it again.
 
 Validate one installation with each overlay before enforcing it on the public hostname. Record the negotiated TLS group for public HTTPS, WSS, and the protected internal legs. Check that a classical-only client and TLS 1.2 fail on the strict public profile. Verify that database connections reject plaintext and that service clients reject untrusted certificates. Keep Go, AUTH, PostgreSQL, and LiveKit signaling unexposed. Protect the live PostgreSQL volume with host-side encryption if offline disk confidentiality is required.
 
@@ -187,19 +194,7 @@ Before public distribution, revisit installer signing/notarization, update trust
 
 ## Repository history reset
 
-**Approved intent:** keep `MrDeex1k/Yapper` on GitHub and start a completely new Git history. **Current status:** reset executed on 2026-09-29; see [evidence and remaining limitations](evidence/stage-0.md#repository-reset).
-
-Execute this as a dedicated operation at the start of implementation, not as an incidental documentation edit:
-
-1. Inspect the remote's current default branch, branch/tag refs, protections, active PRs, and any attached worktrees. Preserve the new approved documents. Record the intended ref changes before applying them.
-2. Initialize a fresh local repository with a root commit containing the new baseline; ensure it has no parent from the old history. Keep credentials, generated output, and backups out of that commit.
-3. Replace the remote default branch with the new root using an explicit expected-old-ref guard. If the remote changed since inspection, inspect again rather than overwriting unexpected work.
-4. Remove obsolete project-owned branch and tag refs retaining the old history according to the recorded reset scope. Identify any PR or protected-ref blocker instead of assuming the default-branch rewrite removes every reference.
-5. Verify a fresh clone has the intended new root and only the intended branches/tags, and that repository identity/settings remain intact. Restore any temporarily adjusted protection and apply the squash-only workflow.
-
-Repository deletion is excluded. Git history replacement does not guarantee physical erasure from GitHub retention, PR refs, forks, cached objects, or other people's clones. Releases, build artifacts, and packages are separate resources; inspect and address their scope explicitly during the reset instead of assuming a force-push removes them.
-
-The procedure above is retained for audit; the linked evidence records what was actually executed.
+The history was replaced once, on 2026-09-29. The [record](evidence/stage-0.md#repository-reset) holds the procedure and what it did not erase. Do it again only as a separate operation that the owner approves, and keep the GitHub repository.
 
 ## Database connection credentials
 

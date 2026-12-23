@@ -41,4 +41,4 @@ Sign in with an owner or moderator account. Open the ellipsis beside a channel i
 
 Open the server's settings menu and choose **Community settings** on Android or **Settings** on iOS/iPadOS. **Manage channels** includes the full catalog, including archived channels. Only owners can permanently delete channels and open **Members and roles** to search by nickname or participant UUID and grant or revoke moderator access.
 
-See the [mobile plan](../../docs/stage-6-mobile-plan.md), [verification record](../../docs/evidence/stage-6-mobile.md), and [server contract](../../docs/contracts.md).
+See the [mobile plan](../../docs/plans/stage-6-mobile-plan.md), [verification record](../../docs/evidence/stage-6-mobile.md), and [server contract](../../docs/contracts.md).

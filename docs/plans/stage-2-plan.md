@@ -1,6 +1,6 @@
 # Stage 2 implementation proposal
 
-**Status: closed.** This document records the original work sequence. See the [Stage 2 acceptance record](evidence/stage-2-acceptance.md) for outcomes and platform limits.
+**Status: closed.** This document records the original work sequence. See the [Stage 2 acceptance record](../evidence/stage-2-acceptance.md) for outcomes and platform limits.
 
 ## Change sequence
 
@@ -19,7 +19,7 @@ Each change includes the API and migration work it needs, the user-facing flow i
 
 - Go remains authoritative for community permissions and voice admission. Better Auth owns accounts and sessions. Preserve the existing browser origin checks and the Go-gated LiveKit signaling path when testing native clients.
 - Evolve the shared `v1` HTTP and WebSocket contracts with each change. Keep Stage 1 identities, chat history, and invitations usable after schema updates. Verify migrations with existing test data and fresh PostgreSQL 19 volumes.
-- The GPUI task is a prototype. Stage 4 delivers the full Windows and Linux client with one-to-one parity with the Web interface carried forward from the Stage 1 desktop shell. Preserve layout, colors, typography, icons, component states, keyboard behavior, and responsive behavior. Compare equivalent screens at matched window sizes and display scaling before accepting the port. macOS uses Web for the first release and has a dedicated Swift client planned for [Stage 7](implementation-plan.md#stage-7--native-macos-client). Global push-to-talk and package validation belong to Stage 4.
+- The GPUI task is a prototype. Stage 4 delivers the full Windows and Linux client with one-to-one parity with the Web interface carried forward from the Stage 1 desktop shell. Preserve layout, colors, typography, icons, component states, keyboard behavior, and responsive behavior. Compare equivalent screens at matched window sizes and display scaling before accepting the port. macOS uses Web for the first release and has a dedicated Swift client planned for [Stage 7](../implementation-plan.md#stage-7--native-macos-client). Global push-to-talk and package validation belong to Stage 4.
 - Explain the limits of anonymous bans and lost guest credentials in the applicable screens. Custom roles, attachments, direct messages, screen sharing, and camera remain later work.
 
 ## Technology stack
@@ -41,7 +41,7 @@ These versions are from the Stage 1 baseline carried into this branch. Use the m
 ### Web data and form state
 
 - The invitation list uses `@tanstack/react-query` 5.108.2. Scope the query client to the active conversation identity and discard inactive invitation data when the owner panel closes. Refresh the list after successful create and revoke actions. Keep generated codes in the panel's local state and keep message cursor synchronization in the existing conversation transport.
-- The Web channel editor uses React Hook Form 7.92.0, Zod 4.6.7, and `@hookform/resolvers` 7.0.7. It shows field errors in Polish and English, confirms discarding a draft when switching channels, and preserves the draft on a failed write. Go retains validation and authorization. See the [channel editor evidence](evidence/stage-2-channels.md#web-channel-editor-forms) and the [later Web tooling entries](implementation-plan.md#stage-3--operational-reliability-and-capacity).
+- The Web channel editor uses React Hook Form 7.92.0, Zod 4.6.7, and `@hookform/resolvers` 7.0.7. It shows field errors in Polish and English, confirms discarding a draft when switching channels, and preserves the draft on a failed write. Go retains validation and authorization. See the [channel editor evidence](../evidence/stage-2-channels.md#web-channel-editor-forms) and the [later Web tooling entries](stages-0-4.md#stage-3--operational-reliability-and-capacity).
 
 ### Windows and Linux GPUI prototype
 
@@ -54,4 +54,4 @@ Use Rust and Cargo with [GPUI](https://gpui.rs/) for the native UI. The followin
 
 ## Review and evidence
 
-Work items 1–5 are implemented. See the [admission report](evidence/stage-2-admission.md), [channel report](evidence/stage-2-channels.md), [moderation report](evidence/stage-2-moderation.md), [message report](evidence/stage-2-messages.md), and [voice report](evidence/stage-2-voice.md) for local results and remaining acceptance checks. Work item 6 has a native prototype in [apps/desktop-gpui](../apps/desktop-gpui/README.md). See the [GPUI evidence](evidence/stage-2-gpui.md) for build and runtime verification. Record each result against the [functional scenarios and desktop acceptance](validation.md) with the tested revision and relevant platform limits. The [implementation roadmap](implementation-plan.md) tracks formal stage completion separately.
+Work items 1–5 are implemented. See the [admission report](../evidence/stage-2-admission.md), [channel report](../evidence/stage-2-channels.md), [moderation report](../evidence/stage-2-moderation.md), [message report](../evidence/stage-2-messages.md), and [voice report](../evidence/stage-2-voice.md) for local results and remaining acceptance checks. Work item 6 has a native prototype in [apps/desktop-gpui](../../apps/desktop-gpui/README.md). See the [GPUI evidence](../evidence/stage-2-gpui.md) for build and runtime verification. Record each result against the [functional scenarios and desktop acceptance](../validation.md) with the tested revision and relevant platform limits. The [implementation roadmap](../implementation-plan.md) tracks formal stage completion separately.

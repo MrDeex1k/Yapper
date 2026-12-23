@@ -1,8 +1,8 @@
 # Stage 3 implementation plan
 
-**Status: closed.** Stage 3 implementation and scoped acceptance are complete. The local capacity run met all recorded thresholds. The maintainer confirmed the Windows GPUI and macOS Web call under load. See the [verification record](evidence/stage-3-automated.md#stage-3-implementation-verification).
+**Status: closed.** Stage 3 implementation and scoped acceptance are complete. The local capacity run met all recorded thresholds. The maintainer confirmed the Windows GPUI and macOS Web call under load. See the [verification record](../evidence/stage-3-automated.md#stage-3-implementation-verification).
 
-This document records the original work sequence. See the [operations guide](operations.md) for current commands and the [validation criteria](validation.md#capacity-gate) for the acceptance gates.
+This document records the original work sequence. See the [operations guide](../operations.md) for current commands and the [validation criteria](../validation.md#capacity-gate) for the acceptance gates.
 
 ## 1. Coordinated backup and clean restore
 
@@ -50,4 +50,4 @@ Suggested branch `test/verify-capacity-and-recovery`.
 - Keep the current Compose and application stack. Add TanStack Table only if the participant directory or moderation audit needs sortable and filterable columns. Define server-side filtering and stable ordering across the entire result set before connecting a paginated table.
 - Stage 4 owns full GPUI/Web parity, desktop packages, and the release device matrix.
 
-The [physical acceptance record](evidence/stage-3-automated.md#physical-acceptance-under-load) documents the device test and the deployment limits of the run.
+The [physical acceptance record](../evidence/stage-3-automated.md#physical-acceptance-under-load) documents the device test and the deployment limits of the run.
