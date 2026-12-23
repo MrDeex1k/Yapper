@@ -150,7 +150,10 @@ class TestSocket {
     TestSocket.last = this;
     TestSocket.opened++;
   }
-  emit(type: string, payload?: { channelId?: string; heartbeat?: number }) {
+  emit(
+    type: string,
+    payload?: Partial<Message> & { heartbeat?: number; previousRevision?: number },
+  ) {
     this.onmessage?.({ data: JSON.stringify({ type, payload }) });
   }
   close() {
@@ -363,12 +366,71 @@ test("a rejected token is refreshed once for all requests and an AUTH outage kee
 
     tokenStatus = 401;
     await expect(read()).rejects.toMatchObject({ status: 401 });
-    await expect(read()).rejects.toMatchObject({ status: 403 });
-    expect(fetchMock.mock.calls.at(-1)?.[1]?.headers).not.toHaveProperty("Authorization");
+    const calls = fetchMock.mock.calls.length;
+    await expect(read()).rejects.toMatchObject({ status: 401 });
+    await expect(requestFromServer("/api/v1/messages", {})).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock.mock.calls).toHaveLength(calls);
   } finally {
     fetchMock.mockImplementation(async () => Response.json({}));
     await logout();
     fetchMock.mockRestore();
+  }
+});
+
+test("an edit in progress returns with its channel without taking the focus", async () => {
+  browser.sessionStorage.clear();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const own = { ...sample, authorId: "viewer" };
+  const history = () => (
+    <MessageHistory
+      items={[own]}
+      historyReady
+      loadingHistory={false}
+      hasOlder={false}
+      loadingOlder={false}
+      onLoadOlder={() => {}}
+      onChanged={() => {}}
+      onModerate={() => {}}
+      onModerationError={() => {}}
+      onModerationNotice={() => {}}
+      archived={false}
+      locked={false}
+      user={{
+        participant: { id: "viewer", nickname: "Viewer", role: "participant", micMuted: false },
+        channels: [],
+        categories: [],
+        account: false,
+        unread: [],
+      }}
+      drafts={createDrafts("viewer")}
+      locale="en"
+    />
+  );
+  const field = () => container.querySelector("textarea");
+  let root = createRoot(container);
+  try {
+    await act(async () => root.render(history()));
+    await act(async () =>
+      container.querySelector<HTMLElement>('[aria-label="Edit message"]')?.click(),
+    );
+    expect(document.activeElement).toBe(field());
+    // Happy DOM does not support the input events React listens for, so call the handler.
+    await act(async () => {
+      const [, props] =
+        Object.entries(field() ?? {}).find(([key]) => key.startsWith("__reactProps$")) ?? [];
+      (props as { onChange: (event: unknown) => void }).onChange({ target: { value: "Better" } });
+    });
+    await act(async () => root.unmount());
+
+    root = createRoot(container);
+    await act(async () => root.render(history()));
+    expect(field()?.value).toBe("Better");
+    expect(document.activeElement).not.toBe(field());
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    browser.sessionStorage.clear();
   }
 });
 
@@ -536,10 +598,12 @@ test("chat shows the empty state only after the new channel's history resolves e
         archived={false}
         locked={false}
         user={user}
+        drafts={drafts}
         locale="pl"
       />
     );
   }
+  const drafts = createDrafts("viewer");
   type Page = Awaited<ReturnType<typeof readTimeline>>;
   const secondPage = Promise.withResolvers<Page>();
   const emptyPage = Promise.withResolvers<Page>();
@@ -835,7 +899,8 @@ function mountComposer() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const drafts = createDrafts();
+  browser.sessionStorage.clear();
+  const drafts = createDrafts("me");
   const field = () => container.querySelector("textarea") as HTMLTextAreaElement;
   const show = (channel: string) =>
     act(async () =>
@@ -1259,6 +1324,64 @@ test("an announced message appears without a request unless an earlier change is
   } finally {
     changes = [];
     await close();
+  }
+});
+
+test("leaving a long history keeps a reloadable window of recent messages", async () => {
+  const { view, open, close } = mountConversation();
+  const messages = Array.from({ length: 501 }, (_, i) => ({
+    ...sample,
+    id: String(i + 1),
+    sequence: i + 1,
+    revision: i + 1,
+  }));
+  readTimeline.mockImplementationOnce(async () => ({ messages, before: 0, revision: 501 }));
+  try {
+    await open("a");
+    expect(view.current.messages).toHaveLength(501);
+    await open("b");
+    await open("a");
+    expect(view.current.messages).toHaveLength(500);
+    expect(view.current.hasOlder).toBe(true);
+    readTimeline.mockImplementationOnce(async () => ({
+      messages: messages.slice(0, 1),
+      before: 0,
+      revision: 501,
+    }));
+    await act(async () => view.current.loadOlder());
+    expect(view.current.messages).toEqual(messages);
+    expect(view.current.hasOlder).toBe(false);
+  } finally {
+    await close();
+  }
+});
+
+test("partial reads and deletion of the last unread message reconcile with the server", async () => {
+  jest.useFakeTimers();
+  let unread = ["b"];
+  const refresh = mock(async (): Promise<CurrentUser> => ({
+    participant: { id: "guest", nickname: "Guest", role: "participant", micMuted: false },
+    channels: [],
+    categories: [],
+    account: false,
+    unread,
+  }));
+  const { view, open, close } = mountConversation(refresh);
+  try {
+    await open("a");
+    await act(async () => TestSocket.last.emit("ready"));
+    await act(async () => TestSocket.last.emit("channel.read", { channelId: "b", sequence: 5 }));
+    await act(async () => void jest.advanceTimersByTime(250));
+    expect([...view.current.unread]).toEqual(["b"]);
+    unread = [];
+    for (let i = 0; i < 3; i++)
+      await act(async () => TestSocket.last.emit("messages.changed", { channelId: "b" }));
+    await act(async () => void jest.advanceTimersByTime(250));
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect([...view.current.unread]).toEqual([]);
+  } finally {
+    await close();
+    jest.useRealTimers();
   }
 });
 

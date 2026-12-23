@@ -127,6 +127,14 @@ function openSession(
     }
   }
 
+  let verification: ReturnType<typeof setTimeout> | undefined;
+  function verifyUnread() {
+    verification ??= setTimeout(() => {
+      verification = undefined;
+      void updateCommunity();
+    }, 250);
+  }
+
   const events = subscribeEvents({
     onStatus(status) {
       connected = status === "connected";
@@ -150,6 +158,7 @@ function openSession(
           break;
         case "messages.changed":
           if (event.payload.channelId === current?.channelId) current.timeline.sync();
+          else if (unread.marked(event.payload.channelId)) verifyUnread();
           break;
         case "message.created": {
           const { previousRevision, ...message } = event.payload;
@@ -159,7 +168,8 @@ function openSession(
           break;
         }
         case "channel.read":
-          unread.readElsewhere(event.payload.channelId, event.payload.sequence);
+          if (!unread.readElsewhere(event.payload.channelId, event.payload.sequence))
+            verifyUnread();
       }
     },
   });
@@ -201,6 +211,7 @@ function openSession(
     loadOlder: () => current?.timeline.loadOlder(),
     close() {
       controller.abort();
+      clearTimeout(verification);
       clearTimeout(communityRetry);
       unread.close();
       for (const timeline of timelines.values()) timeline.dispose();

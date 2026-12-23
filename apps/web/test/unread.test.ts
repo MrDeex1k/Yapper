@@ -10,7 +10,7 @@ function message(channelId: string, sequence: number, authorId = "other"): Messa
     nickname: authorId,
     body: "text",
     createdAt: "2026-12-22T10:00:00Z",
-    edited: false,
+    requestId: `request-${sequence}`,
     sequence,
     revision: sequence,
   };
@@ -60,7 +60,10 @@ test("another device clears a mark only when it read the newest message", () => 
   expect(state.marks).toEqual([]);
   unread.refreshing();
   unread.refreshed(["a"]);
-  unread.readElsewhere("a", 7);
+  expect(unread.readElsewhere("a", 7)).toBe(false);
+  expect(state.marks).toEqual(["a"]);
+  unread.refreshing();
+  unread.refreshed([]);
   expect(state.marks).toEqual([]);
 });
 
@@ -92,4 +95,18 @@ test("reading is reported once per second for messages of other people that are 
     ["a", 5],
     ["a", 5],
   ]);
+});
+
+test("a channel read elsewhere during a community read is confirmed with the server", () => {
+  using view = setup();
+  const { state, unread } = view;
+  unread.refreshing();
+  // The answer may have been prepared before the other device read the channel.
+  expect(unread.readElsewhere("a", 7)).toBe(false);
+  unread.refreshed(["a"]);
+  expect(state.marks).toEqual(["a"]);
+  unread.refreshing();
+  unread.refreshed([]);
+  expect(state.marks).toEqual([]);
+  expect(unread.readElsewhere("a", 7)).toBe(true);
 });

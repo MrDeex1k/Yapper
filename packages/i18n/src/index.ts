@@ -125,6 +125,8 @@ export const en = {
   connected: "Connected",
   disconnected: "Disconnected",
   reconnect: "Reconnect",
+  sessionExpired: "Your session ended. Reconnect to check your identity before sending messages.",
+  reloadWithDrafts: "Voice needs an update. Reloading will discard your unsent drafts. Reload now?",
   moderation: "Moderation",
   moderateParticipant: "Moderate participant",
   chooseParticipant: "Participant",
@@ -402,6 +404,10 @@ export const pl: Record<keyof typeof en, string> = {
   connected: "Połączono",
   disconnected: "Rozłączono",
   reconnect: "Połącz ponownie",
+  sessionExpired:
+    "Sesja wygasła. Połącz się ponownie, żeby sprawdzić tożsamość przed wysłaniem wiadomości.",
+  reloadWithDrafts:
+    "Rozmowy głosowe wymagają aktualizacji. Odświeżenie usunie niewysłane szkice. Odświeżyć teraz?",
   moderation: "Moderacja",
   moderateParticipant: "Moderuj uczestnika",
   chooseParticipant: "Uczestnik",

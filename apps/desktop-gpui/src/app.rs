@@ -117,6 +117,7 @@ struct Yapper {
     /// Channels with messages from others that the user has not read on any device.
     unread: Unread<String>,
     report_task: Option<Task<()>>,
+    verify_task: Option<Task<()>>,
     window_active: bool,
     /// The open channel got a message from someone else while the window was in the background.
     missed: Option<i64>,
@@ -249,6 +250,7 @@ impl Yapper {
             chat_refresh: Arc::new(Notify::new()),
             unread: Unread::default(),
             report_task: None,
+            verify_task: None,
             window_active: attention::is_in_use(window),
             missed: None,
             announced,
@@ -632,6 +634,7 @@ impl Yapper {
         self.missed = None;
         self.announced.withdraw_all(cx).detach();
         self.report_task = None;
+        self.verify_task = None;
         self.message_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.channels_open = false;

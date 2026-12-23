@@ -8,6 +8,8 @@ internal class Unread {
     private val pending = mutableMapOf<String, Long>()
     /** Channels that changed after the last membership read started. Its answer may be older. */
     private val changed = mutableSetOf<String>()
+    /** The last membership read has not been applied. Its answer may still mark a channel. */
+    private var reading = false
     private var open: String? = null
 
     val channels: Set<String> get() = marks.keys.toSet()
@@ -43,17 +45,24 @@ internal class Unread {
         if (channelId !in pending) pending[channelId] = sequence
     }
 
-    /** Another device of this participant read the channel. */
-    fun readElsewhere(channelId: String, sequence: Long) {
-        if ((marks[channelId] ?: 0) <= sequence) clear(channelId)
+    /** Another device read the channel. False when only a new membership read can confirm it. */
+    fun readElsewhere(channelId: String, sequence: Long): Boolean {
+        val known = marks[channelId]
+        if (known == 0L || known == null && reading && channelId != open) return false
+        if (known == null || known <= sequence) clear(channelId)
+        return true
     }
 
-    fun refreshing() = changed.clear()
+    fun refreshing() {
+        reading = true
+        changed.clear()
+    }
 
     fun refreshed(channelIds: List<String>) {
+        reading = false
         marks.keys.retainAll { it in channelIds || it in changed }
         for (channelId in channelIds) {
-            if (channelId != open && channelId !in changed && channelId !in marks) marks[channelId] = 0
+            if (channelId != open && channelId !in changed) marks[channelId] = 0
         }
     }
 

@@ -9,6 +9,7 @@ final class CommunityClient {
     private static let stablePeriod = Duration.seconds(10)
     /// Reading several new messages in a row sends one report.
     private static let reportDelay = Duration.seconds(1)
+    private static let verifyDelay = Duration.milliseconds(250)
     private static let keptHistories = 20
     private static let serverRestart = "server_restart"
     private static let lastServer = "lastServer"
@@ -44,6 +45,7 @@ final class CommunityClient {
     private var drafts: [String: String] = [:]
     private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
     private var report: Task<Void, Never>?
+    private var verification: Task<Void, Never>?
     private var visible = true
     /// Called for a message of another person that is not on screen.
     var onUnseenMessage: ((Channel) -> Void)?
@@ -367,11 +369,13 @@ final class CommunityClient {
                 }
                 if fromOther {
                     unread.announce(channelId, sequence: event.payload?.sequence ?? 0)
+                } else if event.type == "messages.changed", state.unread.contains(channelId) {
+                    verifyUnread()
                 }
             case "channel.read":
                 if let channelId = event.payload?.channelId, let sequence = event.payload?.sequence {
                     if channelId == state.channel?.id { state.missed = false }
-                    unread.readElsewhere(channelId, sequence: sequence)
+                    if !unread.readElsewhere(channelId, sequence: sequence) { verifyUnread() }
                 }
             default: break
             }
@@ -385,6 +389,7 @@ final class CommunityClient {
         state.connectionProblem = problem
         cancelVoice()
         stopMemberSync()
+        stopVerification()
         history?.cancel()
         state.loadingOlder = false
         eventLoop?.cancel()
@@ -459,6 +464,22 @@ final class CommunityClient {
         }
     }
 
+    private func stopVerification() {
+        verification?.cancel()
+        verification = nil
+    }
+
+    /// Asks the server soon whether channels are still unread, once for all changes until then.
+    private func verifyUnread() {
+        guard verification == nil else { return }
+        verification = Task {
+            try? await Task.sleep(for: Self.verifyDelay)
+            guard !Task.isCancelled else { return }
+            verification = nil
+            refreshMember()
+        }
+    }
+
     private func stopMemberSync() {
         memberSync?.cancel()
         memberSync = nil
@@ -474,6 +495,7 @@ final class CommunityClient {
     /// Opens a channel from memory at once and reads only what changed since the last visit.
     private func show(_ channel: Channel?) {
         history?.cancel()
+        history?.trimCache()
         unread.show(channel?.id)
         history = channel.map { channel in histories.first { $0.channelId == channel.id } ?? History(channelId: channel.id) }
         if let history {
@@ -777,6 +799,7 @@ final class CommunityClient {
         histories = []
         report?.cancel()
         report = nil
+        stopVerification()
         unread = Unread()
         state = CommunityState(savedServers: state.savedServers, busy: state.busy)
     }
@@ -816,7 +839,27 @@ private final class History {
     func add(_ message: Message) {
         // Changes up to the known revision are applied already, possibly with its deletion.
         guard let revision, message.revision > revision else { return }
-        messages = ((messages ?? []).filter { $0.id != message.id } + [message]).sorted { $0.sequence < $1.sequence }
+        if (messages?.last?.sequence ?? 0) < message.sequence {
+            if messages == nil { messages = [] }
+            messages?.append(message)
+            return
+        }
+        var items = messages ?? []
+        let index = items.firstIndex { $0.sequence >= message.sequence } ?? items.endIndex
+        if index < items.endIndex && items[index].id == message.id {
+            if items[index].revision >= message.revision { return }
+            items[index] = message
+        } else {
+            items.insert(message, at: index)
+        }
+        messages = items
+    }
+
+    func trimCache() {
+        guard let messages, messages.count > 500 else { return }
+        let recent = messages.suffix(500)
+        before = recent[recent.startIndex].sequence
+        self.messages = Array(recent)
     }
 
     /// Adds an announced message if it directly follows the known revision. Otherwise the changes must be read.

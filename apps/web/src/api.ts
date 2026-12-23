@@ -21,8 +21,24 @@ import type {
   ModeratorInput,
   ModeratorProvisioned,
 } from "@yapper/api";
-type AccountSession = { token: string; refreshedAt: number; refresh?: Promise<void> };
+type AccountSession = {
+  token: string;
+  /** The person this workspace belongs to. */
+  subject: string | undefined;
+  refreshedAt: number;
+  expired?: boolean;
+  refresh?: Promise<void>;
+};
 let account: AccountSession | null = null;
+const expiryListeners = new Set<() => void>();
+export function observeExpiry(listener: () => void) {
+  expiryListeners.add(listener);
+  return () => void expiryListeners.delete(listener);
+}
+export function accountExpired() {
+  return account?.expired === true;
+}
+
 export class APIError extends Error {
   constructor(
     public code: string,
@@ -66,18 +82,32 @@ async function readAccountToken() {
     if (!response.ok) throw new APIError("access_denied", response.status);
     return response.json() as Promise<{ token: string }>;
   });
+  if (!body?.token) throw new APIError("access_denied", 401);
   return body.token;
+}
+function tokenSubject(token: string) {
+  try {
+    const payload = (token.split(".")[1] ?? "").replaceAll("-", "+").replaceAll("_", "/");
+    return (JSON.parse(atob(payload)) as { sub?: string }).sub;
+  } catch {
+    return undefined;
+  }
 }
 // Requests that need a new token at the same time share one refresh.
 function refreshAccount(session: AccountSession) {
   session.refresh ??= readAccountToken()
     .then((token) => {
+      // The cookie is shared by all tabs, so another person may have signed in in one of them.
+      if (tokenSubject(token) !== session.subject) throw new APIError("access_denied", 401);
       Object.assign(session, { token, refreshedAt: Date.now() });
     })
     .catch((error: unknown) => {
       // Only AUTH can end the sign-in. An outage or a rate limit keeps it for the next attempt.
-      if (account === session && error instanceof APIError && [401, 403].includes(error.status))
-        account = null;
+      if (account === session && error instanceof APIError && [401, 403].includes(error.status)) {
+        // Keep this workspace bound to the expired account until it is closed.
+        session.expired = true;
+        for (const listener of expiryListeners) listener();
+      }
       throw error;
     })
     .finally(() => {
@@ -98,7 +128,7 @@ export async function restoreAccount() {
   });
   if (session) {
     const token = await readAccountToken();
-    account ??= { token, refreshedAt: Date.now() };
+    account ??= { token, subject: tokenSubject(token), refreshedAt: Date.now() };
   } else account = null;
 }
 export async function request<T>(
@@ -123,6 +153,7 @@ async function requestWithSession<T>(
   signal: AbortSignal | undefined,
   method: string,
 ): Promise<T> {
+  if (session?.expired) throw new APIError("access_denied", 401);
   if (!session) return requestWithToken(path, body, signal, method, null);
   const expiring = session === account && Date.now() - session.refreshedAt > 240000;
   if (expiring) await refreshAccount(session);
@@ -183,7 +214,11 @@ export async function login(username: string, password: string): Promise<Current
       "GET",
       nextToken,
     );
-    account = { token: nextToken, refreshedAt: Date.now() };
+    account = {
+      token: nextToken,
+      subject: tokenSubject(nextToken),
+      refreshedAt: Date.now(),
+    };
     return user;
   } catch (error) {
     // Keep the guest session usable if AUTH succeeds but membership cannot load.

@@ -523,7 +523,7 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
-	beat := time.NewTicker(heartbeatInterval)
+	beat := time.NewTimer(heartbeatInterval)
 	defer beat.Stop()
 	write := func(data []byte) error {
 		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -541,11 +541,13 @@ func (a *CommunityAPI) events(w http.ResponseWriter, r *http.Request) {
 			if write(data) != nil {
 				return
 			}
+			beat.Reset(heartbeatInterval)
 		case <-beat.C:
 			// Browsers cannot observe protocol pings, so clients also get an event.
 			if write(heartbeat) != nil {
 				return
 			}
+			beat.Reset(heartbeatInterval)
 		case <-timer.C:
 			if !a.recentlyConfirmed(s, time.Now()) {
 				return

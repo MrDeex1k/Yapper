@@ -6,7 +6,9 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
-use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL, REPORT_DELAY, Unread};
+use yapper_event_policy::{
+    CONTROL_INTERVAL, FALLBACK_INTERVAL, REPORT_DELAY, Unread, VERIFY_DELAY,
+};
 
 use crate::{
     api::{Change, CreatedMessage, Error, Kind, Membership, Message, Session, Timeline},
@@ -198,6 +200,7 @@ impl Workspace {
             unread,
             focused: focus,
             report_at: None,
+            verify_at: None,
             output,
             voice,
             voice_settings: chosen,
@@ -308,6 +311,8 @@ struct Worker {
     focused: watch::Receiver<bool>,
     /// When the collected read positions go to the server.
     report_at: Option<Instant>,
+    /// When the server is asked whether marked channels still have unread messages.
+    verify_at: Option<Instant>,
     output: watch::Sender<Snapshot>,
     voice: watch::Sender<voice::Status>,
     voice_settings: watch::Receiver<voice::Settings>,
@@ -346,6 +351,7 @@ impl Worker {
             }
             let next_check = checked + self.check_interval();
             let report_at = self.report_at;
+            let verify_at = self.verify_at;
             tokio::select! {
                 _ = stopped.changed() => break,
                 hint = hints.recv() => {
@@ -375,6 +381,9 @@ impl Worker {
                 Ok(()) = self.focused.changed() => self.schedule_report(),
                 () = sleep_until(report_at.unwrap_or(next_check)), if report_at.is_some() => {
                     self.report_read();
+                }
+                () = sleep_until(verify_at.unwrap_or(next_check)), if verify_at.is_some() => {
+                    self.load_catalog();
                 }
                 () = sleep_until(next_check) => {
                     checked = Instant::now();
@@ -499,8 +508,11 @@ impl Worker {
                     self.load_latest();
                 }
             }
-            // Other channels catch up when the user opens them.
-            Hint::Chat(_) => {}
+            Hint::Chat(channel) => {
+                if self.unread.contains(&channel) {
+                    self.verify_unread();
+                }
+            }
             Hint::Message {
                 channel,
                 author,
@@ -514,7 +526,9 @@ impl Worker {
                 }
             }
             Hint::Read { channel, sequence } => {
-                if self.unread.read_elsewhere(channel, sequence) {
+                if self.unread.needs_confirmation(&channel) {
+                    self.verify_unread();
+                } else if self.unread.read_elsewhere(channel, sequence) {
                     self.show_unread();
                 }
             }
@@ -681,7 +695,14 @@ impl Worker {
         self.load_latest();
     }
 
+    /// Loads the community soon, once for all changes that arrive until then.
+    fn verify_unread(&mut self) {
+        self.verify_at
+            .get_or_insert_with(|| Instant::now() + VERIFY_DELAY);
+    }
+
     fn load_catalog(&mut self) {
+        self.verify_at = None;
         if self.catalog.claim() {
             self.unread.refreshing();
             let session = self.session.clone();

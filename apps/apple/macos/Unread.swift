@@ -6,6 +6,8 @@ struct Unread {
     private var pending: [String: Int64] = [:]
     /// Channels that changed after the last membership read started. Its answer may be older.
     private var changed: Set<String> = []
+    /// The last membership read has not been applied. Its answer may still mark a channel.
+    private var reading = false
     private var open: String?
 
     var channels: Set<String> { Set(marks.keys) }
@@ -42,16 +44,23 @@ struct Unread {
         if pending[channelId] == nil { pending[channelId] = sequence }
     }
 
-    /// Another device of this participant read the channel.
-    mutating func readElsewhere(_ channelId: String, sequence: Int64) {
-        if marks[channelId] ?? 0 <= sequence { clear(channelId) }
+    /// Another device read the channel. False when only a new membership read can confirm it.
+    mutating func readElsewhere(_ channelId: String, sequence: Int64) -> Bool {
+        let known = marks[channelId]
+        if known == 0 || (known == nil && reading && channelId != open) { return false }
+        if (known ?? 0) <= sequence { clear(channelId) }
+        return true
     }
 
-    mutating func refreshing() { changed = [] }
+    mutating func refreshing() {
+        reading = true
+        changed = []
+    }
 
     mutating func refreshed(_ channelIds: [String]) {
+        reading = false
         marks = marks.filter { channelIds.contains($0.key) || changed.contains($0.key) }
-        for channelId in channelIds where channelId != open && !changed.contains(channelId) && marks[channelId] == nil {
+        for channelId in channelIds where channelId != open && !changed.contains(channelId) {
             marks[channelId] = 0
         }
     }

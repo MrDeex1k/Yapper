@@ -34,6 +34,8 @@ private const val OPENING_MS = 15_000L
 private const val STABLE_MS = 10_000L
 /** Reading several new messages in a row sends one report. */
 private const val REPORT_MS = 1_000L
+/** Changes of unread channels that arrive this close together cause one membership read. */
+private const val VERIFY_MS = 250L
 private const val KEPT_HISTORIES = 20
 private const val LAST_SERVER = "lastServer"
 
@@ -77,6 +79,7 @@ class MobileClient internal constructor(
     private val drafts = mutableMapOf<String, String>()
     private var unread = Unread()
     private var report: Job? = null
+    private var verification: Job? = null
     private var visible = true
     private var unreachableServer: String? = null
     private val pendingSends = PendingSends(store)
@@ -366,6 +369,7 @@ class MobileClient internal constructor(
                     if (!receiveMessage(event)) syncChat()
                     return
                 }
+                if (event.type == "messages.changed" && channelId in state.unread) verifyUnread()
                 val authorId = event.payload["authorId"]?.jsonPrimitive?.contentOrNull
                 if (event.type == "message.created" && authorId != state.membership?.participant?.id) {
                     unread.announce(channelId, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: 0)
@@ -374,7 +378,8 @@ class MobileClient internal constructor(
             }
             "channel.read" -> {
                 val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull ?: return
-                unread.readElsewhere(channelId, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: return)
+                val sequence = event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: return
+                if (!unread.readElsewhere(channelId, sequence)) verifyUnread()
                 set(state.copy(unread = unread.channels))
             }
         }
@@ -396,6 +401,7 @@ class MobileClient internal constructor(
         if (session !== authenticated) return
         cancelVoice()
         memberSync?.cancel()
+        verification?.cancel()
         history?.cancel()
         set(state.copy(connected = false, connectionProblem = problem, loadingOlder = false))
         socket?.cancel()
@@ -439,6 +445,15 @@ class MobileClient internal constructor(
     }
 
     /** Reads the membership in the background. A failure is retried and keeps the live connection. */
+    /** Asks the server whether channels are still unread. */
+    private fun verifyUnread() {
+        if (verification?.isActive == true) return
+        verification = scope.launch {
+            delay(VERIFY_MS)
+            refreshMember()
+        }
+    }
+
     private fun refreshMember() {
         val authenticated = session ?: return
         memberStale = true
@@ -489,6 +504,7 @@ class MobileClient internal constructor(
     /** Opens a channel from memory at once and reads only what changed since the last visit. */
     private fun show(channel: Channel?) {
         history?.cancel()
+        history?.trimCache()
         val next = channel?.let { histories.remove(it.id) ?: History(it.id) }
         history = next
         if (next != null) {
@@ -854,6 +870,7 @@ class MobileClient internal constructor(
         history = null
         histories.clear()
         report?.cancel()
+        verification?.cancel()
         unread = Unread()
         set(state.copy(membership = null, channel = null, messages = null, hasOlder = false, unread = emptySet(),
             voice = null, connected = false,

@@ -86,7 +86,7 @@ function createLazyVoice(onState: (next: VoiceState) => void) {
   }
   return {
     get: () => controller,
-    async join(channel: string) {
+    async join(channel: string, allowReload: () => boolean) {
       if (controller) return controller.join(channel);
       const version = ++attempt;
       // Browsers allow sound only from the click itself, not after the module has loaded.
@@ -96,7 +96,10 @@ function createLazyVoice(onState: (next: VoiceState) => void) {
         const loaded = await load();
         if (version === attempt && !disposed) await loaded.join(channel);
       } catch {
-        if (version !== attempt || disposed || (await reloadIfUpdated())) return;
+        const current = () => version === attempt && !disposed;
+        if (!current()) return;
+        const reloaded = await reloadIfUpdated(() => current() && allowReload());
+        if (reloaded || !current()) return;
         onState({ ...initialVoiceState, error: "voiceError", retryChannel: channel });
       }
     },
@@ -117,7 +120,7 @@ function createLazyVoice(onState: (next: VoiceState) => void) {
   };
 }
 
-export function useVoice(forcedMuted = false, kicked = false) {
+export function useVoice(forcedMuted = false, kicked = false, allowReload = () => true) {
   const controller = useRef<ReturnType<typeof createLazyVoice> | null>(null);
   const [state, setState] = useState(initialVoiceState);
   const canUsePushToTalk = useKeyboardAvailability();
@@ -192,7 +195,7 @@ export function useVoice(forcedMuted = false, kicked = false) {
     pushToTalk,
     preload,
     join: async (channel: string) => {
-      if (!kicked) await controller.current?.join(channel);
+      if (!kicked) await controller.current?.join(channel, allowReload);
     },
     leave: async () => controller.current?.leave(),
     toggleMute: () => controller.current?.get()?.toggleMute(),

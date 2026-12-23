@@ -46,6 +46,8 @@ impl Yapper {
                         Hint::Chat(channel) => {
                             if app.shows_channel(&channel) {
                                 app.chat_refresh.notify_one();
+                            } else if app.unread.contains(&channel) {
+                                app.verify_unread(cx);
                             }
                         }
                         Hint::Message {
@@ -70,7 +72,11 @@ impl Yapper {
                             }
                         }
                         Hint::Read { channel, sequence } => {
-                            app.note_read_elsewhere(channel, sequence, cx);
+                            if app.unread.needs_confirmation(&channel) {
+                                app.verify_unread(cx);
+                            } else {
+                                app.note_read_elsewhere(channel, sequence, cx);
+                            }
                         }
                         Hint::Reconnecting => {
                             if app.events_connected {

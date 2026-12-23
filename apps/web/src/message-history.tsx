@@ -16,6 +16,7 @@ import { errorText } from "./errors";
 import { isStaff, type ModerationNotice } from "./staff";
 import { MemberMenu } from "./staff-tools";
 import { MessageText } from "./message-text";
+import type { Drafts, Edit } from "./message-composer";
 
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),
@@ -25,6 +26,16 @@ const dayFormatters = {
   en: new Intl.DateTimeFormat("en", { dateStyle: "full" }),
   pl: new Intl.DateTimeFormat("pl", { dateStyle: "full" }),
 };
+const dayLabels = { en: new WeakMap<Message, string>(), pl: new WeakMap<Message, string>() };
+function dayLabel(message: Message, locale: Locale) {
+  const cache = dayLabels[locale];
+  const known = cache.get(message);
+  if (known !== undefined) return known;
+  const label = dayFormatters[locale].format(new Date(message.createdAt));
+  cache.set(message, label);
+  return label;
+}
+
 /** Older messages load by themselves when this little is left above the visible ones. */
 const loadOlderPx = 300;
 
@@ -33,6 +44,7 @@ export const MessageHistory = memo(function MessageHistory({
   items,
   user,
   locale,
+  drafts,
   archived,
   locked,
   historyReady,
@@ -48,6 +60,7 @@ export const MessageHistory = memo(function MessageHistory({
   items: Message[];
   user: CurrentUser;
   locale: Locale;
+  drafts: Drafts;
   archived: boolean;
   locked: boolean;
   historyReady: boolean;
@@ -74,7 +87,7 @@ export const MessageHistory = memo(function MessageHistory({
       node.scrollTop += node.scrollHeight - height;
     shown.current = { firstId: items[0]?.id ?? "", height: node.scrollHeight };
   }, [items]);
-  const days = items.map((item) => dayFormatters[locale].format(new Date(item.createdAt)));
+  const days = items.map((item) => dayLabel(item, locale));
   return (
     <section
       ref={history}
@@ -121,6 +134,7 @@ export const MessageHistory = memo(function MessageHistory({
           <MessageRow
             message={message}
             locale={locale}
+            drafts={drafts}
             own={message.authorId === user.participant.id}
             actor={user.participant}
             archived={archived}
@@ -136,7 +150,7 @@ export const MessageHistory = memo(function MessageHistory({
   );
 });
 
-type Action = { kind: "edit"; body: string; revision: number } | { kind: "delete" };
+type Action = ({ kind: "edit" } & Edit) | { kind: "delete" };
 
 function validEdit(body: string) {
   const length = Array.from(body.trim()).length;
@@ -146,6 +160,7 @@ function validEdit(body: string) {
 const MessageRow = memo(function MessageRow({
   message,
   locale,
+  drafts,
   own,
   actor,
   archived,
@@ -157,6 +172,7 @@ const MessageRow = memo(function MessageRow({
 }: {
   message: Message;
   locale: Locale;
+  drafts: Drafts;
   own: boolean;
   actor: CurrentUser["participant"];
   archived: boolean;
@@ -168,7 +184,10 @@ const MessageRow = memo(function MessageRow({
 }) {
   const t = messages[locale];
   const staff = isStaff(actor);
-  const [action, setAction] = useState<Action | null>(null);
+  const [action, setAction] = useState<Action | null>(() => {
+    const edit = own ? drafts.edit(message.id) : undefined;
+    return edit ? { kind: "edit", ...edit } : null;
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -176,16 +195,25 @@ const MessageRow = memo(function MessageRow({
   const actionKind = action?.kind;
   const isEditStale = action?.kind === "edit" && action.revision !== message.revision;
   useEffect(() => {
-    if (actionKind) form.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    // A form restored with its text was not opened just now, so it leaves the focus alone.
+    if (actionKind && previousTrigger.current)
+      form.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, [actionKind]);
+  function change(next: Action | null) {
+    setAction(next);
+    drafts.setEdit(
+      message.id,
+      next?.kind === "edit" ? { body: next.body, revision: next.revision } : null,
+    );
+  }
   function open(next: Action, trigger: HTMLElement) {
     previousTrigger.current = trigger;
     setError(null);
-    setAction(next);
+    change(next);
   }
   function cancel() {
     setError(null);
-    setAction(null);
+    change(null);
     previousTrigger.current?.focus();
   }
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -277,13 +305,11 @@ const MessageRow = memo(function MessageRow({
             newerBody={isEditStale ? message.body : null}
             onUseLatest={() => {
               setError(null);
-              setAction((current) =>
-                current?.kind === "edit" ? { ...current, revision: message.revision } : current,
-              );
+              if (action.kind === "edit") change({ ...action, revision: message.revision });
             }}
-            onBody={(body) =>
-              setAction((current) => (current?.kind === "edit" ? { ...current, body } : current))
-            }
+            onBody={(body) => {
+              if (action.kind === "edit") change({ ...action, body });
+            }}
             onCancel={cancel}
             onSave={save}
           />

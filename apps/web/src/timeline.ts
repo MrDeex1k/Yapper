@@ -19,6 +19,8 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
   const controller = new AbortController();
   const { signal } = controller;
   const messages = new Map<string, Message>();
+  const cachedMessages = 500;
+  let ordered: Message[] | undefined;
   let revision: number | null = null;
   let olderPageBeforeSequence = 0;
   let loadingOlder = false;
@@ -29,10 +31,34 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let operations = Promise.resolve();
 
+  function snapshot() {
+    ordered ??= [...messages.values()].sort((a, b) => a.sequence - b.sequence);
+    return ordered;
+  }
+  function insert(message: Message) {
+    const known = messages.get(message.id);
+    if (known && known.revision >= message.revision) return;
+    messages.set(message.id, message);
+    // Keep published arrays immutable. Rebuild only for edits or out-of-order delivery.
+    ordered =
+      ordered && !known && (ordered.at(-1)?.sequence ?? 0) < message.sequence
+        ? [...ordered, message]
+        : undefined;
+  }
+  function trimCache() {
+    if (open || loadingOlder || messages.size <= cachedMessages) return;
+    ordered = snapshot().slice(-cachedMessages);
+    const first = ordered[0];
+    if (!first) return;
+    olderPageBeforeSequence = first.sequence;
+    messages.clear();
+    for (const message of ordered) messages.set(message.id, message);
+  }
   function publish() {
+    trimCache();
     if (signal.aborted || !open || revision === null) return;
     observer.onHistory({
-      messages: [...messages.values()].sort((a, b) => a.sequence - b.sequence),
+      messages: snapshot(),
       hasOlder: olderPageBeforeSequence !== 0,
       loadingOlder,
     });
@@ -49,6 +75,7 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
   }
   async function readPage(beforeSequence: number) {
     const page = await api.timeline(channelId, beforeSequence, signal);
+    ordered = undefined;
     for (const message of page.messages) messages.set(message.id, message);
     olderPageBeforeSequence = page.before;
     if (beforeSequence === 0) revision = page.revision;
@@ -56,6 +83,7 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
   async function readChanges(afterRevision: number) {
     while (!signal.aborted) {
       const { changes } = await api.messageChanges(channelId, afterRevision, signal);
+      if (changes.length) ordered = undefined;
       for (const change of changes) {
         if (!change.message) messages.delete(change.id);
         else if (change.message.sequence >= olderPageBeforeSequence)
@@ -103,6 +131,7 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
     },
     hide() {
       open = false;
+      trimCache();
       clearTimeout(retry);
     },
     /** Stops its requests and retries for good. */
@@ -116,7 +145,7 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
         sync();
         return;
       }
-      messages.set(message.id, message);
+      insert(message);
       revision = message.revision;
       publish();
     },
@@ -124,7 +153,7 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
     add(message: Message) {
       // Changes up to the known revision are applied already, possibly with its deletion.
       if (revision === null || message.revision <= revision) return;
-      messages.set(message.id, message);
+      insert(message);
       publish();
     },
     loadOlder() {

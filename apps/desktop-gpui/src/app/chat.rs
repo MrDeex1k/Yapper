@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
-use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL, REPORT_DELAY};
+use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL, REPORT_DELAY, VERIFY_DELAY};
 
 pub(super) const MAX_MESSAGE_LENGTH: usize = 2000;
 
@@ -437,6 +437,20 @@ impl Yapper {
         }));
     }
 
+    /// Asks the server soon about marked channels, once for all changes that arrive until then.
+    pub(super) fn verify_unread(&mut self, cx: &mut Context<Self>) {
+        if self.verify_task.is_some() {
+            return;
+        }
+        self.verify_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VERIFY_DELAY).await;
+            let _ = this.update(cx, |app, _| {
+                app.verify_task = None;
+                app.catalog_refresh.notify_one();
+            });
+        }));
+    }
+
     fn report_read(&mut self, cx: &mut Context<Self>) {
         let Some(admission) = &self.admission else {
             return;
@@ -619,10 +633,16 @@ impl Yapper {
                     continue;
                 };
                 let updated = this.update(cx, |app, cx| {
-                    if let Some(channels) = membership.unread.take()
-                        && app.unread.refreshed(channels)
-                    {
-                        cx.notify();
+                    if let Some(channels) = membership.unread.take() {
+                        let previous: Vec<_> = app.unread.channels().cloned().collect();
+                        if app.unread.refreshed(channels) {
+                            for channel in previous {
+                                if !app.unread.contains(&channel) {
+                                    app.announced.withdraw(&channel, cx);
+                                }
+                            }
+                            cx.notify();
+                        }
                     }
                     if let Some(admission) = &mut app.admission
                         && admission.membership != membership

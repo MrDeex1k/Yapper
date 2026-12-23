@@ -23,7 +23,16 @@ internal class History(val channelId: String) {
         // Changes up to the known revision are applied already, possibly with its deletion.
         val known = revision ?: return
         if (message.revision <= known) return
-        messages = (messages.orEmpty().filter { it.id != message.id } + message).sortedBy { it.sequence }
+        val current = messages.orEmpty()
+        if (message.sequence > (current.lastOrNull()?.sequence ?: 0L)) {
+            messages = current + message
+            return
+        }
+        val index = current.binarySearchBy(message.sequence) { it.sequence }
+        if (index >= 0 && current[index].revision >= message.revision) return
+        messages = current.toMutableList().apply {
+            if (index >= 0) this[index] = message else add(-index - 1, message)
+        }
     }
 
     /** Adds an announced message. Returns false if an earlier change is missing, so a read is needed. */
@@ -32,6 +41,14 @@ internal class History(val channelId: String) {
         add(message)
         revision = message.revision
         return true
+    }
+
+    fun trimCache() {
+        val current = messages ?: return
+        if (current.size <= 500) return
+        val recent = current.takeLast(500)
+        before = recent.first().sequence
+        messages = recent
     }
 
     fun cancel() {

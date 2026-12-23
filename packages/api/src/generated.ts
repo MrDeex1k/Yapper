@@ -622,7 +622,7 @@ export interface components {
           type: "ready";
           payload: {
             reconcile: boolean;
-            /** @description Seconds between two heartbeat events. */
+            /** @description Seconds of inactivity before the next heartbeat event. */
             heartbeat: number;
           };
         }

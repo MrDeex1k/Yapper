@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -19,7 +20,15 @@ import { ArrowRight, ChevronDown, Hash, MicOff, Server, Settings, Volume2 } from
 import { Button, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CommunityState, CurrentUser } from "@yapper/api";
-import { api, APIError, logout, logoutEverywhere, restoreAccount } from "./api";
+import {
+  accountExpired,
+  api,
+  APIError,
+  logout,
+  logoutEverywhere,
+  observeExpiry,
+  restoreAccount,
+} from "./api";
 import { useConversation } from "./use-conversation";
 import { useVoice } from "./use-voice";
 import { VoicePanel } from "./voice-panel";
@@ -57,6 +66,7 @@ function Brand() {
 }
 
 function App() {
+  const expired = useSyncExternalStore(observeExpiry, accountExpired);
   const [locale, setLocale] = useState(initialLocale);
   const [state, setState] = useState<CommunityState | null>(null);
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -171,6 +181,14 @@ function App() {
       <main className="loading-screen">
         <Brand />
         <output>{t.loading}</output>
+      </main>
+    );
+  if (expired)
+    return (
+      <main className="loading-screen">
+        <Brand />
+        <p role="alert">{t.sessionExpired}</p>
+        <Button onClick={() => location.reload()}>{t.reconnect}</Button>
       </main>
     );
   if (user && state)
@@ -387,7 +405,7 @@ function Conversation({
 }) {
   const t = messages[locale];
   const [user, setUser] = useState(initialUser);
-  const [drafts] = useState(createDrafts);
+  const [drafts] = useState(() => createDrafts(initialUser.participant.id));
   const textChannels = user.channels.filter((c) => c.kind === "text");
   const { channel: requestedChannelId } = workspaceRoute.useSearch();
   const navigate = workspaceRoute.useNavigate();
@@ -418,7 +436,11 @@ function Conversation({
     }
   }, []);
   const conversation = useConversation(channelId, initialUser.participant.id, refreshCommunity);
-  const voice = useVoice(user.participant.micMuted, conversation.status === "kicked");
+  const voice = useVoice(
+    user.participant.micMuted,
+    conversation.status === "kicked",
+    () => !drafts.hasUnsaved() || window.confirm(t.reloadWithDrafts),
+  );
   const [error, setError] = useState<unknown>(null);
   const [panel, setPanel] = useState<StaffPanel | null>(null);
   const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(null);
@@ -521,8 +543,14 @@ function Conversation({
         locale={locale}
         language={language}
         onStaffSignIn={onStaffSignIn}
-        onSignOut={onSignOut}
-        onSignOutEverywhere={onSignOutEverywhere}
+        onSignOut={async () => {
+          await onSignOut();
+          drafts.clear();
+        }}
+        onSignOutEverywhere={async () => {
+          await onSignOutEverywhere();
+          drafts.clear();
+        }}
         onError={setError}
       />
       <main className="conversation">
@@ -552,6 +580,7 @@ function Conversation({
           locked={conversation.status === "kicked"}
           user={user}
           locale={locale}
+          drafts={drafts}
           onModerate={moderate}
           onModerationError={setError}
           onModerationNotice={updateModerationNotice}

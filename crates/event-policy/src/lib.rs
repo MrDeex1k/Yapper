@@ -4,7 +4,7 @@
 
 mod unread;
 
-pub use unread::{REPORT_DELAY, Unread};
+pub use unread::{REPORT_DELAY, Unread, VERIFY_DELAY};
 
 use std::time::{Duration, Instant};
 

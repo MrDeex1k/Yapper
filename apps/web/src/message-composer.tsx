@@ -8,18 +8,49 @@ import { errorText } from "./errors";
 
 /** A message being written, with the request that may already have delivered it. */
 type Draft = { body: string; pending: SendInput | null };
+/** A new text for a sent message, written against one of its revisions. */
+export type Edit = { body: string; revision: number };
 const emptyDraft: Draft = { body: "", pending: null };
 export type Drafts = ReturnType<typeof createDrafts>;
 
 /** Drafts by channel. A composer that was left can still finish its message in the reopened one. */
-export function createDrafts() {
-  const drafts = new Map<string, Draft>();
+export function createDrafts(participantId: string) {
+  // This tab keeps the unsent text through a reload, for the person who wrote it only.
+  const key = `yapper.drafts.${participantId}`;
+  const { drafts, edits } = restore(key);
   const listeners = new Set<() => void>();
+  let saved = true;
+
+  function save() {
+    try {
+      if (drafts.size + edits.size === 0) window.sessionStorage.removeItem(key);
+      else window.sessionStorage.setItem(key, JSON.stringify([[...drafts], [...edits]]));
+      saved = true;
+    } catch {
+      saved = false;
+    }
+  }
   return {
+    /** True when a reload would lose text, because this browser does not store it. */
+    hasUnsaved: () => !saved && drafts.size + edits.size > 0,
     get: (channelId: string) => drafts.get(channelId) ?? emptyDraft,
     set(channelId: string, draft: Draft) {
       if (draft.body) drafts.set(channelId, draft);
       else drafts.delete(channelId);
+      save();
+      for (const listener of listeners) listener();
+    },
+    edit: (messageId: string) => edits.get(messageId),
+    setEdit(messageId: string, edit: Edit | null) {
+      if (edit) edits.set(messageId, edit);
+      else if (!edits.delete(messageId)) return;
+      save();
+    },
+    /** Signing out leaves no text behind for the next person at this device. */
+    clear() {
+      drafts.clear();
+      edits.clear();
+      save();
       for (const listener of listeners) listener();
     },
     subscribe(listener: () => void) {
@@ -27,6 +58,17 @@ export function createDrafts() {
       return () => void listeners.delete(listener);
     },
   };
+}
+function restore(key: string) {
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(key) ?? "[[],[]]") as [
+      [string, Draft][],
+      [string, Edit][],
+    ];
+    return { drafts: new Map(stored[0]), edits: new Map(stored[1]) };
+  } catch {
+    return { drafts: new Map<string, Draft>(), edits: new Map<string, Edit>() };
+  }
 }
 
 export function MessageComposer({

@@ -613,11 +613,17 @@ class MobileClientTest {
         val backend = object : MobileTransport {
             var sequence = 5L
             var failReport = true
+            var alternateUnread = true
+            var memberships = 0
             override suspend fun request(origin: String, path: String, payload: JsonElement?, cookie: String?,
                                          bearer: String?, methodOverride: HttpMethod?): Reply = when {
                 path == "/api/v1/state" -> Reply("""{"name":"Yapper","configured":true,"openAdmission":true}""")
-                path == "/api/v1/me" -> Reply(MEMBERSHIP.replace("}]}",
-                    "},{\"id\":\"alternate\",\"name\":\"alternate\",\"kind\":\"text\"}],\"unread\":[\"general\",\"alternate\"]}"))
+                path == "/api/v1/me" -> {
+                    memberships++
+                    val unread = if (alternateUnread) "[\"general\",\"alternate\"]" else "[\"general\"]"
+                    Reply(MEMBERSHIP.replace("}]}",
+                        "},{\"id\":\"alternate\",\"name\":\"alternate\",\"kind\":\"text\"}],\"unread\":$unread}"))
+                }
                 path == "/api/v1/events/ticket" -> Reply("""{"ticket":"dummy"}""")
                 path.endsWith("/read") -> {
                     reports += "$path $payload"
@@ -662,8 +668,16 @@ class MobileClientTest {
                 put("channelId", "alternate")
                 put("sequence", 5)
             }))
-            runCurrent()
+            advanceTimeBy(251)
+            assertEquals(setOf("alternate"), client.state.unread, "a newer message remains")
+            backend.alternateUnread = false
+            val memberships = backend.memberships
+            repeat(3) {
+                events.trySend(Event(1, "messages.changed", buildJsonObject { put("channelId", "alternate") }))
+            }
+            advanceTimeBy(251)
             assertEquals(emptySet(), client.state.unread)
+            assertEquals(memberships + 1, backend.memberships, "changes close together share one read")
         } finally { client.dispose() }
     }
 

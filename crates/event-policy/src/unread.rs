@@ -10,6 +10,11 @@ use std::{
 /// How long a client collects read messages before it reports them to the server.
 pub const REPORT_DELAY: Duration = Duration::from_secs(1);
 
+/// How long a client collects changes of marked channels before it asks the server about them.
+///
+/// A busy channel would otherwise cause a community read with every deletion or remote read.
+pub const VERIFY_DELAY: Duration = Duration::from_millis(250);
+
 /// The unread marks of one participant, and the read positions the server does not know yet.
 ///
 /// The client calls it for every event, community read and shown message. Methods that can
@@ -23,6 +28,8 @@ pub struct Unread<C> {
     pending: HashMap<C, i64>,
     /// Channels that changed after the last community read started. Its answer may be older.
     changed: HashSet<C>,
+    /// The last community read has not been applied. Its answer may still mark a channel.
+    reading: bool,
 }
 
 impl<C> Default for Unread<C> {
@@ -33,6 +40,7 @@ impl<C> Default for Unread<C> {
             reported: HashMap::new(),
             pending: HashMap::new(),
             changed: HashSet::new(),
+            reading: false,
         }
     }
 }
@@ -102,8 +110,23 @@ impl<C: Clone + Eq + Hash> Unread<C> {
         }
     }
 
+    /// Returns whether only a new community read can tell if a remote read removes the mark.
+    ///
+    /// A community read lists channel IDs without positions, and one in progress may have been
+    /// answered before the remote read.
+    #[must_use]
+    pub fn needs_confirmation(&self, channel: &C) -> bool {
+        match self.marks.get(channel) {
+            Some(sequence) => sequence.is_none(),
+            None => self.reading && self.open.as_ref() != Some(channel),
+        }
+    }
+
     /// Removes the mark of a channel that another device of the participant read.
     pub fn read_elsewhere(&mut self, channel: C, sequence: i64) -> bool {
+        if self.needs_confirmation(&channel) {
+            return false;
+        }
         let newer = self
             .marks
             .get(&channel)
@@ -114,22 +137,20 @@ impl<C: Clone + Eq + Hash> Unread<C> {
     /// Records the start of a community read.
     pub fn refreshing(&mut self) {
         self.changed.clear();
+        self.reading = true;
     }
 
     /// Takes the unread channels from a community read.
     ///
     /// What this client learned during the read is newer and stays.
     pub fn refreshed(&mut self, channels: impl IntoIterator<Item = C>) -> bool {
+        self.reading = false;
         let listed: HashSet<C> = channels.into_iter().collect();
         let mut updated =
             self.retain(|channel, changed| listed.contains(channel) || changed.contains(channel));
         for channel in listed {
-            if self.open.as_ref() != Some(&channel)
-                && !self.changed.contains(&channel)
-                && !self.marks.contains_key(&channel)
-            {
-                self.marks.insert(channel, None);
-                updated = true;
+            if self.open.as_ref() != Some(&channel) && !self.changed.contains(&channel) {
+                updated |= self.marks.insert(channel, None).is_none();
             }
         }
         updated
@@ -183,7 +204,23 @@ mod tests {
         assert!(!unread.read_elsewhere("a", 4));
         assert!(unread.read_elsewhere("a", 5));
         unread.refreshed(["b"]);
-        assert!(unread.read_elsewhere("b", 1), "its sequence is unknown");
+        assert!(unread.needs_confirmation(&"b"));
+        assert!(!unread.read_elsewhere("b", 1));
+        assert!(unread.contains(&"b"));
+    }
+
+    #[test]
+    fn a_remote_read_during_a_community_read_needs_confirmation() {
+        let mut unread = Unread::default();
+        unread.show(Some("open"));
+        unread.refreshing();
+        assert!(unread.needs_confirmation(&"a"));
+        assert!(!unread.needs_confirmation(&"open"));
+        assert!(!unread.read_elsewhere("a", 7));
+        assert!(unread.refreshed(["a"]), "the answer is older than the read");
+        unread.refreshing();
+        assert!(unread.refreshed([]));
+        assert!(!unread.needs_confirmation(&"a"));
     }
 
     #[test]

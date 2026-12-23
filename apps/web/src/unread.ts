@@ -18,6 +18,8 @@ export function createUnread(participantId: string, observer: UnreadObserver) {
   const pending = new Map<string, number>();
   // Channels that changed after the last community read started. Its answer may be older.
   const changed = new Set<string>();
+  // The last community read has not been applied. Its answer may still mark a channel.
+  let reading = false;
   let open = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -67,18 +69,25 @@ export function createUnread(participantId: string, observer: UnreadObserver) {
       pending.set(channelId, sequence);
       timer ??= setTimeout(flush, REPORT_DELAY);
     },
-    /** Another device of this participant read the channel. */
+    marked: (channelId: string) => marks.has(channelId),
+    /** Another device read the channel. False when only a new community read can confirm it. */
     readElsewhere(channelId: string, sequence: number) {
-      if ((marks.get(channelId) ?? 0) <= sequence) clear(channelId);
+      const known = marks.get(channelId);
+      if (known === 0 || (known === undefined && reading && channelId !== open)) return false;
+      if (known === undefined || known <= sequence) clear(channelId);
+      return true;
     },
-    refreshing: () => changed.clear(),
+    refreshing() {
+      reading = true;
+      changed.clear();
+    },
     refreshed(channelIds: readonly string[]) {
+      reading = false;
       const listed = new Set(channelIds);
       for (const channelId of marks.keys())
         if (!listed.has(channelId) && !changed.has(channelId)) marks.delete(channelId);
       for (const channelId of listed)
-        if (channelId !== open && !changed.has(channelId) && !marks.has(channelId))
-          marks.set(channelId, 0);
+        if (channelId !== open && !changed.has(channelId)) marks.set(channelId, 0);
       publish();
     },
     flush,

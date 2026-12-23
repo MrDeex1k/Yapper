@@ -15,6 +15,37 @@ Stages 0–3 passed their scoped acceptance gates and the maintainer closed Stag
 
 Manifests and lockfiles hold the current versions.
 
+## Review fixes after P3
+
+Static review covered the web session guard and draft confirmation, read markers on all clients, cached history on Web, mobile and macOS, the PostgreSQL read cursor bound, idle heartbeats, update recovery and TURN certificate replacement. Inactive histories retain the newest 500 messages and use the existing cursor for older pages.
+
+A follow-up closed the remaining gaps. Web rejects a refreshed token that belongs to another account. It keeps message drafts and an open edit across a reload in the same tab, and clears them at sign-out. All clients check again when a read on another device arrives during a community read, and native clients group these checks for 250 ms as Web does.
+
+Checks run on 2026-12-23 against the uncommitted changes on top of `eab0466`:
+
+| Check                                                                      | Result                                                                                     |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `pnpm check`                                                               | Passed                                                                                     |
+| Web E2E on a disposable Compose stack                                      | 30 of 30 passed in Chromium, Firefox and WebKit                                            |
+| Event policy, terminal and GPUI on Linux arm64: format, Clippy, unit tests | Passed: 9, 40 and 37 tests. The ignored GPUI live smoke test did not run                   |
+| macOS Debug build                                                          | Passed                                                                                     |
+| Shared Kotlin tests on the iOS simulator target                            | 40 passed                                                                                  |
+| Go with PostgreSQL and LiveKit, AUTH integration, container stack          | Passed: 116 Go tests, with `TestTURNDeployment` and `TestExternalAuth` skipped as intended |
+
+The server now announces voice participants without waiting for LiveKit's 3-second batch. Two muted people in Chromium on a disposable Compose stack saw these delays, measured on 2026-12-23:
+
+| Participant                 | Join before  | Join after  | Leave before | Leave after |
+| --------------------------- | ------------ | ----------- | ------------ | ----------- |
+| Muted                       | 0.8–2.5 s    | 0.11–0.16 s | 1.0–2.9 s    | 0.01 s      |
+| Microphone on after joining | Not measured | 0.09–0.13 s | Not measured | 0.01 s      |
+| Forced mute                 | Not measured | 0.10–0.12 s | Not measured | 0.2–2.7 s   |
+
+The "before" figures come from 8 rounds and the "after" figures from 10. The E2E suite includes a new test that fails without the change. Joins and departures seen from native clients were not measured.
+
+Leaving voice right after joining could take 3 to 5 seconds and return 503. LiveKit removes a participant by itself when signaling ends before media connects, and it leaves a removal request that arrives during that cleanup unanswered. In a probe against LiveKit 1.14.1 the participant was gone within 12 ms while the request still hung. Go now also treats the participant's absence as a completed removal. A new test with 40 quick visits per run failed in 2 of 3 runs before the change. It passed 15 runs, 600 visits, with the race detector after it. `pnpm check:full` then passed twice.
+
+Not run: Windows builds, Android and iOS application builds, `pnpm test:turn`, certificate replacement on a running deployment, physical devices, and query performance measurements. No release gate changed.
+
 ## Evidence format
 
 For each implementation gate, record the source revision, image/package versions, date, environment, steps, observed outcome, and remaining limitations. Use logs or screenshots only when they substantiate the result, and exclude secrets and private message content.

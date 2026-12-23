@@ -14,10 +14,11 @@ func (s *Store) UnreadChannels(ctx context.Context, participant string) ([]strin
 		LEFT JOIN channel_reads r ON r.participant_id=p.id AND r.channel_id=c.id
 		CROSS JOIN LATERAL (
 			SELECT m.sequence,m.created_at FROM messages m
-			WHERE m.channel_id=c.id AND m.body IS NOT NULL AND m.author_id<>p.id
+			WHERE m.channel_id=c.id AND m.body IS NOT NULL AND m.sequence>COALESCE(r.sequence,0)
+				AND m.author_id<>p.id
 			ORDER BY m.sequence DESC LIMIT 1
 		) newest
-		WHERE c.kind='text' AND newest.sequence>COALESCE(r.sequence,0) AND newest.created_at>p.reads_from
+		WHERE c.kind='text' AND newest.created_at>p.reads_from
 		ORDER BY c.position,c.id`, participant)
 	if err != nil {
 		return nil, err

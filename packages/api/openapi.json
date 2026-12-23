@@ -2194,7 +2194,7 @@
                   "heartbeat": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Seconds between two heartbeat events."
+                    "description": "Seconds of inactivity before the next heartbeat event."
                   }
                 },
                 "required": ["reconcile", "heartbeat"]
