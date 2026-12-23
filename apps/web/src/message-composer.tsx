@@ -50,6 +50,9 @@ export function MessageComposer({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const write = (next: string) => {
+    if (next !== drafts.get(channelId).body) drafts.set(channelId, { body: next, pending });
+  };
   async function send(event: FormEvent) {
     event.preventDefault();
     input.current?.focus();
@@ -95,7 +98,10 @@ export function MessageComposer({
           // A disabled field would lose focus, and the on-screen keyboard with it.
           readOnly={sending}
           aria-busy={sending}
-          onChange={(event) => drafts.set(channelId, { body: event.target.value, pending })}
+          // WebKit can run a pending render between the listeners of one event. It would put the
+          // old draft back before `onChange`, so the text is stored in the first listener.
+          onInputCapture={(event) => write(event.currentTarget.value)}
+          onChange={(event) => write(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
