@@ -9,7 +9,6 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   rmdirSync,
   statSync,
@@ -22,6 +21,7 @@ import { setImmediate } from "node:timers/promises";
 import { connect } from "node:tls";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import { installTurnPair } from "./turn-pair.ts";
 import { nextAlert, parseState, type CheckState, type Problem } from "./check-state.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -72,7 +72,7 @@ const maintenance = [
   "auth",
   "livekit",
   ...(values["internal-tls"] ? ["livekit-tls"] : []),
-  ...(values.turn ? ["tls-router", "turn-proxy"] : []),
+  ...(values.turn ? ["tls-router"] : []),
 ];
 let envFile = resolve(values["env-file"]);
 function deploymentEnvironment(checkout = root) {
@@ -679,13 +679,18 @@ async function update(destination: string, target: string) {
   });
 
   console.info("Stopping the application for the backup.");
+  const running = services();
+  const paused = maintenance.filter((service) => running.includes(service));
   await backup(destination, values.recipient, "leave-stopped");
 
   await withInterruption("Update", async (signal) => {
     try {
       git("checkout", "--detach", next);
     } catch {
-      docker(...compose("start", ...maintenance));
+      if (paused.length) docker(...compose("start", ...paused));
+      const resumed = services();
+      if (paused.some((service) => !resumed.includes(service)))
+        throw new Error("Git checkout failed and some services did not resume. Check Compose.");
       throw new Error(
         "Git could not switch to the new revision, so the installed release was started again",
       );
@@ -698,14 +703,18 @@ async function update(destination: string, target: string) {
       if (problems.length > 0) throw new Error(problems.map(({ message }) => message).join(". "));
     } catch {
       // Traffic must not reach a release that did not start completely.
+      let stopped = false;
       try {
         docker(...compose("stop", ...maintenance));
+        stopped = !services().some((service) => maintenance.includes(service));
       } catch {
-        console.error("The application could not be stopped. Stop it before you restore.");
+        // Keep the recovery details even when Docker itself is unavailable.
       }
       throw new Error(
         [
-          "The update failed and the application is stopped.",
+          stopped
+            ? "The update failed and the application is stopped."
+            : "The update failed. Verify and stop all application services before restoring.",
           "Backup: " + destination,
           "Previous revision: " + previous,
           "Previous images: " + rollbackImage("<service>", previous),
@@ -721,7 +730,7 @@ const rollbackImage = (service: string, revision: string) =>
   project + "-" + service + ":before-update-" + revision.slice(0, 12);
 
 /** Hands the certificate that Caddy renews for the TURN hostname over to LiveKit. */
-function renewTurnCertificate() {
+async function renewTurnCertificate() {
   const model = JSON.parse(docker(...compose("config", "--format", "json"))) as {
     services: Record<string, ComposeService>;
   };
@@ -759,24 +768,48 @@ function renewTurnCertificate() {
   )
     throw new Error("The certificate from Caddy does not fit the TURN hostname");
   const chainPath = join(directory, "fullchain.pem");
-  if (existsSync(chainPath)) {
+  const keyPath = join(directory, "privkey.pem");
+  const pending = join(directory, ".restart-required");
+  const running = services().includes("livekit");
+  let installed: X509Certificate | undefined;
+  try {
     const current = new X509Certificate(readFileSync(chainPath));
-    if (Date.parse(current.validTo) >= Date.parse(certificate.validTo)) {
-      console.info("The TURN certificate is current.");
-      return;
+    if (
+      current.checkHost(domain) &&
+      current.checkPrivateKey(createPrivateKey(readFileSync(keyPath))) &&
+      Date.parse(current.validTo) >= Date.parse(certificate.validTo)
+    )
+      installed = current;
+  } catch {
+    // Bootstrap or repair an interrupted replacement with the verified pair.
+  }
+  if (!installed) {
+    if (running) writeFileSync(pending, "", { mode: 0o600 });
+    installTurnPair(directory, chain, key);
+    installed = certificate;
+  }
+  if (!running) {
+    console.info("TURN files installed. Start LiveKit to use them.");
+    return;
+  }
+  const expected = installed.fingerprint256;
+  const active = async () => (await publicCertificate(domain)).fingerprint === expected;
+  // A failed probe alone must not interrupt calls when the files have not changed.
+  const matches = await active().catch((error: unknown) => {
+    if (!existsSync(pending)) throw error;
+    return false;
+  });
+  if (!matches) {
+    writeFileSync(pending, "", { mode: 0o600 });
+    docker(...compose("restart", "livekit"));
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise((done) => setTimeout(done, 1000));
+      if (await active().catch(() => false)) break;
+      if (attempt === 14) throw new Error("LiveKit did not serve the installed TURN certificate");
     }
   }
-  for (const [name, content] of [
-    ["privkey.pem", key],
-    ["fullchain.pem", chain],
-  ] as const) {
-    const path = join(directory, name);
-    writeFileSync(path + ".new", content, { mode: 0o600 });
-    renameSync(path + ".new", path);
-  }
-  // LiveKit reads the files only when it starts.
-  if (services().includes("livekit")) docker(...compose("restart", "livekit"));
-  console.info("Installed the TURN certificate valid until " + certificate.validTo + ".");
+  rmSync(pending, { force: true });
+  console.info("Verified the active TURN certificate valid until " + installed.validTo + ".");
 }
 
 function recoverOwner() {
@@ -841,15 +874,16 @@ const MIN_FREE_BYTES = 2 * 1024 ** 3;
 // A large disk has room left for backups and images even below the fraction.
 const AMPLE_FREE_BYTES = 20 * 1024 ** 3;
 
-function publicCertificateExpiry(domain: string) {
-  return new Promise<number>((done, fail) => {
+function publicCertificate(domain: string) {
+  return new Promise<{ expiry: number; fingerprint: string }>((done, fail) => {
     // The expiry matters here. An untrusted certificate still reports one.
     const socket = connect(
       { host: "127.0.0.1", port: 443, servername: domain, rejectUnauthorized: false },
       () => {
-        const { valid_to: expiry } = socket.getPeerCertificate();
+        const peer = socket.getPeerCertificate();
         socket.destroy();
-        done(Date.parse(expiry));
+        if (!peer?.fingerprint256) fail(new Error("Missing peer certificate"));
+        else done({ expiry: Date.parse(peer.valid_to), fingerprint: peer.fingerprint256 });
       },
     );
     socket.setTimeout(5000, () => socket.destroy(new Error("Timed out")));
@@ -891,7 +925,7 @@ async function certificateProblems(): Promise<Problem[]> {
   const sources: { name: string; expiry: () => number | Promise<number> }[] = [];
   const domain = model.services.ingress?.environment?.YAPPER_DOMAIN;
   if (!values.smoke && domain)
-    sources.push({ name: "public", expiry: () => publicCertificateExpiry(domain) });
+    sources.push({ name: "public", expiry: async () => (await publicCertificate(domain)).expiry });
   const file = (name: string, path: string) =>
     sources.push({
       name,
@@ -899,7 +933,15 @@ async function certificateProblems(): Promise<Problem[]> {
     });
   for (const [service, { volumes }] of Object.entries(model.services)) {
     for (const { source, target } of volumes ?? []) {
-      if (target === "/turn-certs") file("TURN", join(source, "fullchain.pem"));
+      if (target === "/turn-certs") {
+        const turn = model.services.ingress?.environment?.YAPPER_TURN_DOMAIN;
+        if (turn)
+          sources.push({
+            name: "TURN",
+            expiry: async () => (await publicCertificate(turn)).expiry,
+          });
+        else file("TURN", join(source, "fullchain.pem"));
+      }
       if (target === "/run/yapper-tls/" + service.replace(/-tls$/, ""))
         file("internal " + service, join(source, "tls.crt"));
       if (target === "/run/yapper-tls/ca.crt" && service === "server") file("internal CA", source);

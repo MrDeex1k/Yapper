@@ -33,7 +33,9 @@ Use both files on subsequent `up`, `restart`, `logs` and `down` commands. Do not
 
 Open these server firewall ports and preserve the port numbers through any host NAT. Clients using TURN/TLS need outbound TCP 443; the server still needs UDP connectivity for relayed traffic. The 128-port relay pool is an initial operational bound, not a capacity claim. The overlay allows four concurrent allocations per participant; revisit pool size, matching port mappings and the per-participant quota during measured capacity/reconnect testing. Private, loopback, link-local and multicast TURN peers retain LiveKit's default denial policy.
 
-Caddy manages the application hostname's certificate as before. It also obtains and renews a certificate for the TURN hostname through the HTTP challenge on TCP 80. LiveKit reads PEM files only when it starts, so `turn-certificate` copies a newer certificate to `YAPPER_TURN_CERT_DIR` and restarts LiveKit. It does nothing while the installed certificate is valid for longer. A restart interrupts active voice connections.
+Caddy manages the application hostname's certificate as before. It also obtains and renews a certificate for the TURN hostname through the HTTP challenge on TCP 80. LiveKit reads PEM files only when it starts, so `turn-certificate` copies a newer certificate to `YAPPER_TURN_CERT_DIR` and restarts LiveKit. It keeps a valid matching pair with a later expiry. Both file names follow a shared relative symlink inside the mount so renewal can switch the pair together. Preserve these links and their hidden target directory when moving the installation, or copy both PEM files by following the links. A restart interrupts active voice connections.
+
+When LiveKit is running, the command compares the certificate served on local TCP 443 using TURN SNI with the installed certificate. A pending restart is recorded in `.restart-required` until the served fingerprint matches. Rerun the command after a failed restart. If LiveKit stopped, start it first. On initial installation the command only installs the files until LiveKit starts.
 
 ```sh
 node scripts/operations.ts turn-certificate --turn --project yapper --env-file .env
@@ -135,7 +137,7 @@ The command does the following:
 3. It stops the application and writes a backup, as `backup --leave-stopped` does. The backup is the recovery point. `--recipient` encrypts it. If the backup fails, the application starts again.
 4. It switches the checkout to the new revision, migrates both databases, starts the services, and checks them.
 
-If step 4 fails, the application stays stopped and the command prints the backup, the previous revision, and the image names. Public traffic returns as soon as an update succeeds. To test a release before users reach it, block public access at the host firewall and keep it open for your own client. Then check sign-in, guest continuity, chat, and voice, and lift the block. Remove old `before-update` images when you no longer need them.
+If step 4 fails, the command tries to stop the application and checks the running services. If it cannot confirm the stop, isolate traffic and verify that the services have stopped before restoring. The command prints the backup, the previous revision, and the image names. Public traffic returns as soon as an update succeeds. To test a release before users reach it, block public access at the host firewall and keep it open for your own client. Then check sign-in, guest continuity, chat, and voice, and lift the block. Remove old `before-update` images when you no longer need them.
 
 To go back after a failed update:
 
