@@ -219,10 +219,10 @@ mod tests {
             read("# x\nXDG_DESKTOP_DIR=\"$HOME/Pulpit\"\nXDG_DOWNLOAD_DIR=\"$HOME/Pobrane\"\n"),
             Some(PathBuf::from("/home/ada/Pobrane"))
         );
-        assert_eq!(
-            read("XDG_DOWNLOAD_DIR=\"/data\""),
-            Some(PathBuf::from("/data"))
-        );
+        // On Windows a path without a drive is not absolute.
+        let absolute = if cfg!(windows) { "C:/data" } else { "/data" };
+        let line = format!("XDG_DOWNLOAD_DIR=\"{absolute}\"");
+        assert_eq!(read(&line), Some(PathBuf::from(absolute)));
         assert_eq!(read("XDG_DOWNLOAD_DIR=\"files\""), None);
         assert_eq!(folder(" ~/x "), env::home_dir().unwrap().join("x"));
         assert_eq!(folder("~ada"), PathBuf::from("~ada"));
