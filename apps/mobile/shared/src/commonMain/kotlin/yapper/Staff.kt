@@ -8,7 +8,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlin.math.roundToLong
 
 data class StaffField(val label: String, val value: String = "", val kind: String = "text")
 data class StaffOption(val label: String, val key: String, val subject: String = "", val fields: List<StaffField> = emptyList())
@@ -17,13 +19,25 @@ data class StaffPage(val items: List<StaffItem>, val error: String? = null)
 data class StaffResult(val value: String? = null, val error: String? = null)
 
 fun staffSections(role: String): List<String> = when (role) {
-    "owner" -> listOf("admissionSettings", "manageChannels", "membersAndRoles", "participants", "moderationLog")
+    "owner" -> listOf("admissionSettings", "fileStorage", "manageChannels", "membersAndRoles", "participants", "moderationLog")
     "moderator" -> listOf("manageChannels", "participants", "moderationLog")
     else -> emptyList()
 }
 
 private fun JsonObject.text(key: String) = get(key)?.jsonPrimitive?.contentOrNull.orEmpty()
+private fun JsonObject.number(key: String) = get(key)?.jsonPrimitive?.longOrNull ?: 0
 private fun JsonObject.flag(key: String) = get(key)?.jsonPrimitive?.booleanOrNull == true
+
+private const val GIGABYTE = 1024.0 * 1024 * 1024
+
+private fun gigabytes(bytes: Long, locale: String): String {
+    val text = (bytes / GIGABYTE).toString().removeSuffix(".0")
+    return if (locale == "pl") text.replace('.', ',') else text
+}
+
+/** Bytes for a number of GB as people write it in either language. */
+internal fun storageLimit(gigabytes: String): Long? = gigabytes.replace(',', '.').toDoubleOrNull()
+    ?.takeIf { it in 0.0..1024.0 * 1024 }?.let { (it * GIGABYTE).roundToLong() }
 
 fun MobileClient.channelStaffActions(channel: Channel, locale: String): List<StaffOption> {
     val member = state.membership ?: return emptyList()
@@ -99,6 +113,7 @@ fun MobileClient.filteredStaffPage(section: String, cursor: String, search: Stri
     }
     val path = when (section) {
         "admissionSettings" -> "/api/v1/invitations"
+        "fileStorage" -> "/api/v1/attachment-storage"
         "participants" -> "/api/v1/participants" + if (cursor.isEmpty()) "" else "?after=$cursor"
         "membersAndRoles" -> "/api/v1/participants?view=roles&after=$cursor&q=${search.encodeURLQueryComponent()}&role=${role.encodeURLQueryComponent()}"
         "moderationLog" -> "/api/v1/moderation/audit"
@@ -128,6 +143,12 @@ fun MobileClient.filteredStaffPage(section: String, cursor: String, search: Stri
                     add(StaffItem(t("invitation"), row.text("createdAt"), if (row.flag("revoked"))
                         emptyList() else listOf(StaffOption(t("revoke"), "revokeInvite", row.text("id")))))
                 }
+            }
+            "fileStorage" -> {
+                val limit = data.number("limitBytes")
+                listOf(StaffItem("${t("fileStorageUsed")}: ${fileSize(data.number("usedBytes"), locale)} / ${fileSize(limit, locale)}",
+                    t("fileStorageHint"), listOf(StaffOption(t("edit"), "fileStorage",
+                        fields = listOf(StaffField("fileStorageLimit", gigabytes(limit, locale), "decimal"))))))
             }
             "membersAndRoles" -> buildList {
                 data["members"]?.jsonArray.orEmpty().forEach { value ->
@@ -201,6 +222,14 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
                 }
                 put("days", days)
             }
+            "fileStorage" -> {
+                val limit = storageLimit(value(0))
+                if (limit == null) {
+                    completion(StaffResult(error = "fileStorageInvalid"))
+                    return
+                }
+                put("limitBytes", limit)
+            }
             "provisionModerator" -> {
                 put("username", value(0))
                 put("password", password)
@@ -227,6 +256,7 @@ fun MobileClient.applyStaff(option: StaffOption, values: List<String>, completio
         "invite" -> "/api/v1/invitations"
         "revokeInvite" -> "/api/v1/invitations/$id/revoke"
         "retention" -> "/api/v1/message-retention"
+        "fileStorage" -> "/api/v1/attachment-storage"
         "provisionModerator" -> "/api/v1/moderators"
         "newCategory" -> "/api/v1/categories"
         "saveCategory" -> "/api/v1/categories/$id"

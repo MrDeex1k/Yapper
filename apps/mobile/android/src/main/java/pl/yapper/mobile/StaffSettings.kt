@@ -124,7 +124,11 @@ internal fun StaffSettings(model: MobileModel, panel: StaffPanelState) {
                     action.fields.forEachIndexed { index, field ->
                         Field(copy(field.label), inputs[index], { inputs[index] = it },
                             password = field.kind == "password",
-                            keyboard = if (field.kind == "number") KeyboardType.Number else KeyboardType.Text)
+                            keyboard = when (field.kind) {
+                                "number" -> KeyboardType.Number
+                                "decimal" -> KeyboardType.Decimal
+                                else -> KeyboardType.Text
+                            })
                     }
                     if (action.key == "resetPassword") Text(copy("passwordResetNotice"), color = Muted, fontSize = 13.sp)
                     if (action.key in setOf("archiveChannel", "deleteChannel")) {

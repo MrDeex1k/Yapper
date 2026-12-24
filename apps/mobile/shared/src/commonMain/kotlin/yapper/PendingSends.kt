@@ -5,16 +5,16 @@ import kotlin.uuid.Uuid
 
 internal class PendingSends(private val store: DeviceStore) {
     @Serializable
-    private data class Send(val body: String, val id: String)
+    private data class Send(val body: String, val id: String, val files: List<String> = emptyList())
 
     private val unsaved = mutableMapOf<String, Send>()
 
-    fun prepare(key: String, body: String): String {
+    fun prepare(key: String, body: String, files: List<String> = emptyList()): String {
         val previous = unsaved[key] ?: store.readSecret(key)?.let { saved ->
             runCatching { wire.decodeFromString<Send>(saved) }.getOrNull()
         }
-        if (previous?.body == body) return previous.id
-        val send = Send(body, Uuid.random().toString())
+        if (previous?.body == body && previous.files == files) return previous.id
+        val send = Send(body, Uuid.random().toString(), files)
         if (store.saveSecret(key, wire.encodeToString(send))) unsaved.remove(key)
         else unsaved[key] = send
         return send.id

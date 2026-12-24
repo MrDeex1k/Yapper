@@ -637,6 +637,10 @@ class MobileClientTest {
             }
             private fun message(number: Long) =
                 """{"id":"m$number","authorId":"user-2","nickname":"Other","body":"Hello","sequence":$number,"revision":$number}"""
+            override suspend fun upload(origin: String, path: String, file: String, size: Long, cookie: String,
+                                        bearer: String?, progress: (Long) -> Unit) = error("Unexpected upload")
+            override suspend fun download(origin: String, path: String, file: String, cookie: String, bearer: String?,
+                                          progress: (Long) -> Unit) = error("Unexpected download")
             override suspend fun events(origin: String, ticket: String, event: suspend (Event) -> Unit) {
                 event(Event(1, "ready"))
                 for (next in events) event(next)
@@ -1022,6 +1026,10 @@ class MobileClientTest {
             else -> error("Unexpected request path $path")
         }
 
+        override suspend fun upload(origin: String, path: String, file: String, size: Long, cookie: String,
+                                    bearer: String?, progress: (Long) -> Unit) = error("Unexpected upload")
+        override suspend fun download(origin: String, path: String, file: String, cookie: String, bearer: String?,
+                                      progress: (Long) -> Unit) = error("Unexpected download")
         override suspend fun events(origin: String, ticket: String, event: suspend (Event) -> Unit) = onEvents(event)
         override fun close() = Unit
     }

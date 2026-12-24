@@ -97,7 +97,12 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         #else
         let debugLoopback = false
         #endif
+        #if os(iOS)
+        let client = CommunityClient(store: settings, debugLoopback: debugLoopback,
+                                     cacheDirectory: URL.cachesDirectory.path(percentEncoded: false))
+        #else
         let client = CommunityClient(store: settings, debugLoopback: debugLoopback)
+        #endif
         self.client = client
         state = client.state
         volumes = settings.readSetting(key: Self.volumesKey)

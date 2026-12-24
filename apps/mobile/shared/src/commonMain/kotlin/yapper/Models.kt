@@ -53,6 +53,7 @@ data class Message(
     val revision: Long,
     val createdAt: String = "",
     val editedAt: String? = null,
+    val attachments: List<Attachment> = emptyList(),
 )
 
 @Serializable
@@ -114,6 +115,10 @@ data class MobileState(
     val connectionProblem: String? = null,
     val busy: Boolean = false,
     val sending: Boolean = false,
+    /** Files being added to the message in the open channel. */
+    val files: List<DraftFile> = emptyList(),
+    /** Received bytes by the file that the person is saving. */
+    val downloads: Map<String, Long> = emptyMap(),
     val loadingOlder: Boolean = false,
     val joiningVoice: Boolean = false,
     val error: String? = null,

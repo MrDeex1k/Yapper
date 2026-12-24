@@ -49,7 +49,8 @@ class MobileContractTest {
     fun everyServerErrorHasItsOwnText() {
         // The codes of packages/api/openapi.json, except the generic one.
         val codes = listOf("access_denied", "channel_archived", "conflict", "invalid_invitation", "invalid_message",
-            "invalid_nickname", "invalid_request", "ip_blocked", "ip_unavailable", "media_unavailable", "message_gone",
+            "invalid_nickname", "invalid_request", "attachment_too_large", "attachment_unavailable",
+            "invalid_image", "storage_full", "storage_unavailable", "ip_blocked", "ip_unavailable", "media_unavailable", "message_gone",
             "not_configured", "origin_denied", "participant_banned", "request_too_large", "setup_denied", "try_later",
             "unauthorized", "unsupported_media")
         for (locale in listOf("en", "pl")) for (code in codes)

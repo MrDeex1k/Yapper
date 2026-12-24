@@ -15,9 +15,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -68,13 +71,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import com.twilio.audioswitch.AudioDevice
+import yapper.Attachment
 import yapper.Channel
 import yapper.Membership
 import yapper.Message
 import yapper.MobileState
+import yapper.canSaveEdit
+import yapper.canSend
 import yapper.messageLength
 import yapper.mobileText
-import yapper.validMessage
 import yapper.applyStaff
 import yapper.voiceStaffActions
 import yapper.StaffPage
@@ -533,6 +538,7 @@ private fun ChannelRow(channel: Channel, selected: Boolean, unread: Boolean, ena
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Chat(model: MobileModel, modifier: Modifier) {
     val state = model.state
@@ -577,7 +583,15 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         // Newer versions of Android confirm a copy themselves.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
     }
-    val maySend = validMessage(draft) && !state.sending && state.connectionProblem == null
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), model::addFiles)
+    val saver = rememberLauncherForActivityResult(SaveFile(), model::saveFile)
+    fun save(file: Attachment) {
+        model.savedFile = file
+        saver.launch(file)
+    }
+    var enlarged by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
+    val received = remember(model) { FileReceiver(model::addFiles) }
+    val maySend = canSend(draft, state.files) && !state.sending && state.connectionProblem == null
     fun send() = model.sendDraft { list.requestScrollToItem(0) }
     Column(modifier.fillMaxWidth()) {
         if (channel == null || messages == null || messages.isEmpty() && !state.hasOlder) {
@@ -630,10 +644,13 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                     if (time != null) Text(time, color = Muted, fontSize = 11.sp, maxLines = 1)
                                     if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 }
-                                Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()
+                                if (message.body.isNotEmpty()) Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()
                                     .pointerInput(message) { detectTapGestures(onLongPress = { copyMessage(message) }) }
                                     .semantics { onLongClick(copyLabel) { copyMessage(message); true } },
                                     color = Foreground, fontSize = 15.sp)
+                                message.attachments.forEach { file ->
+                                    MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })
+                                }
                             }
                         }
                     }
@@ -654,20 +671,27 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             Text(copy("archivedNotice"), color = Muted, modifier = Modifier.padding(14.dp), fontSize = 13.sp)
         } else if (channel != null) {
             HorizontalDivider(color = Line)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(draft, model::changeDraft, placeholder = { Text(copy("messagePlaceholder")) },
-                    enabled = state.connectionProblem == null, maxLines = 4,
+            if (state.files.isNotEmpty()) DraftFiles(model)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = state.connectionProblem == null, onClick = { picker.launch(arrayOf("*/*")) }) {
+                    Glyph(R.drawable.yapper_paperclip, label = copy("addFiles"))
+                }
+                OutlinedTextField(model.draftField, placeholder = { Text(copy("messagePlaceholder")) },
+                    enabled = state.connectionProblem == null, lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                     // For a connected keyboard. Enter alone starts a new line.
-                    modifier = Modifier.weight(1f).onPreviewKeyEvent {
+                    modifier = Modifier.weight(1f).contentReceiver(received).onPreviewKeyEvent {
                         val shortcut = it.isCtrlPressed && it.key == Key.Enter
                         if (shortcut && it.type == KeyEventType.KeyDown && maySend) send()
                         shortcut
                     },
                     shape = RoundedCornerShape(9.dp), isError = messageLength(draft) > 2000,
                     supportingText = if (messageLength(draft) > 2000) ({ Text(copy("invalid_message")) }) else null)
-                IconButton(enabled = maySend, onClick = ::send) { Glyph(R.drawable.yapper_arrow_right, color = Accent, label = copy("send")) }
+                IconButton(enabled = maySend, onClick = ::send) { Glyph(R.drawable.yapper_arrow_right, color = if (maySend) Accent else Muted, label = copy("send")) }
             }
         }
+    }
+    enlarged?.let { id -> messages.orEmpty().firstNotNullOfOrNull { message -> message.attachments.find { it.id == id } } }?.let { file ->
+        ImageViewer(model, file, save = { save(file) }, close = { enlarged = null })
     }
     model.messageEdit?.let { edit ->
         AlertDialog(onDismissRequest = model::closeMessageEdit, title = { Text(copy("editMessage")) },
@@ -676,14 +700,14 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                 OutlinedTextField(edit.body, { edit.body = it }, maxLines = 6, isError = invalid,
                     supportingText = if (invalid) ({ Text(copy("invalid_message")) }) else null)
             },
-            confirmButton = { TextButton(enabled = actionsAllowed && validMessage(edit.body), onClick = {
+            confirmButton = { TextButton(enabled = actionsAllowed && canSaveEdit(edit.message, edit.body), onClick = {
                 model.client.edit(edit.message, edit.body) { if (it && model.messageEdit === edit) model.closeMessageEdit() }
             }) { Text(copy("save")) } },
             dismissButton = { TextButton(onClick = model::closeMessageEdit) { Text(copy("cancel")) } })
     }
     delete?.let { message ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text(copy("deleteMessage")) },
-            text = { Text(copy("confirmMessageDelete")) },
+            text = { Text(copy(if (message.attachments.isEmpty()) "confirmMessageDelete" else "confirmMessageDeleteFiles")) },
             confirmButton = { TextButton(enabled = actionsAllowed, onClick = { model.client.delete(message); delete = null }) {
                 Text(copy("deleteMessage"), color = Danger)
             } },
