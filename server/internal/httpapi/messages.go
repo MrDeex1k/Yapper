@@ -110,6 +110,9 @@ func (a *CommunityAPI) deleteMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	changed, err := a.store.DeleteMessage(r.Context(), p.participant.ID, channel, id)
+	if err == nil {
+		a.wakeCleanup()
+	}
 	a.messageResult(w, channel, changed, err)
 }
 

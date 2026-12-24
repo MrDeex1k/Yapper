@@ -398,7 +398,7 @@ func TestAttachmentCleanup(t *testing.T) {
 	}
 	sent, kept, discarded, unsent := upload("sent"), upload("kept"), upload("discarded"), upload("unsent")
 	message := f.send(guest, "", sent)
-	f.send(guest, "", kept)
+	later := f.send(guest, "", kept)
 	f.post(attachmentsPath+"/"+discarded+"/delete", guest, "{}", 200, "")
 	f.post("/api/v1/channels/"+f.channel+"/messages/"+message.ID+"/delete", guest, "{}", 200, "")
 
@@ -424,11 +424,17 @@ func TestAttachmentCleanup(t *testing.T) {
 	var worker sync.WaitGroup
 	defer worker.Wait()
 	defer stop()
-	f.api.wakeCleanup()
 	worker.Go(func() { f.api.RunMessageCleanup(ctx) })
-	for deadline := time.Now().Add(10 * time.Second); f.stored(active); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the worker kept the object")
+	removed := func(id string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); f.stored(id); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the worker kept the object")
+			}
 		}
 	}
+	removed(active)
+	// Deleting a message frees its space without waiting for the next tick.
+	f.post("/api/v1/channels/"+f.channel+"/messages/"+later.ID+"/delete", guest, "{}", 200, "")
+	removed(kept)
 }
