@@ -13,6 +13,7 @@
 | Authentication service    | Owner/moderator credentials and sessions, JWT signing and JWKS                 | Bun, TypeScript, Elysia 2 RC, Better Auth           |
 | Media server              | WebRTC media transport and TURN connectivity                                   | Self-hosted LiveKit                                 |
 | Database                  | Durable application and authentication data                                    | PostgreSQL; separate databases and database roles   |
+| File store                | Contents of the files in messages                                              | S3 API; RustFS by default, or an external service   |
 | Public ingress            | Trusted HTTPS and routing to local services                                    | Reverse proxy; implementation default: Caddy        |
 
 All runtime services for one community belong to one Docker Compose project. The landing is deployed independently. Start with one host and one application-server instance. Multi-host clustering, Kubernetes, and federation are deferred.
@@ -84,6 +85,10 @@ Go applies numbered SQL files from `server/internal/community/migrations` in one
 Database sessions limit a statement to 10 seconds, a lock wait to 5 seconds, and an idle transaction to 30 seconds. A setting in the connection string takes precedence. An API request has 12 seconds for its database and AUTH work, except the event stream. Go logs statements of 500 ms or longer without their arguments.
 
 Use foreign keys and indexes suited to stable message pagination and participant references. Treat invite redemption and usage limits transactionally. Keep presence ephemeral; do not require Redis solely for presence on the initial single-node deployment. Deleting a text channel removes it from the catalog at once and queues its messages, which a background worker deletes in batches. Reads check that the channel still exists, so queued messages are not returned. Evaluate any LiveKit Redis requirement against the pinned deployment version in Stage 0 and record the outcome.
+
+Go stores the files of messages through the S3 API as `attachments/<id>` and never changes a stored object. PostgreSQL holds the name, size, SHA-256 digest, and message of each file. Uploads and downloads pass through Go, so clients never reach the file store, and access follows the participant's current rights. Go removes the metadata of JPEG, PNG, WebP, and GIF images while the bytes pass, without decoding the picture.
+
+Deleting a message detaches its files in the same transaction. A worker then deletes the object first and the row second, so a failure leaves work to repeat and no unknown object. It also deletes files that were not sent within 24 hours. The application starts and chat works while the file store is unavailable. See the [attachment design](plans/attachments-plan.md).
 
 ## Media admission and moderation
 

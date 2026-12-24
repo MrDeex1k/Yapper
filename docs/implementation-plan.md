@@ -36,7 +36,7 @@ Guest admission, chat, muted voice joins, and tablet layouts were exercised on A
 
 ## Stage 8 — Rust terminal client
 
-**Status: client implemented, with platform and physical audio acceptance open.** The Rust/Ratatui client targets macOS, Linux, and Windows. Users can read and send plain-text messages in accessible text channels and join or leave voice channels for two-way audio. The terminal client also supports staff channel and voice actions and owner role management. Message editing and message deletion remain outside its scope.
+**Status: client implemented, with platform and physical audio acceptance open.** The Rust/Ratatui client targets macOS, Linux, and Windows. Users can read and send text messages in accessible text channels, save the files of messages, and join or leave voice channels for two-way audio. The terminal client also supports staff channel and voice actions and owner role management. Message editing and message deletion remain outside its scope.
 
 See the [terminal build instructions](../apps/terminal/README.md), [Stage 8 plan](plans/stage-8-terminal-plan.md), and [verification record](evidence/stage-8-terminal.md).
 
@@ -48,6 +48,12 @@ The [operator profiles](operations.md#post-quantum-transport) provide hybrid-onl
 
 The remaining work includes validating the profiles on deployment hosts and supported clients, checking TURN/TLS and WebRTC independently, and migrating authentication signatures when the issuer and verifier support the chosen format. Live database storage encryption remains a deployment concern.
 
+## Attachments
+
+**Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS send and show files. The terminal lists and saves them. RustFS or an external S3 service holds the contents, and backups include them. See the [design](plans/attachments-plan.md) and the [verification record](evidence/attachments.md), which lists what was not verified.
+
+Reactions are next on the same branch. They need a separate short design first.
+
 ## Later feature backlog
 
-Attachments, direct messages, screen sharing, camera, search, reactions, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.
+Direct messages, screen sharing, camera, search, reactions, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.

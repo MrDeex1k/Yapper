@@ -1,6 +1,6 @@
 # Attachments: design and plan
 
-Status: approved scope, implementation in progress on `feat/cc-attachments-reactions`. Reactions follow on the same branch after a separate design. Evidence goes to [Attachments evidence](../evidence/attachments.md).
+Status: implemented on `feat/cc-attachments-reactions`. Reactions follow on the same branch after a separate design. Evidence goes to [Attachments evidence](../evidence/attachments.md).
 
 ## Scope
 

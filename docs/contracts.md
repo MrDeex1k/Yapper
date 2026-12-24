@@ -77,6 +77,27 @@ Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited b
 
 The owner reads or sets `/message-retention` with `days` from 0 to 36500. Zero keeps messages indefinitely. The server erases expired bodies across all text channels in bounded batches from startup and once per minute. A change to the limit takes effect on the next pass. IDs, ordering data and retry keys are retained after erasure. Coordinated backups can still contain older content until the backup expires.
 
+## Attachments
+
+1. `POST /attachments` with `{name, size}` checks the limits, reserves the space, and returns an ID.
+2. `PUT /attachments/{id}/content` sends the raw bytes. Their number must match `size`. Repeating the upload of a stored file succeeds.
+3. `POST /channels/{id}/messages` takes up to 4 of these IDs in `attachments`. The body may be empty when the list is not. The list belongs to the payload that a retry with the same request ID must repeat.
+
+`POST /attachments/{id}/delete` discards a file that was not sent. A participant holds at most 8 such files; a new one replaces the oldest. `GET /attachments/{id}/content` returns the file and supports ranges. Until a file is sent, only its uploader can read it. The response is always a download with `nosniff`, and its type is one of the four preview types or `application/octet-stream`.
+
+`Message.attachments` lists `id`, `name`, and `size`. `image` with `type`, `width`, and `height` is present only when a client should show a preview. Clients must treat `name` as untrusted text and must not use it as a path.
+
+| Status and code              | Meaning                                                             |
+| ---------------------------- | ------------------------------------------------------------------- |
+| `413 attachment_too_large`   | The file is larger than 104,857,600 bytes                           |
+| `409 storage_full`           | The space set by the owner is used up, or uploads are off           |
+| `400 invalid_image`          | The image is damaged, so its metadata cannot be removed             |
+| `410 attachment_unavailable` | The file was deleted, or expired before it was sent                 |
+| `503 storage_unavailable`    | The file store cannot be reached. Chat still works                  |
+| `429 try_later`              | More than 3 uploads or 16 downloads of one participant run together |
+
+A transfer has no total limit of 12 seconds like other requests. It ends after 30 seconds without progress or after 2 hours. The owner reads and sets the space with `GET` and `POST /attachment-storage`.
+
 ## Voice switching and recovery
 
 A manual join sends the channel ID to `POST /api/v1/voice/grant`. The service invalidates the old identity and finishes pending LiveKit removals for that participant before returning the new grant. Leave requests with a media identity affect that identity or its still-pending automatic replacement.
