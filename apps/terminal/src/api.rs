@@ -7,11 +7,21 @@ use reqwest::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue, ORIGIN, SE
 use reqwest::{Client, Method, Response, StatusCode, Url, redirect::Policy};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
+use tokio::{fs::File, io::AsyncWriteExt, sync::watch, time::timeout};
 use uuid::Uuid;
 
 const VAULT_SERVICE: &str = "Yapper Terminal";
 const TOKEN_REFRESH: Duration = Duration::from_secs(240);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// How long an ordinary request may take.
+const REQUEST_LIMIT: Duration = Duration::from_secs(8);
+
+/// The longest time that a download may take, as on the server.
+const TRANSFER_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// A download ends after this time without progress, as on the server.
+const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long an exit may wait for the end of an account session.
 const SIGN_OUT_LIMIT: Duration = Duration::from_secs(3);
@@ -44,6 +54,8 @@ pub(crate) enum Error {
     Microphone,
     VoiceTargetGone,
     Kicked,
+    FileStorage,
+    FileNotSaved,
 }
 
 impl Error {
@@ -143,6 +155,14 @@ pub(crate) struct Channel {
     pub category_id: String,
 }
 
+/// A file in a message.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Attachment {
+    pub id: Uuid,
+    pub name: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Message {
     pub id: Uuid,
@@ -154,6 +174,8 @@ pub(crate) struct Message {
     pub body: String,
     #[serde(default, rename = "createdAt", deserialize_with = "timestamp")]
     pub created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 /// A new message as the live event announces it.
@@ -231,7 +253,7 @@ impl Server {
     /// Accepts an address without contacting the server.
     pub fn open(address: &str) -> Result<Self, Error> {
         let origin = parse_origin(address, cfg!(debug_assertions))?;
-        let client = http_client(Duration::from_secs(8))?;
+        let client = http_client(REQUEST_LIMIT)?;
         Ok(Self { origin, client })
     }
 
@@ -393,9 +415,15 @@ impl Server {
         cookie: Option<&HeaderValue>,
         body: Option<Value>,
     ) -> Result<Response, Error> {
-        self.send_with(method, path, cookie.map(|value| (COOKIE, value)), body)
-            .await
-            .map_err(|rejection| rejection.error)
+        self.send_with(
+            method,
+            path,
+            cookie.map(|value| (COOKIE, value)),
+            body,
+            REQUEST_LIMIT,
+        )
+        .await
+        .map_err(|rejection| rejection.error)
     }
 
     async fn send_with(
@@ -404,11 +432,13 @@ impl Server {
         path: &str,
         auth: Option<(HeaderName, &HeaderValue)>,
         body: Option<Value>,
+        limit: Duration,
     ) -> Result<Response, Rejection> {
         let url = self.origin.join(path).map_err(|_| Error::Data)?;
         let mut request = self
             .client
             .request(method, url)
+            .timeout(limit)
             .header(ORIGIN, self.origin());
         if let Some((name, value)) = auth {
             request = request.header(name, value);
@@ -440,6 +470,7 @@ impl Server {
             Some("invalid_password") => Error::NewPassword,
             Some("invitation_denied" | "invalid_invitation") => Error::Invitation,
             Some("channel_archived") => Error::Archived,
+            Some("storage_unavailable") => Error::FileStorage,
             Some("media_unavailable") => Error::VoiceUnavailable,
             _ => match status {
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::Denied,
@@ -505,7 +536,7 @@ impl Session {
                 Some(&self.cookie),
                 Some(json!({})),
             );
-            let _ = tokio::time::timeout(SIGN_OUT_LIMIT, request).await;
+            let _ = timeout(SIGN_OUT_LIMIT, request).await;
         }
     }
 
@@ -545,11 +576,23 @@ impl Session {
         path: &str,
         body: Option<Value>,
     ) -> Result<Response, Error> {
+        self.send_within(REQUEST_LIMIT, method, path, body).await
+    }
+
+    /// Sends a request that may take up to `limit`, with the response body.
+    async fn send_within(
+        &self,
+        limit: Duration,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Response, Error> {
         let Some(account) = &self.account else {
             return self
                 .server
-                .send(method, path, Some(&self.cookie), body)
-                .await;
+                .send_with(method, path, Some((COOKIE, &self.cookie)), body, limit)
+                .await
+                .map_err(|rejection| rejection.error);
         };
         let (bearer, cached) = account.bearer(&self.server, &self.cookie, None).await?;
         let result = self
@@ -559,6 +602,7 @@ impl Session {
                 path,
                 Some((AUTHORIZATION, &bearer)),
                 body.clone(),
+                limit,
             )
             .await;
         match result {
@@ -568,7 +612,7 @@ impl Session {
                     .bearer(&self.server, &self.cookie, Some(&bearer))
                     .await?;
                 self.server
-                    .send_with(method, path, Some((AUTHORIZATION, &bearer)), body)
+                    .send_with(method, path, Some((AUTHORIZATION, &bearer)), body, limit)
                     .await
             }
             result => result,
@@ -685,6 +729,39 @@ impl Session {
         .await
     }
 
+    /// Writes the content of a file to `file` and reports the received bytes.
+    pub async fn download(
+        &self,
+        attachment: &Attachment,
+        file: &mut File,
+        received: &watch::Sender<u64>,
+    ) -> Result<(), Error> {
+        let path = format!("/api/v1/attachments/{}/content", attachment.id);
+        let request = self.send_within(TRANSFER_LIMIT, Method::GET, &path, None);
+        let mut response = timeout(STALL_LIMIT, request)
+            .await
+            .map_err(|_| Error::Network)??;
+        let mut size = 0;
+        while let Some(chunk) = timeout(STALL_LIMIT, response.chunk())
+            .await
+            .map_err(|_| Error::Network)?
+            .map_err(|_| Error::Network)?
+        {
+            size += chunk.len() as u64;
+            if size > attachment.size {
+                return Err(Error::Data);
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|_| Error::FileNotSaved)?;
+            received.send_replace(size);
+        }
+        if size != attachment.size {
+            return Err(Error::Network);
+        }
+        file.sync_all().await.map_err(|_| Error::FileNotSaved)
+    }
+
     pub async fn grant(&self, channel: Uuid) -> Result<Grant, GrantError> {
         let response = self
             .send(
@@ -768,12 +845,14 @@ fn parse_origin(address: &str, debug_loopback: bool) -> Result<Url, Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Answers one connection per reply and returns the requested paths.
     /// The first line of a reply is its status, the rest is its JSON body.
-    fn serve(replies: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    pub(crate) fn serve(
+        replies: Vec<&'static str>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -808,7 +887,7 @@ mod tests {
         (origin, requests)
     }
 
-    async fn account_session(origin: &str) -> Session {
+    pub(crate) async fn account_session(origin: &str) -> Session {
         let account = Account::default();
         *account.0.lock().await = Some((Instant::now(), HeaderValue::from_static("Bearer stale")));
         Session {

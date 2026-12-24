@@ -39,6 +39,7 @@ For a local installation, run `cargo install --locked --path .` from this direct
 | PgUp, PgDn, F6 | Scroll history or load an older page                           |
 | F5, F7         | Toggle the microphone or leave voice                           |
 | F9             | Open voice settings                                            |
+| F10            | List and save files                                            |
 | F4, F8         | Return to the server prompt, or refresh and reconnect now      |
 | Ctrl+C         | Exit the client and leave voice                                |
 
@@ -53,6 +54,14 @@ In chat, Alt+Enter or Ctrl+J starts a new line, and ↑ and ↓ move between lin
 You can keep typing while a message is being sent. Messages leave in the order you wrote them, and each text channel keeps its own draft until you exit. If a message fails, it stays at the end of the history as **Not sent**, and later messages wait behind it. A retry uses the original request ID, so the server does not store the message twice.
 
 Pasted text keeps its line breaks, shown as ⏎ in the input. On Windows, the client recognizes pasted text by how quickly the keys arrive, so a paste of one or two characters counts as typing.
+
+### Files
+
+Files in a message appear below its text with their name and size. F10 lists the files of the loaded messages, the newest first. Select one with ↑ or ↓ and press Enter to save it. Press Esc to cancel the download. The older-messages key (F6) loads more of the history.
+
+The line below the list is the folder for saved files. It starts with your downloads folder, and `~` means your home folder. A change lasts until you exit. The client never replaces a file: it adds a number to the name instead. It also replaces characters that a file name cannot contain on every system. An unfinished download leaves no file.
+
+This client does not send files or show pictures. Use another Yapper client for that.
 
 ### Voice settings
 

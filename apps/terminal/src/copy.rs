@@ -138,11 +138,36 @@ impl Language {
                 "Microphone unavailable. Check your device and permissions.",
                 "Mikrofon jest niedostępny. Sprawdź urządzenie i uprawnienia.",
             ),
+            Error::FileStorage => self.text(
+                "File storage is unavailable. Chat still works.",
+                "Magazyn plików jest niedostępny. Czat nadal działa.",
+            ),
+            Error::FileNotSaved => self.text(
+                "Could not save the file. Check the free space or choose another folder.",
+                "Nie udało się zapisać pliku. Sprawdź wolne miejsce lub wybierz inny folder.",
+            ),
             Error::Kicked => self.text(
                 "You were disconnected by the server. Return to the server prompt to reconnect.",
                 "Serwer Cię rozłączył. Wróć do wyboru serwera, aby połączyć się ponownie.",
             ),
         }
+    }
+
+    /// Formats a size like every other client: steps of 1024 and one decimal digit.
+    pub fn file_size(self, bytes: u64) -> String {
+        const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+        let mut value = bytes as f64;
+        let mut unit = 0;
+        while value >= 1024. && unit + 1 < UNITS.len() {
+            value /= 1024.;
+            unit += 1;
+        }
+        let number = ((value * 10.).round() / 10.).to_string();
+        let number = match self {
+            Self::English => number,
+            Self::Polish => number.replace('.', ","),
+        };
+        format!("{number} {}", UNITS[unit])
     }
 
     pub fn link(self, link: Link) -> &'static str {
@@ -226,6 +251,12 @@ pub(crate) enum Label {
     MicrophoneOff,
     MutedForYou,
     UseOrMute,
+    Files,
+    NoFiles,
+    Folder,
+    Download,
+    CancelDownload,
+    SavedAs,
 }
 
 impl Language {
@@ -290,6 +321,15 @@ impl Language {
             Label::Speaking => self.text("speaking", "mówi"),
             Label::MicrophoneOff => self.text("mic off", "mikrofon wyłączony"),
             Label::MutedForYou => self.text("muted for you", "wyciszone u Ciebie"),
+            Label::Files => self.text("Files", "Pliki"),
+            Label::NoFiles => self.text(
+                "No files in the loaded messages.",
+                "Brak plików we wczytanych wiadomościach.",
+            ),
+            Label::Folder => self.text("Save to folder", "Zapisz w folderze"),
+            Label::Download => self.text("Download", "Pobierz"),
+            Label::CancelDownload => self.text("Cancel download", "Anuluj pobieranie"),
+            Label::SavedAs => self.text("Saved as", "Zapisano jako"),
             Label::UseOrMute => self.text("Use device / mute", "Użyj urządzenia / wycisz"),
         }
     }
@@ -305,6 +345,7 @@ impl Language {
             Shortcut::Microphone => self.text("Microphone", "Mikrofon"),
             Shortcut::Older => self.text("Older messages", "Starsze wiadomości"),
             Shortcut::Voice => self.label(Label::VoiceSettings),
+            Shortcut::Files => self.label(Label::Files),
             Shortcut::Leave => self.text("Leave voice", "Opuść rozmowę"),
             Shortcut::Refresh => self.text("Refresh", "Odśwież"),
             Shortcut::Language => self.text("Change language", "Zmień język"),
@@ -330,6 +371,24 @@ impl Language {
             ),
             Problem::Saved => self.text("Saved.", "Zapisano."),
             Problem::Conflict(_) => self.label(Label::ShortcutConflict),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Language;
+
+    #[test]
+    fn file_sizes_use_the_decimal_separator_of_the_language() {
+        for (bytes, english, polish) in [
+            (0, "0 B", "0 B"),
+            (1023, "1023 B", "1023 B"),
+            (1536, "1.5 KB", "1,5 KB"),
+            (100 * 1024 * 1024, "100 MB", "100 MB"),
+        ] {
+            assert_eq!(Language::English.file_size(bytes), english);
+            assert_eq!(Language::Polish.file_size(bytes), polish);
         }
     }
 }

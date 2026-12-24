@@ -15,10 +15,11 @@ use yapper_message_text::Day;
 
 use crate::{
     Input, InputMode,
-    api::{Channel, Kind, Storage},
+    api::{Attachment, Channel, Kind, Storage},
     copy::{Label, Language},
     events::Link,
     field::{Direction, Field, safe_message, safe_text},
+    files, files_view,
     launcher::Joined,
     read_event,
     settings::Settings,
@@ -48,6 +49,7 @@ pub(crate) async fn run(
         name: joined.name,
         storage: joined.storage,
         cursor: *work.selected.borrow(),
+        folder: Field::with_text(files::download_folder().display().to_string()),
         ..App::default()
     };
     let result = interact(
@@ -110,6 +112,21 @@ async fn interact(
                             return Ok(false);
                         }
                     }
+                    Some(Shortcut::Files) => {
+                        if !files_view::browse(
+                            terminal,
+                            input,
+                            language,
+                            shortcuts,
+                            session,
+                            work,
+                            &mut model.folder,
+                        )
+                        .await?
+                        {
+                            return Ok(false);
+                        }
+                    }
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
                         match staff::manage(terminal, input, language, session, work, model.cursor).await? {
                             Outcome::Closed => {}
@@ -142,6 +159,8 @@ struct App {
     cursor: Option<Uuid>,
     focus: Focus,
     drafts: HashMap<Uuid, Field>,
+    /// Where downloaded files go.
+    folder: Field,
     list: ListState,
     scroll_back: usize,
     shown: Option<Shown>,
@@ -553,6 +572,7 @@ impl App {
                 heading.push(Span::raw(format!("  {}", time.format("%H:%M"))).dim());
             }
             lines.extend(message_lines(heading, &entry.body));
+            lines.extend(entry.attachments.iter().map(|file| file_line(file, lang)));
             if anchor.is_some_and(|sequence| entry.sequence <= sequence) {
                 newer = lines.len();
             }
@@ -687,6 +707,14 @@ fn message_lines(
     lines.into_iter()
 }
 
+fn file_line(file: &Attachment, lang: Language) -> Line<'static> {
+    Line::from(vec![
+        Span::raw("↳ ").fg(ACCENT),
+        Span::raw(safe_text(&file.name)),
+        Span::raw(format!("  {}", lang.file_size(file.size))).dim(),
+    ])
+}
+
 fn day_heading(date: NaiveDate, lang: Language) -> String {
     // Chrono keeps these values within the calendar, so they always fit.
     let small = |value: u32| u8::try_from(value).unwrap_or_default();
@@ -758,9 +786,10 @@ mod tests {
 
     use tokio::sync::mpsc;
 
-    use super::{ACCENT, App, composer_channel, history_window, message_lines};
+    use super::{ACCENT, App, composer_channel, file_line, history_window, message_lines};
     use crate::{
-        api::{Channel, Error, Kind, Membership, Participant},
+        api::{Attachment, Channel, Error, Kind, Membership, Participant},
+        copy::Language,
         events::Link,
         workspace::{Action, Delivery, History, Outgoing, Snapshot},
     };
@@ -882,6 +911,19 @@ mod tests {
             .find(|span| span.style.fg == Some(ACCENT))
             .unwrap();
         assert_eq!(link.content, "https://a.example");
+    }
+
+    #[test]
+    fn files_show_a_safe_name_and_their_size() {
+        let file = Attachment {
+            id: Uuid::nil(),
+            name: "raport\u{1b}[2J\u{202e}.pdf".into(),
+            size: 1_572_864,
+        };
+        assert_eq!(
+            file_line(&file, Language::Polish).to_string(),
+            "↳ raport[2J.pdf  1,5 MB"
+        );
     }
 
     #[test]
