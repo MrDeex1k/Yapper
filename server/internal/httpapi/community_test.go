@@ -189,7 +189,7 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := channels[slices.IndexFunc(channels, func(c community.Channel) bool { return c.Kind == "text" })].ID
-		message, _, err := store.Send(t.Context(), owner.ID, text, uuid.New().String(), "hello")
+		message, _, err := store.Send(t.Context(), owner.ID, text, uuid.New().String(), "hello", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +234,7 @@ func TestGuestHTTPAndForcedDisconnect(t *testing.T) {
 		if err := pool.QueryRow(t.Context(), "SELECT id::text FROM channels WHERE name='doomed'").Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := store.Send(t.Context(), owner.ID, id, uuid.New().String(), "gone soon"); err != nil {
+		if _, _, err := store.Send(t.Context(), owner.ID, id, uuid.New().String(), "gone soon", nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.DeleteChannel(t.Context(), owner.ID, id); err != nil {

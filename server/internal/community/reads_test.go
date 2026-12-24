@@ -21,7 +21,7 @@ func TestReadPositionIsSharedByAllDevices(t *testing.T) {
 	channel := channels[slices.IndexFunc(channels, func(c Channel) bool { return c.Kind == "text" })].ID
 	send := func(author string) Message {
 		t.Helper()
-		message, _, err := s.Send(ctx, author, channel, uuid.New().String(), "hello")
+		message, _, err := s.Send(ctx, author, channel, uuid.New().String(), "hello", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func TestIdentityCleanupKeepsEveryoneWhoMayReturnOrLeftTraces(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := channels[slices.IndexFunc(channels, func(c Channel) bool { return c.Kind == "text" })].ID
-	if _, _, err := s.Send(ctx, author.ID, text, uuid.New().String(), "hello"); err != nil {
+	if _, _, err := s.Send(ctx, author.ID, text, uuid.New().String(), "hello", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Pool.Exec(ctx, "UPDATE participants SET banned=true WHERE id=$1", banned.ID); err != nil {

@@ -33,6 +33,8 @@ const environment: NodeJS.ProcessEnv = {
   SETUP_TOKEN_EXPIRES_AT: new Date(Date.now() + 3_600_000).toISOString(),
   LIVEKIT_API_KEY: `check${randomBytes(8).toString("hex")}`,
   LIVEKIT_API_SECRET: secret(),
+  S3_ACCESS_KEY: `check${randomBytes(8).toString("hex")}`,
+  S3_SECRET_KEY: secret(),
   YAPPER_DOMAIN: "127.0.0.1",
   YAPPER_PUBLIC_IP: "127.0.0.1",
   YAPPER_AUTH_IMAGE: `yapper-check-auth:${suffix}`,
@@ -148,7 +150,7 @@ try {
   await check("Pinned tool versions", versions);
   await check("pnpm check", () => run("pnpm", ["check"], process.env));
   await check("Go static analysis", () => run("./scripts/check-go-analysis.sh", []));
-  const ready = await check("Disposable PostgreSQL and LiveKit", () =>
+  const ready = await check("Disposable PostgreSQL, LiveKit, and RustFS", () =>
     compose(fixture, "up", "--detach", "--wait"),
   );
   if (ready) {
@@ -162,8 +164,11 @@ try {
       TEST_DATABASE_URL: `postgres://yapper_app:${databasePasswords.app}@${postgres}/yapper_app`,
       LIVEKIT_INTERNAL_URL: livekit,
       TEST_LIVEKIT_URL: livekit,
+      TEST_S3_URL: `http://${address("rustfs", "9000")}`,
+      TEST_S3_ACCESS_KEY: environment.S3_ACCESS_KEY,
+      TEST_S3_SECRET_KEY: environment.S3_SECRET_KEY,
     };
-    await check("Go tests with PostgreSQL and LiveKit", () => goTests(databases));
+    await check("Go tests with PostgreSQL, LiveKit, and RustFS", () => goTests(databases));
     await check("AUTH integration", () => run("bun", ["apps/auth/test/integration.ts"], databases));
   }
   await check("Container stack and API contract", () => {

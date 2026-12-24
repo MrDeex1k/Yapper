@@ -1951,6 +1951,321 @@
           }
         }
       }
+    },
+    "/api/v1/attachments": {
+      "post": {
+        "operationId": "reserveAttachment",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Attachment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentInput"
+              }
+            }
+          }
+        },
+        "description": "Reserves space for one file. A participant holds up to 8 unsent files; a new one replaces the oldest."
+      }
+    },
+    "/api/v1/attachments/{id}/content": {
+      "get": {
+        "operationId": "downloadAttachment",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested range.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "description": "Supports range requests."
+      },
+      "put": {
+        "operationId": "uploadAttachment",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Attachment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "description": "Content-Length has to equal the reserved size. Repeating a finished upload succeeds."
+      }
+    },
+    "/api/v1/attachments/{id}/delete": {
+      "post": {
+        "operationId": "discardAttachment",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageSaved"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "description": "Discards an unsent file."
+      }
+    },
+    "/api/v1/attachment-storage": {
+      "get": {
+        "operationId": "attachmentStorage",
+        "security": [
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentStorage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "setAttachmentStorage",
+        "security": [
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentStorage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentStorageInput"
+              }
+            }
+          }
+        },
+        "description": "Zero turns uploads off."
+      }
     }
   },
   "components": {
@@ -1963,8 +2278,11 @@
             "type": "string",
             "enum": [
               "access_denied",
+              "attachment_too_large",
+              "attachment_unavailable",
               "channel_archived",
               "conflict",
+              "invalid_image",
               "invalid_invitation",
               "invalid_message",
               "invalid_nickname",
@@ -1979,6 +2297,8 @@
               "request_too_large",
               "service_unavailable",
               "setup_denied",
+              "storage_full",
+              "storage_unavailable",
               "try_later",
               "unauthorized",
               "unsupported_media"
@@ -2091,6 +2411,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "attachments": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            }
           }
         },
         "required": [
@@ -2102,7 +2429,8 @@
           "requestId",
           "body",
           "createdAt",
-          "revision"
+          "revision",
+          "attachments"
         ]
       },
       "CreatedMessage": {
@@ -2153,6 +2481,13 @@
             "format": "int64",
             "minimum": 0,
             "description": "The revision of the channel before this message. A client that already holds this revision can add the message without reading the changes."
+          },
+          "attachments": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            }
           }
         },
         "required": [
@@ -2165,7 +2500,8 @@
           "body",
           "createdAt",
           "revision",
-          "previousRevision"
+          "previousRevision",
+          "attachments"
         ]
       },
       "Event": {
@@ -2393,7 +2729,19 @@
             "format": "uuid"
           },
           "body": {
-            "type": "string"
+            "type": "string",
+            "minLength": 0,
+            "description": "Empty only for a message with attachments."
+          },
+          "attachments": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Files that the author uploaded, in display order. The list is part of the retry identity."
           }
         },
         "required": ["requestId", "body"]
@@ -2900,8 +3248,9 @@
         "properties": {
           "body": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
+            "minLength": 0,
+            "maxLength": 2000,
+            "description": "Empty only for a message with attachments."
           },
           "revision": {
             "type": "integer",
@@ -2967,6 +3316,98 @@
           }
         },
         "required": ["password"]
+      },
+      "AttachmentImage": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Present only for an image that clients should preview.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["image/jpeg", "image/png", "image/gif", "image/webp"]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": ["type", "width", "height"]
+      },
+      "Attachment": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "image": {
+            "$ref": "#/components/schemas/AttachmentImage"
+          }
+        },
+        "required": ["id", "name", "size"]
+      },
+      "AttachmentInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 104857600
+          }
+        },
+        "required": ["name", "size"]
+      },
+      "AttachmentStorage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limitBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": ["limitBytes", "usedBytes"]
+      },
+      "AttachmentStorageInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limitBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1125899906842624
+          }
+        },
+        "required": ["limitBytes"]
       }
     },
     "securitySchemes": {

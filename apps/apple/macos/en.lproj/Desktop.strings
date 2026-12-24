@@ -187,6 +187,11 @@
 "setup_denied" = "The setup token is invalid or expired. Check your server.";
 "request_too_large" = "The sent data is too large.";
 "unsupported_media" = "The server did not accept this data format.";
+"attachment_too_large" = "This file is larger than 100 MB.";
+"attachment_unavailable" = "This file is no longer available. Remove it and add it again.";
+"invalid_image" = "This image is damaged. Try another copy.";
+"storage_full" = "The server has no room for more files. You can still send messages.";
+"storage_unavailable" = "File storage is unavailable. Chat still works.";
 "unauthorized" = "Access denied. Sign in again.";
 "appSettings" = "App settings";
 "conversation" = "Conversation";

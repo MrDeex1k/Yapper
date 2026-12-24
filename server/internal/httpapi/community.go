@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +24,13 @@ import (
 	"github.com/MrDeex1k/Yapper/server/internal/community"
 	"github.com/MrDeex1k/Yapper/server/internal/identity"
 	"github.com/MrDeex1k/Yapper/server/internal/media"
+	"github.com/MrDeex1k/Yapper/server/internal/objects"
 	"github.com/coder/websocket"
 )
 
 type CommunityConfig struct {
 	Media               *media.Service
+	Files               *objects.Store // nil turns attachments off
 	Origin              string
 	SetupToken          string
 	SetupExpires        time.Time
@@ -52,20 +55,23 @@ type stream struct {
 	confirmed  time.Time // guarded by CommunityAPI.mu
 }
 type CommunityAPI struct {
-	store        *community.Store
-	verifier     *identity.Verifier
-	auth         *identity.AuthClient
-	config       CommunityConfig
-	mux          *http.ServeMux
-	mu           sync.Mutex
-	tickets      map[string]ticket
-	streams      map[*stream]struct{}
-	closing      bool // guarded by mu
-	serving      sync.WaitGroup
-	purge        chan struct{} // wakes the maintenance worker after a channel deletion
-	guestLimit   requestLimit
-	messageLimit requestLimit
-	traffic      traffic
+	store                      *community.Store
+	verifier                   *identity.Verifier
+	auth                       *identity.AuthClient
+	config                     CommunityConfig
+	mux                        *http.ServeMux
+	mu                         sync.Mutex
+	tickets                    map[string]ticket
+	streams                    map[*stream]struct{}
+	closing                    bool // guarded by mu
+	serving                    sync.WaitGroup
+	purge                      chan struct{} // wakes the maintenance worker before its next tick
+	guestLimit                 requestLimit
+	messageLimit               requestLimit
+	fileLimit                  requestLimit
+	uploads                    map[string]*activeUpload // guarded by mu
+	uploadSlots, downloadSlots slots
+	traffic                    traffic
 }
 
 const eventsPath = "/api/v1/events"
@@ -78,7 +84,7 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	if len(config.SetupToken) < 32 || config.SetupExpires.IsZero() {
 		return nil, errors.New("setup token and expiry required")
 	}
-	a := &CommunityAPI{store: store, verifier: verifier, auth: auth, config: config, mux: http.NewServeMux(), tickets: map[string]ticket{}, streams: map[*stream]struct{}{}, purge: make(chan struct{}, 1)}
+	a := &CommunityAPI{store: store, verifier: verifier, auth: auth, config: config, mux: http.NewServeMux(), tickets: map[string]ticket{}, streams: map[*stream]struct{}{}, uploads: map[string]*activeUpload{}, purge: make(chan struct{}, 1)}
 	a.traffic.started = time.Now()
 	a.mux.HandleFunc("POST /api/v1/voice/grant", a.voiceGrant)
 	a.mux.HandleFunc("POST /api/v1/voice/leave", a.voiceLeave)
@@ -101,6 +107,7 @@ func NewCommunity(store *community.Store, verifier *identity.Verifier, auth *ide
 	a.mux.HandleFunc("POST /api/v1/invitations/{id}/revoke", a.revokeInvitation)
 	a.moderationRoutes()
 	a.messageRoutes()
+	a.attachmentRoutes()
 	a.mux.HandleFunc("POST /api/v1/events/ticket", a.issueTicket)
 	a.mux.HandleFunc("GET "+eventsPath, a.events)
 	a.mux.Handle("/", New(verifier))
@@ -154,11 +161,21 @@ func resultError(w http.ResponseWriter, err error) {
 		fail(w, 409, "conflict")
 	case errors.Is(err, community.ErrMessageGone):
 		fail(w, 410, "message_gone")
+	case errors.Is(err, community.ErrEmptyMessage):
+		fail(w, 400, "invalid_message")
+	case errors.Is(err, community.ErrAttachmentGone), errors.Is(err, objects.ErrMissing):
+		fail(w, 410, "attachment_unavailable")
+	case errors.Is(err, community.ErrStorageFull):
+		fail(w, 409, "storage_full")
 	case errors.Is(err, community.ErrNotConfigured):
 		fail(w, 409, "not_configured")
 	default:
 		if logged, ok := w.(*loggedResponse); ok {
 			logged.cause = err
+		}
+		if errors.Is(err, objects.ErrUnavailable) {
+			fail(w, 503, "storage_unavailable")
+			return
 		}
 		fail(w, 503, "service_unavailable")
 	}
@@ -198,6 +215,14 @@ func validText(value string, min, max int) bool {
 func validID(value string) bool {
 	u, err := uuid.Parse(value)
 	return err == nil && u.String() == value && u != uuid.Nil()
+}
+func validAttachments(ids []string) bool {
+	for i, id := range ids {
+		if !validID(id) || slices.Contains(ids[:i], id) {
+			return false
+		}
+	}
+	return len(ids) <= community.MaxMessageAttachments
 }
 func validPassword(password string) bool {
 	length := utf8.RuneCountInString(password)
@@ -361,17 +386,19 @@ func (a *CommunityAPI) send(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var body struct {
-		RequestID string `json:"requestId"`
-		Body      string `json:"body"`
+		RequestID   string   `json:"requestId"`
+		Body        string   `json:"body"`
+		Attachments []string `json:"attachments"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if !validID(id) || !validID(body.RequestID) || !validText(body.Body, 1, 2000) {
+	if !validID(id) || !validID(body.RequestID) || !validText(body.Body, 0, 2000) ||
+		!validAttachments(body.Attachments) || body.Body == "" && len(body.Attachments) == 0 {
 		fail(w, 400, "invalid_message")
 		return
 	}
-	m, created, err := a.store.Send(r.Context(), p.participant.ID, id, body.RequestID, body.Body)
+	m, created, err := a.store.Send(r.Context(), p.participant.ID, id, body.RequestID, body.Body, body.Attachments)
 	if err != nil {
 		resultError(w, err)
 		return

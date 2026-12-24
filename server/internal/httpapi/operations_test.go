@@ -223,7 +223,7 @@ func TestReadinessNamesUnavailableServices(t *testing.T) {
 	}{
 		"/internal/live":        {200, `{"live":true}`},
 		"/internal/ready":       {503, `{"ready":false,"database":false,"auth":true,"media":false}`},
-		"/internal/diagnostics": {503, `{"ready":false,"database":false,"auth":true,"media":false,"eventStreams":0`},
+		"/internal/diagnostics": {503, `{"ready":false,"database":false,"auth":true,"media":false,"storage":false,"eventStreams":0`},
 	} {
 		response := httptest.NewRecorder()
 		api.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
@@ -233,7 +233,7 @@ func TestReadinessNamesUnavailableServices(t *testing.T) {
 	}
 }
 
-func TestOnlyEventStreamsMayOutliveTheRequestTimeout(t *testing.T) {
+func TestOnlyStreamsAndTransfersMayOutliveTheRequestTimeout(t *testing.T) {
 	api := &CommunityAPI{mux: http.NewServeMux()}
 	var limited bool
 	probe := func(_ http.ResponseWriter, r *http.Request) {
@@ -242,7 +242,8 @@ func TestOnlyEventStreamsMayOutliveTheRequestTimeout(t *testing.T) {
 	}
 	api.mux.HandleFunc("GET /api/v1/me", probe)
 	api.mux.HandleFunc("GET "+eventsPath, probe)
-	for path, want := range map[string]bool{"/api/v1/me": true, eventsPath: false} {
+	api.mux.HandleFunc("GET "+contentPattern, probe)
+	for path, want := range map[string]bool{"/api/v1/me": true, eventsPath: false, attachmentsPath + "/1/content": false} {
 		api.serveRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 		if limited != want {
 			t.Errorf("%s limited=%v, want %v", path, limited, want)

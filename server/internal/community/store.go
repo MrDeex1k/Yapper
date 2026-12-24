@@ -53,6 +53,8 @@ type Message struct {
 	CreatedAt time.Time  `json:"createdAt"`
 	EditedAt  *time.Time `json:"editedAt,omitempty"`
 	Revision  int64      `json:"revision"`
+	// Attachments is empty, not null, for a message without files.
+	Attachments []Attachment `json:"attachments"`
 }
 type State struct {
 	Name          string `json:"name"`

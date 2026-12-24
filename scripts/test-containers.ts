@@ -9,7 +9,7 @@ import type { components } from "../packages/api/src/generated.ts";
 import { checkResponse, contractCoverage } from "./api-contract.ts";
 type Schemas = components["schemas"];
 type Guest = { id: string; cookie: string };
-type SmokeState = { channel: string; guest: Guest };
+type SmokeState = { channel: string; guest: Guest; file: string };
 type RequestOptions = {
   method?: string;
   body?: unknown;
@@ -51,6 +51,41 @@ const call = async <T = Record<string, unknown>>(
       return data as T;
     },
   };
+};
+// One pixel.
+const picture = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const document = Buffer.from("Stored through the container stack.\n");
+/** Sends or reads the bytes of an attachment, which `call` cannot represent. */
+const transfer = async (
+  id: string,
+  cookie: string,
+  { body, range }: { body?: Buffer; range?: string } = {},
+) => {
+  const path = `/api/v1/attachments/${id}/content`;
+  const method = body ? "PUT" : "GET";
+  const response = await fetch(base + path, {
+    method,
+    headers: { Origin: base, Cookie: cookie, ...(range ? { Range: range } : {}) },
+    ...(body ? { body: new Uint8Array(body) } : {}),
+  });
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const json = response.headers.get("Content-Type")?.startsWith("application/json");
+  const data: unknown = json ? JSON.parse(bytes.toString()) : null;
+  checkResponse(method, path, response.status, data);
+  return { response, bytes, data };
+};
+const upload = async (name: string, body: Buffer, cookie: string) => {
+  const reserved = await call<Schemas["Attachment"]>("/api/v1/attachments", {
+    body: { name, size: body.length },
+    cookie,
+  });
+  expect(reserved.response.status, 201, `reserve ${name}`);
+  const stored = await transfer(reserved.data.id, cookie, { body });
+  expect(stored.response.status, 200, `upload ${name}`);
+  return stored.data as Schemas["Attachment"];
 };
 const expect = (actual: unknown, expected: unknown, label: string) => {
   if (actual !== expected) throw new Error(`${label}: ${actual} != ${expected}`);
@@ -467,7 +502,10 @@ if (process.argv.includes("--verify-persistence")) {
     },
   );
   expect(history.data.messages.length, 1, "restored history");
-  console.info("PASS: guest identity and committed message survived container restart.");
+  expect(history.data.messages[0]?.attachments[0]?.id, saved.file, "restored attachment");
+  const file = await transfer(saved.file, saved.guest.cookie);
+  assert(file.bytes.equals(document), "The restored file differs");
+  console.info("PASS: guest identity, committed message and its file survived.");
   if (process.argv.includes("--verify-internal-tls")) verifyInternalTls();
   process.exit(0);
 }
@@ -692,7 +730,19 @@ for (const [label, path, body] of [
 console.info(
   "PASS: authorized category and channel writes, preserved default channel, read-only archival.",
 );
-const send = { requestId: randomUUID(), body: "Persisted through the container stack." };
+const storedFile = await upload("notatki.txt", document, firstGuest.cookie);
+const storedPicture = await upload("pixel.png", picture, firstGuest.cookie);
+assert.deepEqual(storedPicture.image, { type: "image/png", width: 1, height: 1 });
+expect(
+  (await transfer(storedFile.id, secondGuest.cookie)).response.status,
+  410,
+  "an unsent file stays private",
+);
+const send = {
+  requestId: randomUUID(),
+  body: "Persisted through the container stack.",
+  attachments: [storedFile.id, storedPicture.id],
+};
 const results = await Promise.all(
   Array.from({ length: 5 }, () =>
     call<Schemas["Message"]>(`/api/v1/channels/${channel}/messages`, {
@@ -709,6 +759,47 @@ const history = (
   })
 ).data.messages;
 expect(history.length, 1, "shared history");
+assert.deepEqual(history[0]!.attachments, [storedFile, storedPicture]);
+const downloaded = await transfer(storedFile.id, secondGuest.cookie);
+expect(downloaded.response.status, 200, "download");
+assert(downloaded.bytes.equals(document), "The downloaded file differs");
+const part = await transfer(storedFile.id, secondGuest.cookie, { range: "bytes=7-" });
+expect(part.response.status, 206, "resumed download");
+assert(part.bytes.equals(document.subarray(7)), "The resumed download differs");
+expect((await transfer(storedFile.id, "")).response.status, 403, "download without access");
+const unsent = await upload("unsent.txt", document, firstGuest.cookie);
+expect(
+  (await call(`/api/v1/attachments/${unsent.id}/delete`, { body: {}, cookie: firstGuest.cookie }))
+    .response.status,
+  200,
+  "discard an unsent file",
+);
+const storagePath = "/api/v1/attachment-storage";
+expect(
+  (await call(storagePath, { cookie: firstGuest.cookie })).response.status,
+  403,
+  "guest cannot read storage use",
+);
+const storage = (await call<Schemas["AttachmentStorage"]>(storagePath, { token })).data;
+assert(storage.usedBytes >= document.length + picture.length, "Storage use counts the files");
+expect(
+  (await call(storagePath, { body: { limitBytes: storage.usedBytes }, token })).response.status,
+  200,
+  "owner limits storage",
+);
+const full = await call<Schemas["Error"]>("/api/v1/attachments", {
+  body: { name: "late.txt", size: 1 },
+  cookie: firstGuest.cookie,
+});
+expect(full.data.code, "storage_full", "full storage refuses a file");
+expect(
+  (await call(storagePath, { body: { limitBytes: storage.limitBytes }, token })).response.status,
+  200,
+  "owner restores the limit",
+);
+console.info(
+  "PASS: private uploads, shared and resumed downloads, discarded files and the storage limit.",
+);
 const unreadChannels = async (cookie: string) =>
   (await call<Schemas["Me"]>("/api/v1/me", { cookie })).data.unread;
 assert.deepEqual(await unreadChannels(firstGuest.cookie), [], "own message stays read");
@@ -1130,9 +1221,13 @@ expect(
   404,
   "private auth ingress",
 );
-await writeFile(".tmp/container-smoke-state.json", JSON.stringify({ channel, guest: firstGuest }), {
-  mode: 0o600,
-});
+await writeFile(
+  ".tmp/container-smoke-state.json",
+  JSON.stringify({ channel, guest: firstGuest, file: storedFile.id }),
+  {
+    mode: 0o600,
+  },
+);
 if (process.argv.includes("--verify-internal-tls")) {
   verifyInternalTls();
 }

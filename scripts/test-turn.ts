@@ -87,6 +87,8 @@ try {
     YAPPER_TURN_PROXY_IP: "172.30.245.2",
     LIVEKIT_API_KEY: "turn-test-key",
     LIVEKIT_API_SECRET: secret(),
+    S3_ACCESS_KEY: secret(),
+    S3_SECRET_KEY: secret(),
     POSTGRES_PASSWORD: secret(),
     AUTH_DB_PASSWORD: secret(),
     APP_DB_PASSWORD: secret(),

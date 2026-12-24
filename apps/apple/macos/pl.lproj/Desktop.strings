@@ -187,6 +187,11 @@
 "setup_denied" = "Token konfiguracji jest nieprawidłowy lub wygasł. Sprawdź swój serwer.";
 "request_too_large" = "Wysłane dane są za duże.";
 "unsupported_media" = "Serwer nie przyjął tego formatu danych.";
+"attachment_too_large" = "Ten plik ma ponad 100 MB.";
+"attachment_unavailable" = "Ten plik nie jest już dostępny. Usuń go i dodaj ponownie.";
+"invalid_image" = "Ten obraz jest uszkodzony. Spróbuj z inną kopią.";
+"storage_full" = "Na serwerze nie ma miejsca na kolejne pliki. Nadal możesz wysyłać wiadomości.";
+"storage_unavailable" = "Magazyn plików jest niedostępny. Czat nadal działa.";
 "unauthorized" = "Odmowa dostępu. Zaloguj się ponownie.";
 "appSettings" = "Ustawienia aplikacji";
 "conversation" = "Rozmowa";

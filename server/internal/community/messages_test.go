@@ -66,11 +66,11 @@ func TestMessageLifecycle(t *testing.T) {
 	if _, err := s.EditMessage(ctx, author.ID, channel, legacyID, "stale edit", 0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale edit: %v", err)
 	}
-	current, created, err := s.Send(ctx, author.ID, channel, requestID, "original")
+	current, created, err := s.Send(ctx, author.ID, channel, requestID, "original", nil)
 	if err != nil || created != nil || current.ID != legacyID || current.Body != "edited" || current.EditedAt == nil {
 		t.Fatalf("retry original send after edit: %+v %v %v", current, created, err)
 	}
-	if _, _, err := s.Send(ctx, author.ID, channel, requestID, "edited"); !errors.Is(err, ErrConflict) {
+	if _, _, err := s.Send(ctx, author.ID, channel, requestID, "edited", nil); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed delivery retry accepted: %v", err)
 	}
 	delta, err := s.MessageChanges(ctx, channel, initial.Revision)
@@ -83,7 +83,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if changed, err := s.DeleteMessage(ctx, mod.ID, channel, legacyID); err != nil || changed {
 		t.Fatalf("deletion retry: %v %v", changed, err)
 	}
-	if _, _, err := s.Send(ctx, author.ID, channel, requestID, "original"); !errors.Is(err, ErrMessageGone) {
+	if _, _, err := s.Send(ctx, author.ID, channel, requestID, "original", nil); !errors.Is(err, ErrMessageGone) {
 		t.Fatalf("deleted send was resurrected: %v", err)
 	}
 	delta, err = s.MessageChanges(ctx, channel, current.Revision)
@@ -100,7 +100,7 @@ func TestMessageLifecycle(t *testing.T) {
 	}
 
 	for range pageSize + 7 {
-		if _, _, err := s.Send(ctx, author.ID, channel, uuid.New().String(), "history"); err != nil {
+		if _, _, err := s.Send(ctx, author.ID, channel, uuid.New().String(), "history", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if err != nil || len(newest.Messages) != pageSize || newest.Before == 0 {
 		t.Fatalf("initial history page: %d %d %v", len(newest.Messages), newest.Before, err)
 	}
-	if _, _, err := s.Send(ctx, author.ID, channel, uuid.New().String(), "new arrival"); err != nil {
+	if _, _, err := s.Send(ctx, author.ID, channel, uuid.New().String(), "new arrival", nil); err != nil {
 		t.Fatal(err)
 	}
 	older, err := s.HistoryPage(ctx, channel, newest.Before)
@@ -126,7 +126,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if _, err := s.Moderate(ctx, owner.ID, author.ID, Ban, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Send(ctx, author.ID, channel, older.Messages[0].RequestID, older.Messages[0].Body); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.Send(ctx, author.ID, channel, older.Messages[0].RequestID, older.Messages[0].Body, nil); !errors.Is(err, ErrDenied) {
 		t.Fatalf("banned author replay: %v", err)
 	}
 	if _, err := s.Moderate(ctx, owner.ID, author.ID, Unban, false); err != nil {
@@ -135,7 +135,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if _, err := s.ArchiveChannel(ctx, owner.ID, channel); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Send(ctx, author.ID, channel, older.Messages[0].RequestID, older.Messages[0].Body); !errors.Is(err, ErrArchived) {
+	if _, _, err := s.Send(ctx, author.ID, channel, older.Messages[0].RequestID, older.Messages[0].Body, nil); !errors.Is(err, ErrArchived) {
 		t.Fatalf("archived message replay: %v", err)
 	}
 	if _, err := s.EditMessage(ctx, author.ID, channel, older.Messages[0].ID, "archive edit", older.Messages[0].Revision); !errors.Is(err, ErrArchived) {

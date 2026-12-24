@@ -17,7 +17,8 @@ import (
 // upgradeUnversioned migrates a database as a release without numbered migrations left it.
 func upgradeUnversioned(t *testing.T, s *Store) error {
 	t.Helper()
-	if _, err := s.Pool.Exec(t.Context(), `DROP TABLE schema_migrations,channel_purges,channel_reads;
+	if _, err := s.Pool.Exec(t.Context(), `DROP TABLE schema_migrations,channel_purges,channel_reads,attachments;
+		ALTER TABLE installation DROP COLUMN attachment_limit_bytes;
 		ALTER TABLE participants DROP COLUMN reads_from;
 		DROP INDEX messages_channel_live;
 		ALTER TABLE messages ADD CONSTRAINT messages_channel_id_fkey FOREIGN KEY(channel_id) REFERENCES channels(id)`); err != nil {

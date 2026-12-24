@@ -192,6 +192,11 @@ private val english = mapOf(
     "setup_denied" to "The setup token is invalid or expired. Check your server.",
     "request_too_large" to "The sent data is too large.",
     "unsupported_media" to "The server did not accept this data format.",
+    "attachment_too_large" to "This file is larger than 100 MB.",
+    "attachment_unavailable" to "This file is no longer available. Remove it and add it again.",
+    "invalid_image" to "This image is damaged. Try another copy.",
+    "storage_full" to "The server has no room for more files. You can still send messages.",
+    "storage_unavailable" to "File storage is unavailable. Chat still works.",
     "unauthorized" to "Access denied. Sign in again.",
 )
 
@@ -382,5 +387,10 @@ private val polish = mapOf(
     "setup_denied" to "Token konfiguracji jest nieprawidłowy lub wygasł. Sprawdź swój serwer.",
     "request_too_large" to "Wysłane dane są za duże.",
     "unsupported_media" to "Serwer nie przyjął tego formatu danych.",
+    "attachment_too_large" to "Ten plik ma ponad 100 MB.",
+    "attachment_unavailable" to "Ten plik nie jest już dostępny. Usuń go i dodaj ponownie.",
+    "invalid_image" to "Ten obraz jest uszkodzony. Spróbuj z inną kopią.",
+    "storage_full" to "Na serwerze nie ma miejsca na kolejne pliki. Nadal możesz wysyłać wiadomości.",
+    "storage_unavailable" to "Magazyn plików jest niedostępny. Czat nadal działa.",
     "unauthorized" to "Odmowa dostępu. Zaloguj się ponownie.",
 )

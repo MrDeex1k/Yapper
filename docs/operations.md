@@ -68,12 +68,15 @@ Set `YAPPER_AUTH_IMAGE`, `YAPPER_SERVER_IMAGE`, and `YAPPER_INGRESS_IMAGE` to re
 
 The base ingress prefers hybrid key exchange when the client supports it. Add `-f compose.pqc.yaml` after the base file to require TLS 1.3 with `X25519MLKEM768` on the application hostname. Keep the existing trusted public certificate and ACME renewal. This policy applies to HTTPS and application WebSockets. On the TURN overlay, the TURN listener and WebRTC media retain their own negotiation.
 
-Add `-f compose.internal-tls.yaml` independently to protect the internal connections: Caddy to Go and AUTH, Go to AUTH and LiveKit, and all database connections, including migrations.
+Add `-f compose.internal-tls.yaml` independently to protect the internal connections: Caddy to Go and AUTH, Go to AUTH, LiveKit, and RustFS, and all database connections, including migrations.
 
 1. Set an absolute `YAPPER_INTERNAL_TLS_DIR` in the protected environment file.
 2. Put the public CA certificate there as `ca.crt`. Keep the CA signing key offline.
 3. Add `tls.crt` and `tls.key` in each of the directories `auth`, `server`, `postgres`, and `livekit`. Each certificate needs a DNS subject alternative name that matches its directory name.
-4. Let only its own service read each key. AUTH runs as UID 1000, Go as UID 10001, PostgreSQL as UID 70, and the LiveKit TLS proxy as root. PostgreSQL accepts a key that it owns with mode `0600`, or a root-owned key readable by its group with mode `0640`.
+4. Add `rustfs/rustfs_cert.pem`, `rustfs/rustfs_key.pem`, and a copy of the CA certificate as `rustfs/ca.crt`, unless an external S3 service holds the files. The certificate needs the name `rustfs`, and UID 10001 must be able to read the three files.
+5. Let only its own service read each key. AUTH runs as UID 1000, Go as UID 10001, PostgreSQL as UID 70, and the LiveKit TLS proxy as root. PostgreSQL accepts a key that it owns with mode `0600`, or a root-owned key readable by its group with mode `0640`.
+
+Go prefers the hybrid group for RustFS, but RustFS 1.1.0 has no setting that refuses classical groups or TLS 1.2. The other internal services accept only the hybrid group.
 
 Restart each affected service after replacing its certificate, and supply new internal certificates before restoring to another host. The LiveKit TLS proxy shares LiveKit's network namespace. A crashed LiveKit process restarts inside its container, and after a restart of the whole container the proxy exits so that Docker attaches it again.
 

@@ -149,10 +149,7 @@ func (a *CommunityAPI) deleteChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, err := a.store.DeleteChannel(r.Context(), p.participant.ID, id)
 	if err == nil {
-		select {
-		case a.purge <- struct{}{}:
-		default:
-		}
+		a.wakeCleanup()
 	}
 	if err == nil && a.config.Media != nil {
 		a.config.Media.FinishPendingRemovals(r.Context(), sessions)

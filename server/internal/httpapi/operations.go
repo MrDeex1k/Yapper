@@ -123,16 +123,21 @@ func (a *CommunityAPI) serveRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	started := time.Now()
 	client := r.Context()
-	// An event stream stays open, so it bounds only its own admission checks.
-	if r.URL.Path != eventsPath {
+	// An event stream stays open and a file takes as long as the client's connection
+	// needs, so both bound only their own admission checks.
+	transfer := isTransfer(r)
+	if r.URL.Path != eventsPath && !transfer {
 		bounded, cancel := context.WithTimeout(client, requestTimeout)
 		defer cancel()
 		r = r.WithContext(bounded)
 	}
 	logged := &loggedResponse{ResponseWriter: w}
 	a.mux.ServeHTTP(logged, r)
-	// An event stream lasts as long as its client, which says nothing about the server.
-	if r.URL.Path != eventsPath {
+	// Their duration depends on the client, which says nothing about the server.
+	switch {
+	case transfer:
+		a.traffic.record(logged.status, 0)
+	case r.URL.Path != eventsPath:
 		a.traffic.record(logged.status, time.Since(started))
 	}
 	switch {
@@ -142,7 +147,7 @@ func (a *CommunityAPI) serveRequest(w http.ResponseWriter, r *http.Request) {
 			slog.Error("request failed", "request_id", id, "route", r.Pattern, "status", logged.status,
 				"duration", time.Since(started), "error", logged.cause)
 		}
-	case logged.status >= 400 && r.Method == http.MethodPost:
+	case logged.status >= 400 && r.Method != http.MethodGet:
 		slog.Warn("request rejected", "request_id", id, "route", r.Pattern, "status", logged.status)
 	}
 }
@@ -189,12 +194,15 @@ func (a *CommunityAPI) diagnostics(w http.ResponseWriter, r *http.Request) {
 	if a.store.Pool.QueryRow(ctx, "SELECT count(*),pg_database_size(current_database()) FROM media_sessions WHERE NOT revoked").Scan(&grants, &databaseBytes) != nil {
 		services.Database, services.Ready = false, false
 	}
+	storage := a.config.Files != nil && a.config.Files.Check(ctx) == nil
 	pool := a.store.Pool.Stat()
 	a.mu.Lock()
 	streams := len(a.streams)
 	a.mu.Unlock()
 	writeJSON(w, services.status(), struct {
 		readiness
+		// Text and voice work without the file store, so readiness leaves it out.
+		Storage              bool  `json:"storage"`
 		EventStreams         int   `json:"eventStreams"`
 		ActiveGrants         int   `json:"activeGrants"`
 		PoolAcquires         int64 `json:"poolAcquires"`
@@ -208,7 +216,7 @@ func (a *CommunityAPI) diagnostics(w http.ResponseWriter, r *http.Request) {
 		LimitedRequests      int64 `json:"limitedRequests"`
 		FailedRequests       int64 `json:"failedRequests"`
 		RequestMs            int64 `json:"requestMs"`
-	}{services, streams, grants, pool.AcquireCount(), pool.EmptyAcquireCount(),
+	}{services, storage, streams, grants, pool.AcquireCount(), pool.EmptyAcquireCount(),
 		pool.CanceledAcquireCount(), pool.EmptyAcquireWaitTime().Milliseconds(), databaseBytes,
 		int64(time.Since(a.traffic.started).Seconds()), a.traffic.requests.Load(), a.traffic.rejected.Load(),
 		a.traffic.limited.Load(), a.traffic.failed.Load(), a.traffic.ms.Load()})

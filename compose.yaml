@@ -29,6 +29,12 @@ x-server-environment: &server-environment
   LIVEKIT_INTERNAL_URL: http://livekit:7880
   LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?Required}
   LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Required}
+  # The YAPPER_ prefix keeps the loopback endpoint of a development .env out of the containers.
+  S3_ENDPOINT: ${YAPPER_S3_ENDPOINT:-http://rustfs:9000}
+  S3_REGION: ${YAPPER_S3_REGION:-us-east-1}
+  S3_BUCKET: ${YAPPER_S3_BUCKET:-yapper}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Required}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?Required}
 services:
   postgres:
     logging: *local-logging
@@ -47,6 +53,27 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+      start_period: 60s
+      start_interval: 500ms
+  # Holds attachments. compose.external-s3.yaml removes it in favor of another S3 service.
+  rustfs:
+    logging: *local-logging
+    mem_limit: ${YAPPER_RUSTFS_MEMORY:-512m}
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+    restart: unless-stopped
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?Required}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?Required}
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: [CMD, curl, -fsS, -o, /dev/null, "http://127.0.0.1:9000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
       start_period: 60s
       start_interval: 500ms
   auth-migrate:
@@ -155,5 +182,6 @@ services:
       start_interval: 500ms
 volumes:
   postgres-data:
+  rustfs-data:
   caddy-data:
   caddy-config:

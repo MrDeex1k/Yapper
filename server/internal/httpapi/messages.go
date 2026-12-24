@@ -87,7 +87,7 @@ func (a *CommunityAPI) editMessage(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
-	if !validID(channel) || !validID(id) || !validText(input.Body, 1, 2000) || input.Revision == nil || *input.Revision < 0 {
+	if !validID(channel) || !validID(id) || !validText(input.Body, 0, 2000) || input.Revision == nil || *input.Revision < 0 {
 		fail(w, 400, "invalid_message")
 		return
 	}
@@ -192,8 +192,8 @@ func (a *CommunityAPI) retentionResult(w http.ResponseWriter, days int, err erro
 	writeJSON(w, 200, map[string]int{"days": days})
 }
 
-// RunMessageCleanup purges deleted channels and expires old messages from startup, and
-// removes inactive guests and ended invitations once a day.
+// RunMessageCleanup purges deleted channels, expires old messages, and deletes files that
+// nothing refers to from startup, and removes inactive guests and ended invitations once a day.
 // It yields between bounded passes.
 func (a *CommunityAPI) RunMessageCleanup(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
@@ -202,6 +202,7 @@ func (a *CommunityAPI) RunMessageCleanup(ctx context.Context) {
 	for {
 		a.purgeChannels(ctx)
 		a.expireMessages(ctx)
+		a.removeAttachments(ctx)
 		if time.Since(swept) >= 24*time.Hour {
 			swept = time.Now()
 			a.sweepIdentities(ctx)
