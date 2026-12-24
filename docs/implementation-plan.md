@@ -54,7 +54,7 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Reactions
 
-**Status: in progress on `feat/cc-attachments-reactions`.** The server part is implemented. The clients follow in the order of the [design](plans/reactions-plan.md).
+**Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal shows them. See the [design](plans/reactions-plan.md) and the [verification record](evidence/reactions.md), which lists what was not verified.
 
 ## Later feature backlog
 

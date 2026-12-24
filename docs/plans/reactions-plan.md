@@ -1,6 +1,6 @@
 # Reactions: design and plan
 
-Status: in progress on `feat/cc-attachments-reactions`.
+Status: implemented on `feat/cc-attachments-reactions`. See the [verification record](../evidence/reactions.md).
 
 ## Scope
 
@@ -9,7 +9,7 @@ Status: in progress on `feat/cc-attachments-reactions`.
 - Reactions appear under the message as an emoji with a count. The participant's own ones stand out. Choosing one adds or withdraws it, and the client can show who reacted.
 - A person can add several different reactions to one message, including their own message.
 - An archived channel shows its reactions and accepts no changes. A reaction disappears with its message. It does not mark a channel as unread.
-- Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal only shows them.
+- Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal only shows them and names up to three people for each emoji.
 
 Not included: custom emoji, notifications, and removing single reactions of other people.
 

@@ -4,6 +4,8 @@ This native GPUI client supports saved servers, guest admission, staff sign-in, 
 
 The app embeds the Web wordmark image, [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1), and bundled Lucide 1.77.0 glyphs. The font and icon licenses are bundled in [assets/fonts](assets/fonts) and [assets/icons](assets/icons).
 
+The Inter fonts in `assets/fonts` are modified: their character maps no longer contain the heart ❤ (U+2764). Inter draws it in one color, so without the entry the heart comes from the emoji font of the system. Repeat this change when you update the fonts.
+
 ## Build and run
 
 Install the pinned Rust toolchain with rustup and run these commands from this directory. Use the platform prerequisites below.
@@ -81,7 +83,5 @@ cargo test --locked joins_through_yapper_signaling_gate -- --ignored
 This exercises guest admission, credential restoration when a store is available, the grant, the WebSocket upgrade through Go, the native SDK room connection, and release of the grant. Verify microphone capture and audible playback separately on physical Windows and Linux setups.
 
 See the [desktop acceptance record](../../docs/evidence/stage-4-desktop.md) and [Stage 7.5 verification](../../docs/evidence/stage-7-5-verification.md) for platform coverage.
-
-The Inter 4.001 fonts in `assets/fonts` are modified: their character maps no longer contain the heart ❤ (U+2764). Inter draws it in one color, so without the entry the heart comes from the emoji font of the system. Repeat this change when you update the fonts.
 
 The GPUI 0.3.0 dependency graph no longer includes the older `xattr` dependency that required a `libc` compatibility pin. Keep the committed lockfile when building.

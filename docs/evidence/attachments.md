@@ -29,6 +29,8 @@ One container check was unreliable: it read the used space while the server was 
 
 The check on macOS found two defects, both fixed. Dropped text files were ignored and dropped images lost their names, because the system described only their content. Saving used a panel that moves a file into a folder without showing its name; the app now opens the usual save panel.
 
+On Windows 11 Pro 10.0.26300, x64, the desktop app attached files from the picker, from Explorer by drag and drop, and by paste, kept four of five files, showed previews and an animated GIF, and saved an identical file. The terminal app listed and saved identical files, numbered a repeated name, and saved `nul.txt` as `_nul.txt`. The check found two defects, both fixed. A picture that the clipboard holds only as a bitmap was sent uncompressed and without a preview; the app now packs it as PNG. One terminal test used a path that is not absolute on Windows. A second check on Windows confirmed both fixes. It put the bitmap on the clipboard with .NET, not with Print Screen or the Snipping Tool.
+
 ## Final run
 
 | Command                    | Result                                                                                                                                                                                      |
@@ -48,6 +50,7 @@ The check on macOS found two defects, both fixed. Dropped text files were ignore
 
 ## Not verified
 
-- The desktop and terminal apps on Windows, the terminal on macOS, Wayland, and a real desktop file portal.
+- On Windows: transfer progress and cancel, files over 100 MB, a retry after a failure, damaged images, and a missing or read-only folder in the terminal. Windows 10, ARM64 and release builds.
+- The terminal on macOS, Wayland, and a real desktop file portal.
 - Physical phones, Android 8 and 9, iOS 17, drag and drop on iPad, and pasting or dragging images on Android.
 - An update and rollback of an installation that already holds files, and RustFS under the internal TLS overlay in a running stack.
