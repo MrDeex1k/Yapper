@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./reactions.json": "./reactions.json"
   },
   "scripts": {
     "generate": "openapi-typescript openapi.json -o src/generated.ts",

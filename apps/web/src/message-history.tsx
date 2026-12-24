@@ -16,6 +16,7 @@ import { errorText } from "./errors";
 import { isStaff, type ModerationNotice } from "./staff";
 import { MemberMenu } from "./staff-tools";
 import { MessageAttachments } from "./message-attachments";
+import { MessageReactions, ReactionPicker, useReactions } from "./message-reactions";
 import { MessageText } from "./message-text";
 import type { Drafts, Edit } from "./drafts";
 
@@ -35,6 +36,21 @@ function dayLabel(message: Message, locale: Locale) {
   const label = dayFormatters[locale].format(new Date(message.createdAt));
   cache.set(message, label);
   return label;
+}
+
+/** Finds the first message that is still visible. The rows are in order, so a few reads are enough. */
+function topMessage(node: HTMLElement) {
+  const rows = node.querySelectorAll<HTMLElement>("[data-message]");
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const row = rows[middle]!;
+    if (row.offsetTop - node.offsetTop + row.offsetHeight <= node.scrollTop) low = middle + 1;
+    else high = middle;
+  }
+  const row = rows[low];
+  return { id: row?.dataset.message ?? "", top: row?.offsetTop ?? 0 };
 }
 
 /** Older messages load by themselves when this little is left above the visible ones. */
@@ -78,16 +94,18 @@ export const MessageHistory = memo(function MessageHistory({
   const history = useRef<HTMLElement>(null);
   const followLatest = useRef(true);
   const viewHeight = useRef(0);
-  const shown = useRef({ firstId: "", height: 0 });
+  const anchor = useRef({ id: "", top: 0 });
   useLayoutEffect(() => {
     const node = history.current;
     if (!node) return;
-    const { firstId, height } = shown.current;
+    const { id, top } = anchor.current;
     if (followLatest.current) node.scrollTop = node.scrollHeight;
-    else if (items[0]?.id !== firstId && items.some((item) => item.id === firstId))
-      // Older messages went in above, so the ones being read stay where they were.
-      node.scrollTop += node.scrollHeight - height;
-    shown.current = { firstId: items[0]?.id ?? "", height: node.scrollHeight };
+    else if (id) {
+      // Older messages or reactions went in above, so the ones being read stay where they were.
+      const row = node.querySelector<HTMLElement>(`[data-message="${CSS.escape(id)}"]`);
+      if (row) node.scrollTop += row.offsetTop - top;
+    }
+    anchor.current = topMessage(node);
   }, [items]);
   useEffect(() => {
     const node = history.current;
@@ -96,6 +114,7 @@ export const MessageHistory = memo(function MessageHistory({
     const observer = new ResizeObserver(() => {
       viewHeight.current = node.clientHeight;
       if (followLatest.current) node.scrollTop = node.scrollHeight;
+      anchor.current = topMessage(node);
     });
     observer.observe(node);
     return () => observer.disconnect();
@@ -114,7 +133,7 @@ export const MessageHistory = memo(function MessageHistory({
         // A scroll event can arrive before the resize is handled, and then says nothing about intent.
         if (node.clientHeight === viewHeight.current)
           followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
-        shown.current.height = node.scrollHeight;
+        anchor.current = topMessage(node);
         if (hasOlder && !loadingOlder && !locked && node.scrollTop < loadOlderPx) onLoadOlder();
       }}
     >
@@ -206,6 +225,8 @@ const MessageRow = memo(function MessageRow({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [reactionError, setReactionError] = useState<unknown>(null);
+  const reactions = useReactions(message, actor.id, onChanged, setReactionError);
   const form = useRef<HTMLFormElement>(null);
   const previousTrigger = useRef<HTMLElement | null>(null);
   const actionKind = action?.kind;
@@ -258,7 +279,7 @@ const MessageRow = memo(function MessageRow({
     }
   }
   return (
-    <article className="message-row">
+    <article className="message-row" data-message={message.id}>
       <span className="person-avatar">{message.nickname.slice(0, 1).toUpperCase()}</span>
       <div className="message-content">
         <header>
@@ -308,9 +329,29 @@ const MessageRow = memo(function MessageRow({
             {timeFormatters[locale].format(new Date(message.createdAt))}
           </time>
           {message.editedAt && <small>{t.messageEdited}</small>}
+          <ReactionPicker
+            message={message}
+            locale={locale}
+            readOnly={archived}
+            disabled={locked}
+            {...reactions}
+          />
         </header>
         {action?.kind !== "edit" && message.body && <MessageText body={message.body} />}
         {hasFiles && <MessageAttachments files={message.attachments} locale={locale} />}
+        {message.reactions.length > 0 && (
+          <MessageReactions
+            message={message}
+            locale={locale}
+            disabled={archived || locked}
+            {...reactions}
+          />
+        )}
+        {reactionError !== null && (
+          <p className="error-message" role="alert">
+            {errorText(reactionError, locale)}
+          </p>
+        )}
         {action && (
           <MessageActionForm
             form={form}

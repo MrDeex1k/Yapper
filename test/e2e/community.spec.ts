@@ -1,6 +1,13 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test, type APIRequestContext, type Page, type Response } from "@playwright/test";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Locator,
+  type Page,
+  type Response,
+} from "@playwright/test";
 import { en, pl } from "../../packages/i18n/src/index.ts";
 import { ownerCredentials } from "./setup.ts";
 
@@ -652,6 +659,84 @@ test("sends, previews and downloads files, and recovers from a failed upload", a
     await expect(row.getByText(en.confirmMessageDeleteFiles)).toBeVisible();
     await row.locator("form").getByRole("button", { name: en.deleteMessage }).click();
     await expect(page.getByText(notes, { exact: true })).toBeHidden();
+  } finally {
+    await guest.close();
+  }
+});
+
+test("adds, shows and withdraws reactions, and keeps them in an archived channel", async ({
+  page,
+  browser,
+}) => {
+  await openOwner(page);
+  const token = ((await (await page.request.get("/api/auth/token")).json()) as { token: string })
+    .token;
+  const channelName = unique("reactions");
+  const headers = { Authorization: `Bearer ${token}`, Origin: new URL(page.url()).origin };
+  const created = await page.request.post(channelsPath, {
+    headers,
+    data: { name: channelName, kind: "text", categoryId: "" },
+  });
+  expect(created.ok()).toBe(true);
+  const code = await inviteGuests(page, 1);
+  const guest = await browser.newContext({ baseURL: new URL(page.url()).origin, locale: "en-US" });
+  try {
+    const reader = await guest.newPage();
+    const nickname = unique("Reader");
+    await join(reader, nickname, code);
+    for (const person of [page, reader])
+      await person.getByRole("button", { name: channelName, exact: true }).click();
+    const channelId = new URL(page.url()).searchParams.get("channel");
+    const message = unique("Reaction target");
+    const composer = page.getByRole("textbox", { name: en.messagePlaceholder });
+    await composer.fill(message);
+    await composer.press("Enter");
+    const [ownerRow, readerRow] = [page, reader].map((person) =>
+      person.getByRole("article").filter({ hasText: message }),
+    ) as [Locator, Locator];
+
+    // An edit that is open keeps its text when somebody reacts.
+    await ownerRow.getByRole("button", { name: en.editMessage }).click();
+    await readerRow.hover();
+    await readerRow.getByRole("button", { name: en.addReaction }).click();
+    await reader.getByRole("button", { name: "Heart", exact: true }).click();
+    const heart = `Heart: ${nickname}`;
+    await expect(readerRow.getByRole("button", { name: heart })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(ownerRow.getByRole("button", { name: heart })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await expect(ownerRow.getByText(en.latestMessage)).toBeHidden();
+    await ownerRow.getByRole("button", { name: en.cancel }).click();
+
+    await ownerRow.getByRole("button", { name: heart }).click();
+    const both = readerRow.getByRole("button", { name: `${heart}, ` });
+    await expect(both).toHaveText("❤️2");
+    await both.click();
+    await expect(readerRow.getByRole("button", { name: /^Heart/ })).toHaveText("❤️1");
+
+    await readerRow.hover();
+    await readerRow.getByRole("button", { name: en.addReaction }).click();
+    await reader.getByRole("button", { name: en.moreReactions }).click();
+    await expect(reader.getByRole("button", { name: "Thumbs down", exact: true })).toBeFocused();
+    await reader.getByRole("button", { name: "Rocket", exact: true }).click();
+    const rocket = ownerRow.getByRole("button", { name: `Rocket: ${nickname}` });
+    await expect(rocket).toBeVisible();
+
+    const archived = await page.request.post(`${channelsPath}/${channelId}/archive`, {
+      headers,
+    });
+    expect(archived.ok()).toBe(true);
+    await expect(readerRow.getByRole("button", { name: en.addReaction })).toBeHidden();
+    await expect(rocket).toHaveAttribute("aria-disabled", "true");
+    await readerRow.hover();
+    await readerRow.getByRole("button", { name: en.whoReacted }).click();
+    await expect(
+      reader.getByRole("dialog").getByRole("list", { name: en.whoReacted }),
+    ).toContainText(nickname);
   } finally {
     await guest.close();
   }

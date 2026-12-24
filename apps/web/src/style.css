@@ -682,6 +682,90 @@ h1 {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.emoji {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.message-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.reaction-chip.ui-button {
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 9px;
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.reaction-chip .emoji {
+  font-size: 15px;
+  line-height: 1.2;
+}
+.reaction-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+  color: var(--text);
+}
+.reaction-chip[aria-disabled="true"] {
+  cursor: default;
+}
+.reaction-people {
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+.message-content .reaction-trigger {
+  /* The button is taller than the line, and it must not push the text down. */
+  margin-block: -6px;
+}
+.reaction-panel {
+  max-width: min(304px, calc(100vw - 16px));
+  padding: 5px;
+}
+.reaction-choices {
+  display: flex;
+  flex-wrap: wrap;
+}
+.reaction-choices .emoji {
+  padding: 0;
+  font-size: 20px;
+  color: var(--text);
+}
+.reaction-choices [aria-pressed="true"] {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+.reaction-list {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  margin: 0;
+  padding: 8px 6px 4px;
+  overflow: auto;
+  list-style: none;
+}
+.reaction-choices + .reaction-list {
+  margin-block-start: 5px;
+  border-block-start: 1px solid var(--line);
+}
+.reaction-list li {
+  display: flex;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.reaction-list li > :last-child {
+  min-width: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .message-row:not(:hover):not(:focus-within) .reaction-trigger:not([data-popup-open]) {
+    opacity: 0;
+  }
+}
 .composer-area {
   padding: 6px var(--gutter) 12px;
   flex: 0 0 auto;

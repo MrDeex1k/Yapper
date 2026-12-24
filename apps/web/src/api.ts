@@ -10,6 +10,7 @@ import type {
   Message,
   HistoryPage,
   MessageChanges,
+  ReactionInput,
   MessageEdit,
   MessageRetention,
   SendInput,
@@ -387,6 +388,8 @@ export const api = {
     request(`/api/v1/channels/${channel}/messages/${id}/edit`, input),
   deleteMessage: (channel: string, id: string) =>
     request(`/api/v1/channels/${channel}/messages/${id}/delete`, {}),
+  setReaction: (channel: string, id: string, input: ReactionInput) =>
+    request(`/api/v1/channels/${channel}/messages/${id}/reactions`, input),
   markRead: (channel: string, sequence: number) =>
     request(`/api/v1/channels/${channel}/read`, { sequence }),
   messageRetention: (signal: AbortSignal) =>
