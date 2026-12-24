@@ -5,6 +5,8 @@ mod app;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod copy;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
+mod picture;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod server;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod signaling;

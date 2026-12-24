@@ -12,6 +12,12 @@ global-hotkey = "=0.11.0"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui-component = "=1.1.0"
+image = { version = "=0.25.10", default-features = false, features = [
+  "gif",
+  "jpeg",
+  "png",
+  "webp",
+] }
 keyring = "=4.2.0"
 jiff = "=1.1.1"
 livekit = "=0.15.0"
@@ -19,6 +25,7 @@ livekit-net = { version = "=0.2.1", features = ["native"] }
 reqwest = { version = "=0.13.5", default-features = false, features = [
   "json",
   "rustls-no-provider",
+  "stream",
 ] }
 rustls = { version = "=0.23.49", default-features = false, features = [
   "aws_lc_rs",
@@ -27,7 +34,14 @@ rustls = { version = "=0.23.49", default-features = false, features = [
 ] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
-tokio = { version = "=1.55.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "=1.55.0", features = [
+  "fs",
+  "io-util",
+  "macros",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
 # Enable WSS with native trust roots in LiveKit's WebSocket transport.
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = [
   "connect",

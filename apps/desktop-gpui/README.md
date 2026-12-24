@@ -1,6 +1,6 @@
 # Yapper for Windows and Linux
 
-This native GPUI client supports saved servers, guest admission, staff sign-in, and text and voice channels. Chat loads recent messages and older pages, receives live changes, and supports editing or deleting messages where the server permits it. Voice uses LiveKit with system audio by default. The microphone starts muted. The interface is available in English and Polish. Web is the visual reference.
+This native GPUI client supports saved servers, guest admission, staff sign-in, and text and voice channels. Chat loads recent messages and older pages, receives live changes, and supports editing or deleting messages where the server permits it. Messages can carry files. Voice uses LiveKit with system audio by default. The microphone starts muted. The interface is available in English and Polish. Web is the visual reference.
 
 The app embeds the Web wordmark image, [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1), and bundled Lucide 1.77.0 glyphs. The font and icon licenses are bundled in [assets/fonts](assets/fonts) and [assets/icons](assets/icons).
 
@@ -50,6 +50,14 @@ To talk while another app is active, also choose a **Key in other apps** in the 
 
 Press Enter or Ctrl+Enter to send a message and Shift+Enter to add a line.
 
+## Files in messages
+
+Add up to 4 files of at most 100 MB each with the paperclip, by dropping them on the chat, or by pasting. A message can consist of files alone. JPEG, PNG, WebP, and GIF files show a preview that opens larger. Every file can be saved to a folder you choose. A failed upload stays beside the message field, where you can retry or remove it.
+
+On Linux, choosing and saving files needs a desktop portal (`xdg-desktop-portal` with a backend for your desktop). On X11, GPUI does not pass on files copied in a file manager, so drop those files instead. Pasting a copied image works.
+
+## Notifications and the window
+
 The window title counts the channels with new messages. To get system notifications while the window is in the background, choose **Notify about new messages** in the display settings menu. A notification names the channel and leaves out the message text. On Windows, a newer one replaces it. On Linux, each one stays until the desktop removes it.
 
 The window reopens at its last size and maximized state. Windows also restores its position; on Linux, the desktop chooses it.
@@ -58,7 +66,7 @@ The window reopens at its last size and maximized state. Windows also restores i
 
 Sign in with an owner or moderator account and use the ellipsis beside a channel or category in the sidebar. **Categories** includes empty categories. **Archived channels** lists archived voice channels. Use the ellipsis beside an eligible participant in the current voice room to force or lift microphone mute or remove them from that room.
 
-Open **Manage channels** to create channels or categories. Owners can also open **Members and roles** from that menu to search by nickname or participant UUID and grant or revoke moderator access. Permanent channel deletion is available to owners in the channel's menu.
+Open **Manage channels** to create channels or categories. Owners can also open **Members and roles** from that menu to search by nickname or participant UUID and grant or revoke moderator access, and **Space for files** to see the space in use and change its limit. Permanent channel deletion is available to owners in the channel's menu.
 
 Open **Account** beside your name to change your password, sign out, or sign out everywhere. Leave voice before signing out.
 

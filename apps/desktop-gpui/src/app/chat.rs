@@ -1,4 +1,4 @@
-use super::Yapper;
+use super::{Yapper, drafts::DraftFile};
 use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
 use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window, px};
 use std::collections::HashMap;
@@ -28,8 +28,10 @@ pub(super) struct Chat {
     pub(super) loading_older: bool,
     pub(super) edit: Option<Edit>,
     pub(super) delete_confirmation: Option<String>,
+    /// Files for the next message, in the order of their addition.
+    pub(super) files: Vec<DraftFile>,
     revision: Option<i64>,
-    retry: Option<(String, Uuid)>,
+    retry: Option<Retry>,
     draft: String,
 }
 
@@ -37,11 +39,26 @@ pub(super) struct Edit {
     pub(super) id: String,
     revision: i64,
     draft: String,
+    /// The files stay with the message, so its text may become empty.
+    has_files: bool,
+}
+
+/// The last message sent without a confirmation. The same content reuses its identity.
+struct Retry {
+    body: String,
+    files: Vec<String>,
+    request_id: Uuid,
 }
 
 enum Submission {
-    Send(Uuid),
-    Edit { message_id: String, revision: i64 },
+    Send {
+        request_id: Uuid,
+        files: Vec<String>,
+    },
+    Edit {
+        message_id: String,
+        revision: i64,
+    },
 }
 
 enum HistoryRead {
@@ -66,9 +83,24 @@ impl Chat {
             loading_older: false,
             edit: None,
             delete_confirmation: None,
+            files: Vec::new(),
             revision: None,
             retry: None,
             draft: String::new(),
+        }
+    }
+
+    /// Returns whether the message or the edit may be sent with this text.
+    pub(super) fn can_submit(&self, body: &str) -> bool {
+        if self.sending || body.chars().count() > MAX_MESSAGE_LENGTH {
+            return false;
+        }
+        match &self.edit {
+            Some(edit) => !body.is_empty() || edit.has_files,
+            None => {
+                (!body.is_empty() || !self.files.is_empty())
+                    && self.files.iter().all(|file| file.uploaded().is_some())
+            }
         }
     }
 
@@ -82,13 +114,22 @@ impl Chat {
             };
         }
 
+        let files: Vec<String> = self
+            .files
+            .iter()
+            .filter_map(|file| file.uploaded().map(str::to_owned))
+            .collect();
         let request_id = self
             .retry
             .as_ref()
-            .filter(|(previous, _)| previous == body)
-            .map_or_else(Uuid::new_v4, |(_, id)| *id);
-        self.retry = Some((body.to_owned(), request_id));
-        Submission::Send(request_id)
+            .filter(|retry| retry.body == body && retry.files == files)
+            .map_or_else(Uuid::new_v4, |retry| retry.request_id);
+        self.retry = Some(Retry {
+            body: body.to_owned(),
+            files: files.clone(),
+            request_id,
+        });
+        Submission::Send { request_id, files }
     }
 
     fn finish_submission(
@@ -106,7 +147,13 @@ impl Chat {
             return Some(edit.draft);
         }
 
-        self.retry = None;
+        if let Some(sent) = self.retry.take() {
+            // Files added since then belong to the next message.
+            self.files.retain(|file| {
+                file.uploaded()
+                    .is_none_or(|id| !sent.files.iter().any(|sent| sent == id))
+            });
+        }
         input_matches_submission.then(String::new)
     }
 
@@ -341,6 +388,9 @@ impl Yapper {
         });
         self.unread.show(Some(id.clone()));
         self.chat = Some(chat);
+        if self.previews.forget_failures() {
+            self.remeasure_history();
+        }
         self.note_read(cx);
 
         let refresh = self.chat_refresh.clone();
@@ -519,6 +569,7 @@ impl Yapper {
             id: id.to_owned(),
             revision: message.revision,
             draft,
+            has_files: !message.attachments.is_empty(),
         });
         self.message_input.update(cx, |input, cx| {
             input.set_value(message.body.clone(), window, cx);
@@ -678,8 +729,7 @@ impl Yapper {
             .iter()
             .any(|channel| channel.id == chat.channel_id && !channel.archived);
         let body = self.message_input.read(cx).value().trim().to_string();
-        if chat.sending || !writable || body.is_empty() || body.chars().count() > MAX_MESSAGE_LENGTH
-        {
+        if !writable || !chat.can_submit(&body) {
             return;
         }
         let submission = chat.begin_submission(&body);
@@ -690,8 +740,8 @@ impl Yapper {
         let submitted = body.clone();
         let request = self.runtime.spawn(async move {
             match submission {
-                Submission::Send(request_id) => session
-                    .send_message(&channel, &body, request_id)
+                Submission::Send { request_id, files } => session
+                    .send_message(&channel, &body, &files, request_id)
                     .await
                     .map(Some),
                 Submission::Edit {
@@ -760,6 +810,7 @@ mod tests {
             revision,
             nickname: "Ada".to_owned(),
             body: "text".to_owned(),
+            attachments: Vec::new(),
             created_at: None,
         }
     }
@@ -849,7 +900,11 @@ mod tests {
     #[test]
     fn editing_does_not_replace_an_uncertain_send_retry() {
         let mut chat = Chat::new("general".to_owned());
-        let Submission::Send(original_request_id) = chat.begin_submission("unsent draft") else {
+        let Submission::Send {
+            request_id: original_request_id,
+            ..
+        } = chat.begin_submission("unsent draft")
+        else {
             panic!("expected an ordinary send");
         };
         assert_eq!(chat.finish_submission(Err(Failure::Network), true), None);
@@ -858,6 +913,7 @@ mod tests {
             id: "message-to-edit".to_owned(),
             revision: 5,
             draft: "unsent draft".to_owned(),
+            has_files: false,
         });
         assert!(matches!(
             chat.begin_submission("edited body"),
@@ -879,7 +935,7 @@ mod tests {
         assert!(chat.edit.is_none());
         assert!(matches!(
             chat.begin_submission("unsent draft"),
-            Submission::Send(request_id) if request_id == original_request_id
+            Submission::Send { request_id, .. } if request_id == original_request_id
         ));
     }
 
@@ -909,15 +965,63 @@ mod tests {
     #[test]
     fn an_ordinary_send_keeps_text_entered_while_waiting() {
         let mut chat = Chat::new("general".to_owned());
-        let Submission::Send(original_request_id) = chat.begin_submission("first message") else {
+        let Submission::Send {
+            request_id: original_request_id,
+            ..
+        } = chat.begin_submission("first message")
+        else {
             panic!("expected an ordinary send");
         };
         assert_eq!(chat.finish_submission(Ok(()), false), None);
         assert!(matches!(
             chat.begin_submission("first message"),
-            Submission::Send(request_id) if request_id != original_request_id
+            Submission::Send { request_id, .. } if request_id != original_request_id
         ));
         assert_eq!(chat.finish_submission(Ok(()), true), Some(String::new()));
+    }
+
+    #[test]
+    fn files_are_part_of_the_retried_message() {
+        let mut chat = Chat::new("general".to_owned());
+        chat.files = vec![DraftFile::ready("a"), DraftFile::failed()];
+        assert!(!chat.can_submit("text"), "a file is not uploaded");
+        chat.files.pop();
+        assert!(chat.can_submit(""), "a file needs no text");
+
+        let Submission::Send { request_id, files } = chat.begin_submission("") else {
+            panic!("expected an ordinary send");
+        };
+        assert_eq!(files, ["a"]);
+        chat.finish_submission(Err(Failure::Network), true);
+        assert!(matches!(
+            chat.begin_submission(""),
+            Submission::Send { request_id: repeated, .. } if repeated == request_id
+        ));
+        chat.finish_submission(Err(Failure::Network), true);
+        chat.files.push(DraftFile::ready("b"));
+        assert!(matches!(
+            chat.begin_submission(""),
+            Submission::Send { request_id: changed, .. } if changed != request_id
+        ));
+
+        chat.files.push(DraftFile::ready("c"));
+        chat.finish_submission(Ok(()), true);
+        let left: Vec<_> = chat.files.iter().filter_map(DraftFile::uploaded).collect();
+        assert_eq!(left, ["c"], "a file added while waiting stays");
+    }
+
+    #[test]
+    fn an_edit_may_clear_the_text_next_to_files() {
+        let mut chat = Chat::new("general".to_owned());
+        for has_files in [false, true] {
+            chat.edit = Some(Edit {
+                id: "message-to-edit".to_owned(),
+                revision: 5,
+                draft: String::new(),
+                has_files,
+            });
+            assert_eq!(chat.can_submit(""), has_files);
+        }
     }
 
     #[test]

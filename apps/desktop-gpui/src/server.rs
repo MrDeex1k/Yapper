@@ -1,16 +1,21 @@
+use attachments::Attachment;
 use jiff::Timestamp;
 use reqwest::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue, ORIGIN, SET_COOKIE};
-use reqwest::{Client, Method, Response, StatusCode, Url, redirect::Policy};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, redirect::Policy};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{pin::pin, sync::Arc, time::Duration};
 
 mod account;
+pub(crate) mod attachments;
 pub(crate) mod events;
 
 const SERVICE: &str = "Yapper GPUI";
 const SECURE_COOKIE: &str = "__Host-yapper_guest";
 const DEV_COOKIE: &str = "yapper_guest";
+
+/// Ordinary requests are small, so a longer wait means that the server does not answer.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -40,6 +45,16 @@ pub enum Failure {
     VoiceUnavailable,
     Microphone,
     VoiceTargetGone,
+    TooManyFiles,
+    AttachmentTooLarge,
+    AttachmentUnavailable,
+    DamagedImage,
+    StorageFull,
+    StorageUnavailable,
+    StorageLimit,
+    FilePicker,
+    FileRead,
+    FileSave,
 }
 
 /// Picks the failure that a rejected request reports, by its error code when the server sent one.
@@ -57,6 +72,11 @@ fn rejection(status: StatusCode, code: &str) -> Failure {
         "message_gone" => return Failure::MessageGone,
         "channel_archived" => return Failure::Archived,
         "media_unavailable" => return Failure::VoiceUnavailable,
+        "attachment_too_large" => return Failure::AttachmentTooLarge,
+        "attachment_unavailable" => return Failure::AttachmentUnavailable,
+        "invalid_image" => return Failure::DamagedImage,
+        "storage_full" => return Failure::StorageFull,
+        "storage_unavailable" => return Failure::StorageUnavailable,
         _ => {}
     }
     match status {
@@ -140,6 +160,8 @@ pub struct Message {
     pub revision: i64,
     pub nickname: String,
     pub body: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     #[serde(default, deserialize_with = "timestamp")]
     pub created_at: Option<Timestamp>,
 }
@@ -266,7 +288,7 @@ impl Server {
         let origin = parse_origin(address, cfg!(debug_assertions))?;
         let client = Client::builder()
             .redirect(Policy::none())
-            .timeout(Duration::from_secs(10))
+            .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|_| Failure::Network)?;
         Ok(Self { origin, client })
@@ -391,48 +413,65 @@ impl Server {
         cookie: Option<&HeaderValue>,
         body: Option<Value>,
     ) -> Result<Response, Failure> {
-        self.send_with(method, path, cookie.map(|value| (COOKIE, value)), body)
+        let credential = cookie.map(|value| (COOKIE, value));
+        self.send_with(REQUEST_TIMEOUT, method, path, credential, body)
             .await
             .map_err(|rejection| rejection.failure)
     }
 
     async fn send_with(
         &self,
+        limit: Duration,
         method: Method,
         path: &str,
         credential: Option<(HeaderName, &HeaderValue)>,
         body: Option<Value>,
     ) -> Result<Response, Rejection> {
-        let url = self.origin.join(path).map_err(|_| Failure::Data)?;
-        let mut request = self
-            .client
-            .request(method, url)
-            .header(ORIGIN, self.origin.origin().ascii_serialization());
-        if let Some((name, value)) = credential {
-            request = request.header(name, value);
-        }
+        let mut request = self.prepare(method, path, credential)?.timeout(limit);
         if let Some(body) = body {
             request = request.json(&body);
         }
         let response = request.send().await.map_err(|_| Failure::Network)?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-        #[derive(Default, Deserialize)]
-        struct Reply {
-            #[serde(default)]
-            code: String,
-        }
-        // A proxy can answer without a code, so the status still decides then.
-        let Reply { code } = response.json().await.unwrap_or_default();
-        Err(Rejection {
-            failure: rejection(status, &code),
-            // The server gives a rejected token and a missing permission the same code.
-            may_reject_token: status == StatusCode::UNAUTHORIZED
-                || status == StatusCode::FORBIDDEN && code == "access_denied",
+        accept(response).await
+    }
+
+    fn prepare(
+        &self,
+        method: Method,
+        path: &str,
+        credential: Option<(HeaderName, &HeaderValue)>,
+    ) -> Result<RequestBuilder, Failure> {
+        let url = self.origin.join(path).map_err(|_| Failure::Data)?;
+        let request = self
+            .client
+            .request(method, url)
+            .header(ORIGIN, self.origin.origin().ascii_serialization());
+        Ok(match credential {
+            Some((name, value)) => request.header(name, value),
+            None => request,
         })
     }
+}
+
+/// Returns a successful response, or the failure that the server reported.
+async fn accept(response: Response) -> Result<Response, Rejection> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    #[derive(Default, Deserialize)]
+    struct Reply {
+        #[serde(default)]
+        code: String,
+    }
+    // A proxy can answer without a code, so the status still decides then.
+    let Reply { code } = response.json().await.unwrap_or_default();
+    Err(Rejection {
+        failure: rejection(status, &code),
+        // The server gives a rejected token and a missing permission the same code.
+        may_reject_token: status == StatusCode::UNAUTHORIZED
+            || status == StatusCode::FORBIDDEN && code == "access_denied",
+    })
 }
 
 impl Session {
@@ -442,11 +481,23 @@ impl Session {
         path: &str,
         body: Option<Value>,
     ) -> Result<Response, Failure> {
+        self.send_within(REQUEST_TIMEOUT, method, path, body).await
+    }
+
+    /// Sends a request whose whole response arrives within the limit.
+    async fn send_within(
+        &self,
+        limit: Duration,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Response, Failure> {
         if let Some(account) = &self.account {
             let (bearer, cached) = account.bearer(&self.server, &self.cookie, None).await?;
             let result = self
                 .server
                 .send_with(
+                    limit,
                     method.clone(),
                     path,
                     Some((AUTHORIZATION, &bearer)),
@@ -460,7 +511,7 @@ impl Session {
                         .bearer(&self.server, &self.cookie, Some(&bearer))
                         .await?;
                     self.server
-                        .send_with(method, path, Some((AUTHORIZATION, &bearer)), body)
+                        .send_with(limit, method, path, Some((AUTHORIZATION, &bearer)), body)
                         .await
                 }
                 result => result,
@@ -468,8 +519,9 @@ impl Session {
             .map_err(|rejection| rejection.failure);
         }
         self.server
-            .send(method, path, Some(&self.cookie), body)
+            .send_with(limit, method, path, Some((COOKIE, &self.cookie)), body)
             .await
+            .map_err(|rejection| rejection.failure)
     }
 
     async fn request<T: DeserializeOwned>(
@@ -613,13 +665,18 @@ impl Session {
         &self,
         channel: &str,
         body: &str,
+        attachments: &[String],
         request_id: uuid::Uuid,
     ) -> Result<Message, Failure> {
         let id = uuid::Uuid::parse_str(channel).map_err(|_| Failure::Data)?;
+        let mut message = json!({ "body": body, "requestId": request_id.to_string() });
+        if !attachments.is_empty() {
+            message["attachments"] = json!(attachments);
+        }
         self.request(
             Method::POST,
             &format!("/api/v1/channels/{id}/messages"),
-            Some(json!({ "body": body, "requestId": request_id.to_string() })),
+            Some(message),
         )
         .await
     }

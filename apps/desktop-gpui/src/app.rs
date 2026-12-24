@@ -17,23 +17,29 @@ use push_to_talk::MicrophoneMode;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 use tokio::{
     runtime::Handle,
-    sync::{Notify, mpsc, watch},
+    sync::{Notify, Semaphore, mpsc, watch},
 };
 use yapper_event_policy::Unread;
 use yapper_voice_policy::MicrophoneReturn;
 
 mod account;
 mod appearance;
+mod attachments;
 mod attention;
 mod chat;
 mod chat_view;
+mod drafts;
 mod events;
+mod file_storage;
 mod global_key;
 mod placement;
 mod preferences;
 mod push_to_talk;
 mod staff;
 mod view;
+
+/// How many files upload at once. The server accepts three from one person.
+const MAX_UPLOADS: usize = 2;
 
 pub fn run() -> gpui::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
@@ -114,6 +120,10 @@ struct Yapper {
     inactive_chats: HashMap<String, chat::Chat>,
     chat_task: Option<Task<()>>,
     chat_refresh: Arc<Notify>,
+    upload_slots: Arc<Semaphore>,
+    /// Running and failed downloads by the file they save.
+    downloads: HashMap<String, attachments::Download>,
+    previews: attachments::Previews,
     /// Channels with messages from others that the user has not read on any device.
     unread: Unread<String>,
     report_task: Option<Task<()>>,
@@ -248,6 +258,9 @@ impl Yapper {
             inactive_chats: HashMap::new(),
             chat_task: None,
             chat_refresh: Arc::new(Notify::new()),
+            upload_slots: Arc::new(Semaphore::new(MAX_UPLOADS)),
+            downloads: HashMap::new(),
+            previews: attachments::Previews::default(),
             unread: Unread::default(),
             report_task: None,
             verify_task: None,
@@ -630,6 +643,8 @@ impl Yapper {
         self.chat_task = None;
         self.chat = None;
         self.inactive_chats.clear();
+        self.downloads.clear();
+        self.previews.clear(cx);
         self.unread = Unread::default();
         self.missed = None;
         self.announced.withdraw_all(cx).detach();

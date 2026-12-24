@@ -103,6 +103,28 @@ const ASSETS: &[(&str, &[u8])] = &[
         "icons/volume-2.svg",
         include_bytes!("../../assets/icons/volume-2.svg"),
     ),
+    (
+        "icons/download.svg",
+        include_bytes!("../../assets/icons/download.svg"),
+    ),
+    (
+        "icons/file.svg",
+        include_bytes!("../../assets/icons/file.svg"),
+    ),
+    (
+        "icons/paperclip.svg",
+        include_bytes!("../../assets/icons/paperclip.svg"),
+    ),
+    (
+        "icons/rotate-cw.svg",
+        include_bytes!("../../assets/icons/rotate-cw.svg"),
+    ),
+    ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
+    // The close button of a dialog asks for this name.
+    (
+        "icons/close.svg",
+        include_bytes!("../../assets/icons/x.svg"),
+    ),
 ];
 
 static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {

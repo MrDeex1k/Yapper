@@ -37,6 +37,7 @@ enum WorkspaceLayout {
 
 impl Render for Yapper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.previews.next_frame();
         let surface = div()
             .size_full()
             .bg(rgb(BACKGROUND))
