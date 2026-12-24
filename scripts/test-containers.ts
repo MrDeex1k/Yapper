@@ -780,8 +780,16 @@ expect(
   403,
   "guest cannot read storage use",
 );
-const storage = (await call<Schemas["AttachmentStorage"]>(storagePath, { token })).data;
-assert(storage.usedBytes >= document.length + picture.length, "Storage use counts the files");
+const readStorage = async () =>
+  (await call<Schemas["AttachmentStorage"]>(storagePath, { token })).data;
+const sentBytes = storedFile.size + storedPicture.size;
+let storage = await readStorage();
+// A discarded file takes space until the background cleanup removes its content.
+for (let attempt = 0; attempt < 40 && storage.usedBytes !== sentBytes; attempt++) {
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  storage = await readStorage();
+}
+expect(storage.usedBytes, sentBytes, "storage use counts only the sent files");
 expect(
   (await call(storagePath, { body: { limitBytes: storage.usedBytes }, token })).response.status,
   200,
