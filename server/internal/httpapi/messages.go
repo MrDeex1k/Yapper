@@ -232,8 +232,10 @@ func (a *CommunityAPI) RunMessageCleanup(ctx context.Context) {
 			swept = time.Now()
 			a.sweepIdentities(ctx)
 			check, cancel := context.WithTimeout(ctx, cleanupPass)
-			if err := a.store.CheckAttachmentUsage(check); err != nil && ctx.Err() == nil {
+			if drift, err := a.store.RepairAttachmentUsage(check); err != nil && ctx.Err() == nil {
 				slog.Warn("attachment usage check failed", "error", err)
+			} else if drift != 0 {
+				slog.Warn("attachment usage repaired", "drift_bytes", drift)
 			}
 			cancel()
 		}

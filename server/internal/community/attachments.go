@@ -225,16 +225,27 @@ func (s *Store) RetryAttachment(ctx context.Context, id string) error {
 	return err
 }
 
-// CheckAttachmentUsage compares the counter and reservations in a single snapshot.
-func (s *Store) CheckAttachmentUsage(ctx context.Context) error {
+// RepairAttachmentUsage makes the counter match the reservations and returns how many
+// bytes it was off by. It blocks uploads and removals only if the two differ.
+func (s *Store) RepairAttachmentUsage(ctx context.Context) (int64, error) {
 	var matches bool
-	if err := s.Pool.QueryRow(ctx, "SELECT used_bytes=(SELECT COALESCE(sum(size),0) FROM attachments) FROM attachment_usage").Scan(&matches); err != nil {
-		return err
+	if err := s.Pool.QueryRow(ctx, "SELECT used_bytes=(SELECT COALESCE(sum(size),0) FROM attachments) FROM attachment_usage").Scan(&matches); err != nil || matches {
+		return 0, err
 	}
-	if !matches {
-		return errors.New("attachment usage differs from reservations")
+	var before, after int64
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// Every reservation updates this row in its own transaction. The next statement
+		// therefore sees all changes that the locked counter includes, and no others.
+		if err := tx.QueryRow(ctx, "SELECT used_bytes FROM attachment_usage FOR UPDATE").Scan(&before); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `UPDATE attachment_usage
+			SET used_bytes=(SELECT COALESCE(sum(size),0) FROM attachments) RETURNING used_bytes`).Scan(&after)
+	})
+	if err != nil {
+		return 0, err
 	}
-	return nil
+	return before - after, nil
 }
 
 // ForgetAttachments deletes the rows of files whose objects are gone.

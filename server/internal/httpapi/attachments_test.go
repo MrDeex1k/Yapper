@@ -11,10 +11,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -387,6 +390,70 @@ func TestConcurrentTransfersAreBounded(t *testing.T) {
 	s.release("b")
 	if _, ok := s.active["b"]; ok || s.total != 3 {
 		t.Fatalf("slots: %+v", s.active)
+	}
+}
+
+func TestAttachmentCleanupPassesFailedRemoval(t *testing.T) {
+	endpoint, err := url.Parse(os.Getenv("TEST_S3_URL"))
+	if err != nil || endpoint.Host == "" {
+		t.Skip("TEST_S3_URL is required")
+	}
+	var refused atomic.Value
+	refused.Store("none")
+	// The signature covers the host that the client used, so the proxy keeps it.
+	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(endpoint)
+		r.Out.Host = r.In.Host
+	}}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, refused.Load().(string)) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(store.Close)
+	t.Setenv("TEST_S3_URL", store.URL)
+
+	f := newAttachmentFixture(t)
+	guest := f.guest("guest")
+	var ids []string
+	for i := range 12 {
+		id := f.put(guest, f.reserve(guest, fmt.Sprint("file", i), 3), []byte("abc"), 200, "").ID
+		f.post(attachmentsPath+"/"+id+"/delete", guest, "{}", 200, "")
+		ids = append(ids, id)
+	}
+	used := func() int64 {
+		t.Helper()
+		storage, err := f.store.AttachmentStorage(t.Context(), f.owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return storage.UsedBytes
+	}
+	// The oldest file comes first, so its failure would hold up all the others.
+	refused.Store(ids[0])
+	f.api.removeAttachments(t.Context())
+	for i, id := range ids {
+		if got := f.stored(id); got != (i == 0) {
+			t.Errorf("object %d exists=%t", i, got)
+		}
+	}
+	if got := used(); got != 3 {
+		t.Fatalf("%d bytes charged, want 3 for the object that remains", got)
+	}
+
+	refused.Store("none")
+	f.api.removeAttachments(t.Context())
+	if !f.stored(ids[0]) {
+		t.Fatal("the failed removal was not deferred")
+	}
+	if _, err := f.store.Pool.Exec(t.Context(), "UPDATE attachments SET deleted_at=now() WHERE id=$1", ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.api.removeAttachments(t.Context())
+	if f.stored(ids[0]) || used() != 0 {
+		t.Fatalf("the retry kept the object or its %d bytes", used())
 	}
 }
 

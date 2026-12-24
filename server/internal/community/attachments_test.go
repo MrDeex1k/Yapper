@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	"uuid"
 )
 
@@ -257,8 +258,50 @@ func TestFullStorageCommitsEvictionAndCountsPendingRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	reserve(t, s, owner.ID, "new", 1)
-	if err := s.CheckAttachmentUsage(ctx); err != nil {
-		t.Fatal(err)
+	if drift, err := s.RepairAttachmentUsage(ctx); err != nil || drift != 0 {
+		t.Fatalf("drift %d, %v", drift, err)
+	}
+}
+
+func TestAttachmentUsageIsRepaired(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	reserve(t, s, owner.ID, "kept", 100)
+	for _, drift := range []int64{-60, 7} {
+		if _, err := s.Pool.Exec(ctx, "UPDATE attachment_usage SET used_bytes=used_bytes+$1", drift); err != nil {
+			t.Fatal(err)
+		}
+		// A reservation that has not been committed must be neither lost nor counted twice.
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO attachments(id,uploader_id,name,size) VALUES($1,$2,'open',10)", uuid.New().String(), owner.ID); err != nil {
+			t.Fatal(err)
+		}
+		var repaired int64
+		var repairErr error
+		var group sync.WaitGroup
+		group.Go(func() { repaired, repairErr = s.RepairAttachmentUsage(ctx) })
+		for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+			if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity
+				WHERE wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		group.Wait()
+		if repairErr != nil || repaired != drift {
+			t.Fatalf("repaired %d, want %d: %v", repaired, drift, repairErr)
+		}
+		if again, err := s.RepairAttachmentUsage(ctx); err != nil || again != 0 {
+			t.Fatalf("still off by %d, %v", again, err)
+		}
+	}
+	if usage, err := s.AttachmentStorage(ctx, owner.ID); err != nil || usage.UsedBytes != 120 {
+		t.Fatalf("usage %+v, %v", usage, err)
 	}
 }
 

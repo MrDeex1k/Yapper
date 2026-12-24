@@ -52,6 +52,41 @@ func TestMigrateRunsOnceAndRefusesNewerSchema(t *testing.T) {
 	}
 }
 
+func TestUsageMigrationCountsExistingAttachments(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	reserve(t, s, owner.ID, "first", 40)
+	removed := reserve(t, s, owner.ID, "second", 2).ID
+	if err := s.DiscardAttachment(ctx, owner.ID, removed); err != nil {
+		t.Fatal(err)
+	}
+	// Return to the schema of version 5, which had attachments but no counter.
+	if _, err := s.Pool.Exec(ctx, `DROP TRIGGER attachment_usage_change ON attachments;
+		DROP FUNCTION track_attachment_usage();
+		DROP TABLE attachment_usage;
+		DROP INDEX attachments_pending_cleanup;
+		DELETE FROM schema_migrations WHERE version>=6`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	used := func(want int64) {
+		t.Helper()
+		if usage, err := s.AttachmentStorage(ctx, owner.ID); err != nil || usage.UsedBytes != want {
+			t.Fatalf("usage %+v, want %d bytes: %v", usage, want, err)
+		}
+	}
+	// An object that waits for removal still takes space.
+	used(42)
+	reserve(t, s, owner.ID, "third", 100)
+	used(142)
+	if err := s.ForgetAttachments(ctx, []string{removed}); err != nil {
+		t.Fatal(err)
+	}
+	used(140)
+}
+
 func TestLoadMigrationsRejectsGaps(t *testing.T) {
 	for _, names := range [][]string{{"0002_second.sql"}, {"0001_first.sql", "0003_third.sql"}, {"0001_first.sql", "0001_again.sql"}, {"first.sql"}} {
 		files := fstest.MapFS{}
