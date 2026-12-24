@@ -154,7 +154,7 @@ The database can refer to a file that the file store no longer has, for example 
 - Delete the message that holds the file. This query finds it:
 
   ```sh
-  docker compose --env-file .env exec postgres psql -U postgres yapper_app -c "SELECT c.name AS channel, p.name AS author, m.created_at, a.name AS file FROM attachments a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id JOIN participants p ON p.id=m.author_id WHERE a.id='<identifier>'"
+  docker compose --env-file .env exec postgres psql -U postgres yapper_app -c "SELECT c.name AS channel, p.nickname AS author, m.created_at, a.name AS file FROM attachments a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id JOIN participants p ON p.id=m.author_id WHERE a.id='<identifier>'"
   ```
 
   No row means that the file was uploaded but not sent. The server removes such a file after 24 hours.

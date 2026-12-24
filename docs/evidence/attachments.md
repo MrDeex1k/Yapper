@@ -47,6 +47,13 @@ On Windows 11 Pro 10.0.26300, x64, the desktop app attached files from the picke
 - Xcode built the shared staff search change for macOS and the arm64 iOS simulator. The generic simulator build also requested x86_64 and failed to link that architecture. Interactive staff search, real-device scrolling, a timed concurrent deletion during backup, encrypted archives and sustained slow storage were not exercised in this follow-up. No latency or memory benchmark was run.
 - Context7 supplied PostgreSQL 19 snapshot documentation and current Node readline documentation without an exact Node version match. The backup drill used Node 26.15.1.
 
+## Missing files and the usage counter, 2026-12-24
+
+- `pnpm check:full` passed all seven parts. New tests cover a cleanup of twelve files with one refused removal, the backfill of migration 0006 over existing attachments, the repair of a wrong usage counter next to an open reservation, and the names in the export log.
+- An isolated Compose project with the HTTP smoke overlay held two stored files and one database row without an object. `update` and `scheduled-backup` without `--allow-missing` failed and named the file, and after the failed update all six services ran again. The documented query found its message.
+- With `--allow-missing`, `backup`, `scheduled-backup` and `update` completed. `verify` accepted the backup, and `restore` into a second project imported two files and reported one missing. After the update, the server repaired a counter that had been changed by 5 bytes.
+- The row was inserted, not left behind by a deleted object. Encrypted backups with a missing file were not run because `age` is not installed on this host.
+
 ## Known limits
 
 - Clients preview images up to 20 MB and 40 megapixels. Larger images can only be downloaded.

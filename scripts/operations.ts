@@ -617,7 +617,7 @@ async function backupAttachments(
         "The file store lacks " +
           absent +
           "\nRestore the objects, delete their messages, or accept the gaps with --allow-missing." +
-          "\nSee Attachments in a backup in docs/operations.md.",
+          "\nSee Missing attachments in docs/operations.md.",
       );
     if (absent) console.warn("The backup records that the file store lacks " + absent);
   } finally {
