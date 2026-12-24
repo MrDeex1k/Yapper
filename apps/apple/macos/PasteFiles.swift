@@ -35,10 +35,16 @@ struct PasteFiles: NSViewRepresentable {
     static func dismantleNSView(_ view: Listener, coordinator: ()) { view.stop() }
 }
 
+/// Files that the Finder or another app offers by their address.
+func filesOnDisk(_ pasteboard: NSPasteboard) -> [ChosenFile] {
+    let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    return urls.map(ChosenFile.init(url:))
+}
+
 /// Copied text wins over its picture, which some apps add to it.
 private func copiedFiles(_ pasteboard: NSPasteboard) -> [ChosenFile] {
-    let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-    if !urls.isEmpty { return urls.map(ChosenFile.init(url:)) }
+    let files = filesOnDisk(pasteboard)
+    if !files.isEmpty { return files }
     guard pasteboard.string(forType: .string) == nil else { return [] }
     for (type, ending) in [("com.compuserve.gif", "gif"), ("public.png", "png"), ("public.jpeg", "jpg")] {
         if let data = pasteboard.data(forType: .init(type)) { return [ChosenFile(name: "image." + ending, data: data)] }

@@ -29,6 +29,17 @@ struct SaveDownloads: ViewModifier {
     @EnvironmentObject private var model: CommunityModel
     let active: Bool
 
+    #if os(macOS)
+    func body(content: Content) -> some View {
+        content.onChange(of: active ? model.downloaded.first : nil, initial: true) { _, file in
+            guard let file else { return }
+            Task {
+                do { try await saveWithPanel(file) } catch { model.client.reportError(key: "fileNotSaved") }
+                if model.downloaded.first == file { finish() }
+            }
+        }
+    }
+    #else
     func body(content: Content) -> some View {
         content.fileMover(isPresented: Binding(get: { active && !model.downloaded.isEmpty }, set: { _ in }),
                           file: model.downloaded.first) { result in
@@ -36,6 +47,7 @@ struct SaveDownloads: ViewModifier {
             finish()
         } onCancellation: { finish() }
     }
+    #endif
 
     private func finish() {
         guard !model.downloaded.isEmpty else { return }

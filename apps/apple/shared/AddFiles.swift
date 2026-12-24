@@ -56,6 +56,11 @@ struct DropFiles: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onDrop(of: enabled ? [.fileURL, .item] : [], isTargeted: $targeted) { providers in
+                #if os(macOS)
+                // The providers describe only the content of a file, without its name.
+                let files = filesOnDisk(NSPasteboard(name: .drag))
+                if !files.isEmpty { model.add(files); return true }
+                #endif
                 model.add(providers)
                 return true
             }
