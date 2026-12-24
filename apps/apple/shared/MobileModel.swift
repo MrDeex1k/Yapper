@@ -207,6 +207,10 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         client.networkAvailable()
     }
 
+    /// Whether the person is one of those who chose the emoji.
+    func reacted(_ reaction: Reaction) -> Bool {
+        state.membership.map { reaction.includes(participantId: $0.participant.id) } ?? false
+    }
     func text(_ key: String) -> String { appleText(language, key) }
 
     func changeLanguage() {

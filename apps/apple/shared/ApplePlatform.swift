@@ -8,6 +8,8 @@ typealias CommunityState = MobileState
 typealias CredentialStore = DeviceStore
 
 let maxFileBytes = AttachmentsKt.MAX_FILE_BYTES
+let reactionChoices = ReactionsKt.reactionChoices
+let quickReactions = Int(ReactionsKt.QUICK_REACTIONS)
 
 func appleText(_ language: String, _ key: String) -> String { CopyKt.mobileText(locale: language, key: key) }
 func validChatMessage(_ body: String) -> Bool { PendingSendsKt.validMessage(body: body) }
@@ -15,6 +17,7 @@ func chatMessageLength(_ body: String) -> Int32 { PendingSendsKt.messageLength(b
 func canSend(_ body: String, _ files: [DraftFile]) -> Bool { AttachmentsKt.canSend(body: body, files: files) }
 func canSaveEdit(_ message: Message, _ body: String) -> Bool { AttachmentsKt.canSaveEdit(message: message, body: body) }
 func fileSize(_ bytes: Int64, _ language: String) -> String { AttachmentsKt.fileSize(bytes: bytes, locale: language) }
+func reactionName(_ emoji: String, _ language: String) -> String { ReactionsKt.reactionName(emoji: emoji, locale: language) }
 func staffSectionsForRole(_ role: String) -> [String] { StaffKt.staffSections(role: role) }
 func appleBool(_ value: KotlinBoolean) -> Bool { value.boolValue }
 

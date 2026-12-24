@@ -47,6 +47,8 @@ final class CommunityClient {
     private let fileDrafts: FileDrafts
     private var downloads: [String: Task<Void, Never>] = [:]
     private var images: [String: Task<String?, Never>] = [:]
+    /// The message and the emoji of each reaction that is on its way.
+    private var changingReactions: Set<[String]> = []
     private let imageLimit = TurnLimit(4)
     private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
     private var report: Task<Void, Never>?
@@ -779,7 +781,7 @@ final class CommunityClient {
         guard let channel = state.channel, !channel.archived, canSaveEdit(message, body), state.connectionProblem == nil else { return }
         action { [self] in
             try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/edit",
-                              body: ["body": body.trimmingCharacters(in: .whitespacesAndNewlines), "revision": message.revision])
+                              body: ["body": body.trimmingCharacters(in: .whitespacesAndNewlines), "bodyRevision": message.bodyRevision])
             completion(true)
             syncChat()
         }
@@ -789,6 +791,25 @@ final class CommunityClient {
         guard let channel = state.channel, state.connectionProblem == nil else { return }
         action { [self] in
             try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/delete", body: [:])
+            syncChat()
+        }
+    }
+
+    /// Adds or withdraws the person's reaction. A repeated click waits for the first one.
+    func toggleReaction(message: Message, emoji: String) {
+        guard let channel = state.channel, !channel.archived, let member = state.membership?.participant,
+              state.connectionProblem == nil, changingReactions.insert([message.id, emoji]).inserted else { return }
+        let current = state.messages?.first { $0.id == message.id } ?? message
+        let active = !current.reactions.contains { $0.emoji == emoji && $0.includes(participantId: member.id) }
+        state.error = nil
+        Task {
+            do {
+                try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/reactions",
+                                  body: ["emoji": emoji, "active": active])
+            } catch where Self.isCancellation(error) {
+            } catch { state.error = Self.code(error) }
+            changingReactions.remove([message.id, emoji])
+            // A failure can mean that the shown message is out of date.
             syncChat()
         }
     }

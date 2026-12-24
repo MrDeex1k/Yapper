@@ -22,9 +22,11 @@ struct Membership: Decodable {
 }
 struct Message: Decodable {
     let id, authorId, nickname, body, createdAt: String
-    let sequence, revision: Int64
+    /// The revision changes with everything that others see, and the body revision only with the text.
+    let sequence, revision, bodyRevision: Int64
     let editedAt: String?
     let attachments: [Attachment]
+    let reactions: [Reaction]
 }
 struct SavedServer: Codable { let name, origin: String }
 struct VoiceGrant: Decodable {

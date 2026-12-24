@@ -1,4 +1,5 @@
 "access_denied" = "Access denied.";
+"addReaction" = "Add a reaction";
 "admissionSettings" = "Community settings";
 "archiveChannel" = "Archive channel";
 "archived" = "Archived";
@@ -90,6 +91,7 @@
 "moderationLog" = "Moderation log";
 "moderator" = "Moderator";
 "more" = "Load more";
+"moreReactions" = "More reactions";
 "moveCategory" = "Move to category";
 "moveDown" = "Move down";
 "moveUp" = "Move up";
@@ -147,6 +149,7 @@
 "voiceChannels" = "Voice channels";
 "voice_error" = "Could not connect to voice.";
 "volume" = "Volume";
+"whoReacted" = "Who reacted";
 "wiredHeadset" = "Wired headset";
 "you" = "You";
 "disconnected" = "Disconnected";

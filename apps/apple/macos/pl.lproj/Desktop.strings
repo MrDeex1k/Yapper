@@ -1,4 +1,5 @@
 "access_denied" = "Odmowa dostępu.";
+"addReaction" = "Dodaj reakcję";
 "admissionSettings" = "Ustawienia społeczności";
 "archiveChannel" = "Archiwizuj kanał";
 "archived" = "Archiwalny";
@@ -90,6 +91,7 @@
 "moderationLog" = "Dziennik moderacji";
 "moderator" = "Moderator";
 "more" = "Wczytaj więcej";
+"moreReactions" = "Więcej reakcji";
 "moveCategory" = "Przenieś do kategorii";
 "moveDown" = "Przesuń w dół";
 "moveUp" = "Przesuń w górę";
@@ -147,6 +149,7 @@
 "voiceChannels" = "Kanały głosowe";
 "voice_error" = "Nie udało się połączyć z kanałem głosowym.";
 "volume" = "Głośność";
+"whoReacted" = "Kto zareagował";
 "wiredHeadset" = "Słuchawki przewodowe";
 "you" = "Ty";
 "disconnected" = "Rozłączono";

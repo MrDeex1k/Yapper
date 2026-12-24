@@ -246,6 +246,8 @@ struct Chat: View {
     @State private var sentCount = 0
     @State private var editBody = ""
     @State private var enlarged: Attachment?
+    /// The message whose reaction panel is open.
+    @State private var reacting: String?
     var composerFocused: FocusState<Bool>.Binding
 
     private var state: CommunityState { model.state }
@@ -312,6 +314,7 @@ struct Chat: View {
             draft = state.channel.map { model.client.draft(channelId: $0.id) } ?? ""
             editing = nil
             confirming = nil
+            reacting = nil
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             NavigationStack {
@@ -418,6 +421,14 @@ struct Chat: View {
                     if mayDelete {
                         SymbolButton(symbol: "trash", title: t("deleteMessage"), enabled: actionsAllowed) { confirming = message }
                     }
+                    if !channel.archived || !message.reactions.isEmpty {
+                        // In the dark appearance the system fills "face.smiling" and draws this one as an outline.
+                        SymbolButton(symbol: "face.smiling.inverse", title: t(channel.archived ? "whoReacted" : "addReaction"),
+                                     enabled: channel.archived || state.connectionProblem == nil) { reacting = message.id }
+                            .popover(isPresented: Binding(get: { reacting == message.id }, set: { if !$0 { reacting = nil } })) {
+                                ReactionPanel(message: message, readOnly: channel.archived)
+                            }
+                    }
                     if let sent {
                         Text(sent.formatted(.dateTime.hour().minute().locale(Locale(identifier: model.language))))
                             .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1)
@@ -426,6 +437,7 @@ struct Chat: View {
                 }
                 if !message.body.isEmpty { Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled) }
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
+                MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
