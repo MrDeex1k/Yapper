@@ -273,7 +273,7 @@ class AttachmentsTest {
 
     @Test
     fun onlyAMessageWithFilesCanLoseItsText() {
-        val message = Message("m", "a", "A", "Hello", 1, 1)
+        val message = Message("m", "a", "A", "Hello", 1, 1, bodyRevision = 0)
         assertFalse(canSaveEdit(message, " "))
         assertTrue(canSaveEdit(message.copy(attachments = listOf(Attachment("a", "a.txt", 1))), " "))
     }

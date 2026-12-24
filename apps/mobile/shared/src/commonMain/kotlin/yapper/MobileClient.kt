@@ -97,6 +97,8 @@ class MobileClient internal constructor(
     private var visible = true
     private var unreachableServer: String? = null
     private val pendingSends = PendingSends(store)
+    /** Reactions on their way, as the message with the emoji. */
+    private val changingReactions = mutableSetOf<Pair<String, String>>()
 
     var state = MobileState(savedServers = readServers())
         private set
@@ -825,7 +827,7 @@ class MobileClient internal constructor(
         if (!canSaveEdit(message, trimmed)) throw ServerError("invalid_message")
         request("/api/v1/channels/${channel.id}/messages/${message.id}/edit", buildJsonObject {
             put("body", trimmed)
-            put("revision", message.revision)
+            put("bodyRevision", message.bodyRevision)
         })
         completion(true)
         syncChat()
@@ -836,6 +838,29 @@ class MobileClient internal constructor(
         val channel = state.channel ?: return@action
         request("/api/v1/channels/${channel.id}/messages/${message.id}/delete", buildJsonObject {})
         syncChat()
+    }
+
+    /** Adds or withdraws the person's reaction. A repeated tap waits for the first one. */
+    fun toggleReaction(message: Message, emoji: String) {
+        val channel = state.channel?.takeIf { !it.archived } ?: return
+        val self = state.membership?.participant?.id ?: return
+        if (state.connectionProblem != null) return
+        val change = message.id to emoji
+        if (!changingReactions.add(change)) return
+        val current = state.messages?.find { it.id == message.id } ?: message
+        val active = current.reactions.none { it.emoji == emoji && it.includes(self) }
+        perform({ this }) {
+            try {
+                request("/api/v1/channels/${channel.id}/messages/${message.id}/reactions", buildJsonObject {
+                    put("emoji", emoji)
+                    put("active", active)
+                })
+            } finally {
+                changingReactions.remove(change)
+                // A failure can mean that the shown message is out of date.
+                syncChat()
+            }
+        }
     }
 
     internal fun staffRequest(path: String, payload: String?, method: String,

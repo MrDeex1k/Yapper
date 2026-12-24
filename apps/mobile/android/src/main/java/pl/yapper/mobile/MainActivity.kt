@@ -546,6 +546,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     val list = key(channel?.id) { rememberLazyListState() }
     val draft = model.draft
     var delete by remember(channel?.id) { mutableStateOf<Message?>(null) }
+    var reacting by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
     val messages = state.messages
     var previousLatest by remember(list) { mutableLongStateOf(0L) }
     SideEffect {
@@ -637,6 +638,10 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                     if (mayDelete) IconButton(enabled = actionsAllowed, onClick = { delete = message }, modifier = Modifier.size(44.dp)) {
                                         Glyph(R.drawable.yapper_trash_2, label = copy("deleteMessage"), size = 16)
                                     }
+                                    if (!channel.archived || message.reactions.isNotEmpty()) IconButton(enabled = channel.archived || state.connectionProblem == null,
+                                        onClick = { reacting = message.id }, modifier = Modifier.size(44.dp)) {
+                                        Glyph(R.drawable.yapper_smile_plus, label = copy(if (channel.archived) "whoReacted" else "addReaction"), size = 16)
+                                    }
                                     val time = remember(message.createdAt, times) {
                                         runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
                                     }
@@ -650,6 +655,8 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                 message.attachments.forEach { file ->
                                     MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })
                                 }
+                                MessageReactions(message, me?.id, readOnly = channel.archived, enabled = state.connectionProblem == null,
+                                    toggle = { model.client.toggleReaction(message, it) }, showPeople = { reacting = message.id })
                             }
                         }
                     }
@@ -691,6 +698,10 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     }
     enlarged?.let { id -> messages.orEmpty().firstNotNullOfOrNull { message -> message.attachments.find { it.id == id } } }?.let { file ->
         ImageViewer(model, file, save = { save(file) }, close = { enlarged = null })
+    }
+    messages?.find { it.id == reacting }?.let { message ->
+        ReactionSheet(message, me?.id, readOnly = channel?.archived != false, enabled = state.connectionProblem == null,
+            toggle = { model.client.toggleReaction(message, it) }, close = { reacting = null })
     }
     model.messageEdit?.let { edit ->
         AlertDialog(onDismissRequest = model::closeMessageEdit, title = { Text(copy("editMessage")) },

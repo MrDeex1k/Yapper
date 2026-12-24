@@ -51,9 +51,12 @@ data class Message(
     val body: String,
     val sequence: Long,
     val revision: Long,
+    /** Changes only when the text does, so a reaction does not reject an edit. */
+    val bodyRevision: Long,
     val createdAt: String = "",
     val editedAt: String? = null,
     val attachments: List<Attachment> = emptyList(),
+    val reactions: List<Reaction> = emptyList(),
 )
 
 @Serializable
