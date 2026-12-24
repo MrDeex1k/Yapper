@@ -7,14 +7,17 @@ use super::{
     chat::Chat,
     chat_view::message_icon_button,
 };
-use crate::server::{
-    Failure,
-    attachments::{MAX_FILE_BYTES, MAX_FILES, Source, UploadProgress},
+use crate::{
+    picture,
+    server::{
+        Failure,
+        attachments::{MAX_FILE_BYTES, MAX_FILES, Source, UploadProgress},
+    },
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, PathPromptOptions, div,
-    px,
+    AnyElement, ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, Image, ImageFormat,
+    PathPromptOptions, div, px,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
@@ -109,6 +112,22 @@ fn inspect(paths: Vec<PathBuf>) -> Result<Vec<NewFile>, Failure> {
     Ok(files)
 }
 
+/// Windows offers screenshots as bitmaps, which are large and have no preview.
+fn pasted_image(image: &Image) -> NewFile {
+    let png = (image.format == ImageFormat::Bmp)
+        .then(|| picture::png_from_bitmap(&image.bytes).ok())
+        .flatten();
+    let (extension, bytes) = match &png {
+        Some(png) => ("png", png),
+        None => (image.format.extension(), &image.bytes),
+    };
+    NewFile {
+        name: format!("image.{extension}"),
+        size: bytes.len() as u64,
+        source: Source::Memory(Arc::from(bytes.as_slice())),
+    }
+}
+
 impl Yapper {
     pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
         let Some(generation) = self.chat.as_ref().map(|chat| chat.generation) else {
@@ -155,17 +174,13 @@ impl Yapper {
                 ClipboardEntry::String(text) if !text.text().is_empty() => return false,
                 ClipboardEntry::String(_) => {}
                 ClipboardEntry::ExternalPaths(files) => paths.extend_from_slice(files.paths()),
-                ClipboardEntry::Image(image) => images.push(NewFile {
-                    name: format!("image.{}", image.format.extension()),
-                    size: image.bytes.len() as u64,
-                    source: Source::Memory(Arc::from(image.bytes.as_slice())),
-                }),
+                ClipboardEntry::Image(image) => images.push(image.clone()),
             }
         }
         if !paths.is_empty() {
             self.add_paths(generation, paths, cx);
         } else if !images.is_empty() {
-            self.add_files(generation, images, cx);
+            self.add_images(generation, images, cx);
         } else {
             return false;
         }
@@ -180,6 +195,21 @@ impl Yapper {
             let _ = this.update(cx, |app, cx| match files {
                 Ok(files) => app.add_files(generation, files, cx),
                 Err(failure) => app.show_file_failure(generation, failure, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn add_images(&mut self, generation: Uuid, images: Vec<Image>, cx: &mut Context<Self>) {
+        // A large bitmap takes a moment to pack, so the window does not wait for it.
+        let files = self
+            .runtime
+            .spawn_blocking(move || images.iter().map(pasted_image).collect());
+        cx.spawn(async move |this, cx| {
+            let files = files.await;
+            let _ = this.update(cx, |app, cx| match files {
+                Ok(files) => app.add_files(generation, files, cx),
+                Err(_) => app.show_file_failure(generation, Failure::FileRead, cx),
             });
         })
         .detach();

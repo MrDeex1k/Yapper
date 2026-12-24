@@ -13,6 +13,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui-component = "=1.1.0"
 image = { version = "=0.25.10", default-features = false, features = [
+  "bmp",
   "gif",
   "jpeg",
   "png",

@@ -35,6 +35,14 @@ pub fn decode(
     Ok(RenderImage::new(frames))
 }
 
+/// Packs an uncompressed bitmap, which clients do not preview, into a PNG file.
+pub fn png_from_bitmap(bitmap: &[u8]) -> Result<Vec<u8>, ImageError> {
+    let mut png = Cursor::new(Vec::new());
+    image::load_from_memory_with_format(bitmap, ImageFormat::Bmp)?
+        .write_to(&mut png, ImageFormat::Png)?;
+    Ok(png.into_inner())
+}
+
 fn reader(content: Cursor<&[u8]>, format: ImageFormat) -> Result<impl ImageDecoder, ImageError> {
     ImageReader::with_format(content, format).into_decoder()
 }
@@ -127,6 +135,17 @@ mod tests {
         assert_eq!(picture.size(0), gpui::size(200.into(), 100.into()));
         assert_eq!(&picture.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
         assert!(decode(&png[..40], "image/png", (200, 200)).is_err());
+    }
+
+    #[test]
+    fn a_bitmap_becomes_a_png_with_the_same_pixels() {
+        let picture = RgbaImage::from_fn(3, 2, |x, y| Rgba([x as u8, y as u8, 9, 255]));
+        let mut bitmap = Cursor::new(Vec::new());
+        picture.write_to(&mut bitmap, ImageFormat::Bmp).unwrap();
+        let png = png_from_bitmap(bitmap.get_ref()).unwrap();
+        let packed = image::load_from_memory_with_format(&png, ImageFormat::Png).unwrap();
+        assert_eq!(packed.into_rgba8(), picture);
+        assert!(png_from_bitmap(b"BM").is_err());
     }
 
     fn gif(side: u32, count: usize) -> Vec<u8> {
