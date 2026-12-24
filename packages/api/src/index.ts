@@ -31,4 +31,7 @@ export type MessageEdit = components["schemas"]["MessageEdit"];
 export type MessageRetention = components["schemas"]["MessageRetention"];
 export type ErrorCode = components["schemas"]["Error"]["code"];
 export type Attachment = components["schemas"]["Attachment"];
+export type Reaction = components["schemas"]["Reaction"];
+export type ReactionEmoji = components["schemas"]["ReactionEmoji"];
+export type ReactionInput = components["schemas"]["ReactionInput"];
 export type AttachmentStorage = components["schemas"]["AttachmentStorage"];

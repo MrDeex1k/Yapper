@@ -14,7 +14,7 @@ export type DraftFile = {
 /** A message being written, with the request that may already have delivered it. */
 export type Draft = { body: string; files: DraftFile[]; pending: SendInput | null };
 /** A new text for a sent message, written against one of its revisions. */
-export type Edit = { body: string; revision: number };
+export type Edit = { body: string; bodyRevision: number };
 export const emptyDraft: Draft = { body: "", files: [], pending: null };
 export type Drafts = ReturnType<typeof createDrafts>;
 

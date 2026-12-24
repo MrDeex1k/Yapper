@@ -1050,7 +1050,7 @@ const draftMessage = (
   })
 ).data;
 const mutation = `/api/v1/channels/${channel}/messages/${draftMessage.id}`;
-const edit = { body: "Edited lifecycle smoke", revision: draftMessage.revision };
+const edit = { body: "Edited lifecycle smoke", bodyRevision: draftMessage.bodyRevision };
 expect(
   (await call(`${mutation}/edit`, { body: edit, token: modToken })).response.status,
   403,

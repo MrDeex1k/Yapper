@@ -73,7 +73,7 @@ After the initial page, fetch `/channels/{id}/messages/changes?after={revision}`
 
 Read older pages and changes in sequence to prevent a stale page from resurrecting a deletion. The feed collapses multiple changes to the same message into its latest state.
 
-Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the last read revision. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and sends. Edits preserve the message ID and creation sequence. In a writable channel, an identical send retry after an edit returns the current message with the original ID. A retry after message deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.
+Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the `bodyRevision` of the text that the author saw. Only an edit changes `bodyRevision`, so a reaction never makes an open edit stale. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and sends. Edits preserve the message ID and creation sequence. In a writable channel, an identical send retry after an edit returns the current message with the original ID. A retry after message deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.
 
 The owner reads or sets `/message-retention` with `days` from 0 to 36500. Zero keeps messages indefinitely. The server erases expired bodies across all text channels in bounded batches from startup and once per minute. A change to the limit takes effect on the next pass. IDs, ordering data and retry keys are retained after erasure. Coordinated backups can still contain older content until the backup expires.
 
@@ -97,6 +97,14 @@ The owner reads or sets `/message-retention` with `days` from 0 to 36500. Zero k
 | `429 try_later`              | More than 3 uploads or 16 downloads of one participant run together |
 
 A transfer has no total limit of 12 seconds like other requests. It ends after 30 seconds without progress or after 2 hours. The owner reads and sets the space with `GET` and `POST /attachment-storage`.
+
+## Reactions
+
+`POST /channels/{id}/messages/{message}/reactions` with `{emoji, active}` adds or withdraws one reaction of the caller. The request names the wanted state, so a retry is safe. `emoji` is one of the 40 entries of [`reactions.json`](../packages/api/reactions.json), byte for byte. Clients offer them in that order, and the first six are the quick choice.
+
+`Message.reactions` lists each used emoji once, in the order in which it first appeared, with the `id` and `nickname` of everyone who chose it. The count is the length of that list. A change gives the message a new `revision` and publishes `messages.changed`. It does not change `editedAt`, `bodyRevision`, or unread state.
+
+An archived channel answers `403 channel_archived`, and a deleted message answers `410 message_gone`. A participant can change 60 reactions per minute, with bursts of 20.
 
 ## Voice switching and recovery
 

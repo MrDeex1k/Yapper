@@ -18,6 +18,7 @@ func (a *CommunityAPI) messageRoutes() {
 	a.mux.HandleFunc("GET /api/v1/channels/{id}/messages/changes", a.messageChanges)
 	a.mux.HandleFunc("POST /api/v1/channels/{id}/messages/{message}/edit", a.editMessage)
 	a.mux.HandleFunc("POST /api/v1/channels/{id}/messages/{message}/delete", a.deleteMessage)
+	a.mux.HandleFunc("POST /api/v1/channels/{id}/messages/{message}/reactions", a.setReaction)
 	a.mux.HandleFunc("POST /api/v1/channels/{id}/read", a.markRead)
 	a.mux.HandleFunc("GET /api/v1/message-retention", a.messageRetention)
 	a.mux.HandleFunc("POST /api/v1/message-retention", a.setMessageRetention)
@@ -81,17 +82,17 @@ func (a *CommunityAPI) editMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	channel, id := r.PathValue("id"), r.PathValue("message")
 	var input struct {
-		Body     string `json:"body"`
-		Revision *int64 `json:"revision"`
+		Body         string `json:"body"`
+		BodyRevision *int64 `json:"bodyRevision"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	if !validID(channel) || !validID(id) || !validText(input.Body, 0, 2000) || input.Revision == nil || *input.Revision < 0 {
+	if !validID(channel) || !validID(id) || !validText(input.Body, 0, 2000) || input.BodyRevision == nil || *input.BodyRevision < 0 {
 		fail(w, 400, "invalid_message")
 		return
 	}
-	changed, err := a.store.EditMessage(r.Context(), p.participant.ID, channel, id, input.Body, *input.Revision)
+	changed, err := a.store.EditMessage(r.Context(), p.participant.ID, channel, id, input.Body, *input.BodyRevision)
 	a.messageResult(w, channel, changed, err)
 }
 
@@ -113,6 +114,27 @@ func (a *CommunityAPI) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		a.wakeCleanup()
 	}
+	a.messageResult(w, channel, changed, err)
+}
+
+func (a *CommunityAPI) setReaction(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.require(w, r)
+	if !ok || !allowRequest(w, &a.reactionLimit, p.participant.ID, reactionsPerMinute, reactionBurst) {
+		return
+	}
+	channel, id := r.PathValue("id"), r.PathValue("message")
+	var input struct {
+		Emoji  string `json:"emoji"`
+		Active *bool  `json:"active"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if !validID(channel) || !validID(id) || input.Active == nil || !community.ValidReaction(input.Emoji) {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	changed, err := a.store.SetReaction(r.Context(), p.participant.ID, channel, id, input.Emoji, *input.Active)
 	a.messageResult(w, channel, changed, err)
 }
 

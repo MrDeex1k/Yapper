@@ -143,7 +143,7 @@ func TestEditKeepsMessageWithFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EditMessage(t.Context(), owner.ID, channel, plain.ID, "", plain.Revision); !errors.Is(err, ErrEmptyMessage) {
+	if _, err := s.EditMessage(t.Context(), owner.ID, channel, plain.ID, "", plain.BodyRevision); !errors.Is(err, ErrEmptyMessage) {
 		t.Fatalf("empty message: %v", err)
 	}
 	file := upload(t, s, owner.ID, "photo.jpg")
@@ -151,7 +151,7 @@ func TestEditKeepsMessageWithFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EditMessage(t.Context(), owner.ID, channel, captioned.ID, "", captioned.Revision); err != nil {
+	if _, err := s.EditMessage(t.Context(), owner.ID, channel, captioned.ID, "", captioned.BodyRevision); err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.History(t.Context(), channel, 0)

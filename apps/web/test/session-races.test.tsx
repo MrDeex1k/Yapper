@@ -172,7 +172,9 @@ const sample = {
   body: "before",
   createdAt: new Date().toISOString(),
   revision: 1,
+  bodyRevision: 0,
   attachments: [],
+  reactions: [],
 };
 const calls: string[] = [];
 let readChangesOverride:

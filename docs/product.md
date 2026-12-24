@@ -19,7 +19,7 @@ The initial acceptance workload is 100 stored participant identities/accounts, 3
 - Losing client data creates a new guest identity. Reusing the same nickname does not restore message ownership or permissions. The application explains this limitation.
 - Identity transfer, guest recovery, and linking a guest to a registered account are later features. Store identity references so those features can be added without rewriting message authorship.
 - Each server defaults to invitation-only admission. The owner can enable open admission, allowing anyone with the address to join.
-- The server removes a guest identity after 400 days without a visit, which is longer than its cookie lasts, unless that guest wrote a message, is banned, or appears in the audit log. It removes an ended invitation after 30 days.
+- The server removes a guest identity after 400 days without a visit, which is longer than its cookie lasts, unless that guest wrote a message, reacted to one that still exists, is banned, or appears in the audit log. It removes an ended invitation after 30 days.
 - Invitations are links/codes with optional expiration, usage limits, and revocation. Existing membership and invitation validity are separate concepts: revoking an invitation stops new admission; removing an existing participant requires moderation.
 
 ## Roles and administration
@@ -54,7 +54,9 @@ Bans target persistent identities. Optional IP blocking and admission/message ra
 - A message can carry up to 4 files of at most 100 MB each, with or without text. JPEG, PNG, WebP, and GIF images show a preview that opens larger. Other files can only be downloaded.
 - Everyone who can read the server can open a sent file. The server removes location and camera data from the four image formats. It does not change other files.
 - A file is deleted with its message. The owner sets the space for files: 5 GB by default, and 0 turns uploads off. Chat works when the space is used up.
-- Rich embeds, reactions, threads, direct messages, and search are later scope unless separately approved. So are media players, image editing, and malware scanning of files.
+- Participants can react to any message, including their own, with any of 40 chosen emoji, and withdraw a reaction. Several different emoji per person are allowed. Everyone sees who reacted. An archived channel keeps its reactions and accepts no changes. Reactions do not mark a channel as unread. The terminal only shows them.
+- Custom emoji, reaction notifications, and removing single reactions of others are not included.
+- Rich embeds, threads, direct messages, and search are later scope unless separately approved. So are media players, image editing, and malware scanning of files.
 
 ## Voice communication
 

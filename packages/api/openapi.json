@@ -1824,6 +1824,71 @@
         }
       }
     },
+    "/api/v1/channels/{id}/messages/{message}/reactions": {
+      "post": {
+        "operationId": "setReaction",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageSaved"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "message",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReactionInput"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/channels/{id}/read": {
       "post": {
         "operationId": "markRead",
@@ -2418,6 +2483,19 @@
             "items": {
               "$ref": "#/components/schemas/Attachment"
             }
+          },
+          "bodyRevision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Counts edits. An edit sends back the last read value."
+          },
+          "reactions": {
+            "type": "array",
+            "maxItems": 40,
+            "items": {
+              "$ref": "#/components/schemas/Reaction"
+            }
           }
         },
         "required": [
@@ -2430,7 +2508,9 @@
           "body",
           "createdAt",
           "revision",
-          "attachments"
+          "attachments",
+          "bodyRevision",
+          "reactions"
         ]
       },
       "CreatedMessage": {
@@ -2488,6 +2568,19 @@
             "items": {
               "$ref": "#/components/schemas/Attachment"
             }
+          },
+          "bodyRevision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Counts edits. An edit sends back the last read value."
+          },
+          "reactions": {
+            "type": "array",
+            "maxItems": 40,
+            "items": {
+              "$ref": "#/components/schemas/Reaction"
+            }
           }
         },
         "required": [
@@ -2501,7 +2594,9 @@
           "createdAt",
           "revision",
           "previousRevision",
-          "attachments"
+          "attachments",
+          "bodyRevision",
+          "reactions"
         ]
       },
       "Event": {
@@ -3252,13 +3347,101 @@
             "maxLength": 2000,
             "description": "Empty only for a message with attachments."
           },
-          "revision": {
+          "bodyRevision": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
           }
         },
-        "required": ["body", "revision"]
+        "required": ["body", "bodyRevision"]
+      },
+      "ReactionEmoji": {
+        "type": "string",
+        "enum": [
+          "👍",
+          "❤️",
+          "😂",
+          "😮",
+          "😢",
+          "🎉",
+          "👎",
+          "👌",
+          "👏",
+          "🙌",
+          "🙏",
+          "💪",
+          "👋",
+          "🤞",
+          "😅",
+          "🤣",
+          "😉",
+          "😍",
+          "😎",
+          "🤩",
+          "🤔",
+          "🙄",
+          "😴",
+          "😭",
+          "😡",
+          "🤯",
+          "😱",
+          "🤦",
+          "🤷",
+          "🔥",
+          "✨",
+          "💯",
+          "✅",
+          "❌",
+          "👀",
+          "🚀",
+          "💔",
+          "☕",
+          "🍕",
+          "🎮"
+        ],
+        "description": "Names for every value are in reactions.json."
+      },
+      "Reaction": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "participants": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "nickname": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "nickname"]
+            }
+          }
+        },
+        "required": ["emoji", "participants"]
+      },
+      "ReactionInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "True adds the reaction and false withdraws it."
+          }
+        },
+        "required": ["emoji", "active"]
       },
       "MessageSaved": {
         "type": "object",

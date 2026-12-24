@@ -52,8 +52,10 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 **Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS send and show files. The terminal lists and saves them. RustFS or an external S3 service holds the contents, and backups include them. See the [design](plans/attachments-plan.md) and the [verification record](evidence/attachments.md), which lists what was not verified.
 
-Reactions are next on the same branch. They need a separate short design first.
+## Reactions
+
+**Status: in progress on `feat/cc-attachments-reactions`.** The server part is implemented. The clients follow in the order of the [design](plans/reactions-plan.md).
 
 ## Later feature backlog
 
-Direct messages, screen sharing, camera, search, reactions, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.
+Direct messages, screen sharing, camera, search, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.

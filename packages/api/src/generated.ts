@@ -485,6 +485,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/channels/{id}/messages/{message}/reactions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["setReaction"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/channels/{id}/read": {
     parameters: {
       query?: never;
@@ -662,6 +678,12 @@ export interface components {
       /** Format: int64 */
       revision: number;
       attachments: components["schemas"]["Attachment"][];
+      /**
+       * Format: int64
+       * @description Counts edits. An edit sends back the last read value.
+       */
+      bodyRevision: number;
+      reactions: components["schemas"]["Reaction"][];
     };
     CreatedMessage: {
       /** Format: uuid */
@@ -688,6 +710,12 @@ export interface components {
        */
       previousRevision: number;
       attachments: components["schemas"]["Attachment"][];
+      /**
+       * Format: int64
+       * @description Counts edits. An edit sends back the last read value.
+       */
+      bodyRevision: number;
+      reactions: components["schemas"]["Reaction"][];
     };
     /** @description An event of `GET /api/v1/events`. Clients ignore types that they do not know. */
     Event:
@@ -946,7 +974,65 @@ export interface components {
       /** @description Empty only for a message with attachments. */
       body: string;
       /** Format: int64 */
-      revision: number;
+      bodyRevision: number;
+    };
+    /**
+     * @description Names for every value are in reactions.json.
+     * @enum {string}
+     */
+    ReactionEmoji:
+      | "👍"
+      | "❤️"
+      | "😂"
+      | "😮"
+      | "😢"
+      | "🎉"
+      | "👎"
+      | "👌"
+      | "👏"
+      | "🙌"
+      | "🙏"
+      | "💪"
+      | "👋"
+      | "🤞"
+      | "😅"
+      | "🤣"
+      | "😉"
+      | "😍"
+      | "😎"
+      | "🤩"
+      | "🤔"
+      | "🙄"
+      | "😴"
+      | "😭"
+      | "😡"
+      | "🤯"
+      | "😱"
+      | "🤦"
+      | "🤷"
+      | "🔥"
+      | "✨"
+      | "💯"
+      | "✅"
+      | "❌"
+      | "👀"
+      | "🚀"
+      | "💔"
+      | "☕"
+      | "🍕"
+      | "🎮";
+    Reaction: {
+      emoji: components["schemas"]["ReactionEmoji"];
+      participants: {
+        /** Format: uuid */
+        id: string;
+        nickname: string;
+      }[];
+    };
+    ReactionInput: {
+      emoji: components["schemas"]["ReactionEmoji"];
+      /** @description True adds the reaction and false withdraws it. */
+      active: boolean;
     };
     MessageSaved: {
       saved: boolean;
@@ -2252,6 +2338,42 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["EmptyInput"];
+      };
+    };
+    responses: {
+      /** @description Success. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MessageSaved"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  setReaction: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        message: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReactionInput"];
       };
     };
     responses: {

@@ -52,7 +52,7 @@ test("a render during the input event does not discard the typed text", async ()
 test("unsent text returns after a reload to the person who wrote it, until they sign out", () => {
   Object.assign(globalThis, { window: new Window({ url: "http://localhost:5173" }) });
   const draft = { body: "Hello ", files: [], pending: { requestId: "request", body: "Hello" } };
-  const edit = { body: "Corrected", revision: 3 };
+  const edit = { body: "Corrected", bodyRevision: 3 };
   const drafts = createDrafts("me");
   drafts.set("general", draft);
   drafts.setEdit("message", edit);
@@ -81,7 +81,7 @@ test("text that the browser cannot store is reported before a reload", () => {
   Object.assign(globalThis, { window: { sessionStorage } });
   const drafts = createDrafts("me");
   expect(drafts.hasUnsaved()).toBe(false);
-  drafts.setEdit("message", { body: "Corrected", revision: 1 });
+  drafts.setEdit("message", { body: "Corrected", bodyRevision: 1 });
   expect(drafts.hasUnsaved()).toBe(true);
   drafts.setEdit("message", null);
   expect(drafts.hasUnsaved()).toBe(false);

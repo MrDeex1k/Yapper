@@ -209,7 +209,7 @@ const MessageRow = memo(function MessageRow({
   const form = useRef<HTMLFormElement>(null);
   const previousTrigger = useRef<HTMLElement | null>(null);
   const actionKind = action?.kind;
-  const isEditStale = action?.kind === "edit" && action.revision !== message.revision;
+  const isEditStale = action?.kind === "edit" && action.bodyRevision !== message.bodyRevision;
   useEffect(() => {
     // A form restored with its text was not opened just now, so it leaves the focus alone.
     if (actionKind && previousTrigger.current)
@@ -219,7 +219,7 @@ const MessageRow = memo(function MessageRow({
     setAction(next);
     drafts.setEdit(
       message.id,
-      next?.kind === "edit" ? { body: next.body, revision: next.revision } : null,
+      next?.kind === "edit" ? { body: next.body, bodyRevision: next.bodyRevision } : null,
     );
   }
   function open(next: Action, trigger: HTMLElement) {
@@ -243,7 +243,7 @@ const MessageRow = memo(function MessageRow({
       if (action.kind === "edit") {
         await api.editMessage(message.channelId, message.id, {
           body: action.body.trim(),
-          revision: action.revision,
+          bodyRevision: action.bodyRevision,
         });
       } else {
         await api.deleteMessage(message.channelId, message.id);
@@ -283,7 +283,7 @@ const MessageRow = memo(function MessageRow({
                 disabled={locked || busy}
                 onClick={(e) =>
                   open(
-                    { kind: "edit", body: message.body, revision: message.revision },
+                    { kind: "edit", body: message.body, bodyRevision: message.bodyRevision },
                     e.currentTarget,
                   )
                 }
@@ -324,7 +324,7 @@ const MessageRow = memo(function MessageRow({
             newerBody={isEditStale ? message.body : null}
             onUseLatest={() => {
               setError(null);
-              if (action.kind === "edit") change({ ...action, revision: message.revision });
+              if (action.kind === "edit") change({ ...action, bodyRevision: message.bodyRevision });
             }}
             onBody={(body) => {
               if (action.kind === "edit") change({ ...action, body });

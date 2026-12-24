@@ -90,6 +90,8 @@ Go stores the files of messages through the S3 API as `attachments/<id>` and nev
 
 Deleting a message detaches its files in the same transaction. A worker then deletes the object first and the row second, so a failure leaves work to repeat and no unknown object. It also deletes files that were not sent within 24 hours. The application starts and chat works while the file store is unavailable. See the [attachment design](plans/attachments-plan.md).
 
+A reaction is a row with the message, the participant, and the emoji, so it cannot count twice. It is deleted with its message. A message has two revisions: `revision` changes with every visible change and drives synchronization, and `body_revision` changes with its text and protects edits. See the [reaction design](plans/reactions-plan.md).
+
 ## Media admission and moderation
 
 Go checks membership and permissions before issuing a narrowly scoped, short-lived LiveKit grant. Clients never receive a LiveKit server secret. Media identity is tied to the authoritative participant ID, not a user-selected nickname.

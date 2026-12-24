@@ -1,6 +1,6 @@
 # Attachments: design and plan
 
-Status: implemented on `feat/cc-attachments-reactions`. Reactions follow on the same branch after a separate design. Evidence goes to [Attachments evidence](../evidence/attachments.md).
+Status: implemented on `feat/cc-attachments-reactions`. [Reactions](reactions-plan.md) follow on the same branch. Evidence goes to [Attachments evidence](../evidence/attachments.md).
 
 ## Scope
 

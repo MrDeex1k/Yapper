@@ -11,7 +11,8 @@ import (
 )
 
 const messageFields = `m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,
-	m.request_id::text,m.body,m.created_at,m.edited_at,m.revision,m.original_body_hash,` + messageAttachments
+	m.request_id::text,m.body,m.created_at,m.edited_at,m.revision,m.body_revision,m.original_body_hash,` +
+	messageAttachments + "," + messageReactions
 const messageRows = ` FROM messages m JOIN participants p ON p.id=m.author_id `
 
 // A deleted channel is gone for readers before its messages are purged.
@@ -48,7 +49,8 @@ func readMessage(row pgx.Row, extra ...any) (messageRecord, error) {
 	var body *string
 	fields := []any{
 		&r.ID, &r.Sequence, &r.ChannelID, &r.AuthorID, &r.Nickname, &r.RequestID, &body,
-		&r.CreatedAt, &r.EditedAt, &r.Revision, &r.originalHash, &r.Attachments,
+		&r.CreatedAt, &r.EditedAt, &r.Revision, &r.BodyRevision, &r.originalHash,
+		&r.Attachments, &r.Reactions,
 	}
 	err := row.Scan(append(fields, extra...)...)
 	r.deleted = body == nil
@@ -238,7 +240,7 @@ func editTarget(ctx context.Context, tx pgx.Tx, channel, id string) (messageReco
 	return m, err
 }
 
-func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string, revision int64) (bool, error) {
+func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string, bodyRevision int64) (bool, error) {
 	var changed bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := chatActor(ctx, tx, actor); err != nil {
@@ -267,22 +269,25 @@ func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string
 		if body == "" && len(m.Attachments) == 0 {
 			return ErrEmptyMessage
 		}
-		if m.Revision != revision {
+		if m.BodyRevision != bodyRevision {
 			return ErrConflict
 		}
 		_, err = tx.Exec(ctx, `UPDATE messages SET body=$2,original_body_hash=COALESCE(original_body_hash,$3),
-			edited_at=clock_timestamp(),revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.Body))
+			edited_at=clock_timestamp(),body_revision=body_revision+1,revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.Body))
 		changed = err == nil
 		return err
 	})
 	return changed, err
 }
 
-// redactMessages erases the content of the selected messages and gives up their files.
+// redactMessages erases the content of the selected messages, drops their reactions, and gives
+// up their files.
 func redactMessages(ctx context.Context, tx pgx.Tx, where string, args ...any) error {
 	_, err := tx.Exec(ctx, `WITH redacted AS (
 		UPDATE messages SET body=NULL,original_body_hash=NULL,edited_at=NULL,revision=nextval('message_revisions')
 		WHERE `+where+` RETURNING id
+	), reacted AS (
+		DELETE FROM reactions r USING redacted WHERE r.message_id=redacted.id
 	) UPDATE attachments a SET message_id=NULL,deleted_at=now() FROM redacted WHERE a.message_id=redacted.id`, args...)
 	return err
 }

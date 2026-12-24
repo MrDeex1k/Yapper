@@ -69,6 +69,7 @@ type CommunityAPI struct {
 	guestLimit                 requestLimit
 	messageLimit               requestLimit
 	fileLimit                  requestLimit
+	reactionLimit              requestLimit
 	uploads                    map[string]*activeUpload // guarded by mu
 	uploadSlots, downloadSlots slots
 	traffic                    traffic
