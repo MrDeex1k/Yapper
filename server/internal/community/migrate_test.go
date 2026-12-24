@@ -18,6 +18,8 @@ import (
 func upgradeUnversioned(t *testing.T, s *Store) error {
 	t.Helper()
 	if _, err := s.Pool.Exec(t.Context(), `DROP TABLE schema_migrations,channel_purges,channel_reads,attachments,reactions;
+		DROP FUNCTION track_attachment_usage();
+		DROP TABLE attachment_usage;
 		ALTER TABLE messages DROP COLUMN body_revision;
 		ALTER TABLE installation DROP COLUMN attachment_limit_bytes;
 		ALTER TABLE participants DROP COLUMN reads_from;

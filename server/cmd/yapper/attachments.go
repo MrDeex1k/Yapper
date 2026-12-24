@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"path"
+	"strings"
 
 	"github.com/MrDeex1k/Yapper/server/internal/community"
 	"github.com/MrDeex1k/Yapper/server/internal/objects"
@@ -107,6 +108,7 @@ func importAttachments(ctx context.Context, in io.Reader, store *community.Store
 	}
 	archive := tar.NewReader(in)
 	imported := 0
+	missing := 0
 	for {
 		entry, err := archive.Next()
 		if errors.Is(err, io.EOF) {
@@ -115,8 +117,14 @@ func importAttachments(ctx context.Context, in io.Reader, store *community.Store
 		if err != nil {
 			return err
 		}
-		file, ok := known[path.Base(entry.Name)]
+		name, absent := strings.CutSuffix(path.Base(entry.Name), missingSuffix)
+		file, ok := known[name]
 		if !ok || entry.Typeflag != tar.TypeReg {
+			continue
+		}
+		if absent && entry.Size == 0 {
+			delete(known, file.ID)
+			missing++
 			continue
 		}
 		if entry.Size != file.Size {
@@ -132,6 +140,9 @@ func importAttachments(ctx context.Context, in io.Reader, store *community.Store
 		delete(known, file.ID)
 		imported++
 	}
-	slog.Info("attachments imported", "count", imported, "missing", len(known))
+	slog.Info("attachments imported", "count", imported, "missing", missing+len(known))
+	if len(known) != 0 {
+		return fmt.Errorf("archive omitted %d required attachments", len(known))
+	}
 	return nil
 }

@@ -97,49 +97,53 @@ function ImageFile({
 }) {
   const t = messages[locale];
   const place = useRef<HTMLButtonElement>(null);
-  const [url, setURL] = useState(() => loadedImage(file.id));
+  const [near, setNear] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [url, setURL] = useState<string>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const node = place.current;
     if (!node || failed) return;
-    let active = true;
-    let release: (() => void) | undefined;
     // An image loads shortly before it scrolls into view.
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        observer.disconnect();
-        const content = acquireImage(file);
-        ({ release } = content);
-        content.load.then(
-          (loaded) => active && setURL(loaded),
-          () => active && setFailed(true),
-        );
+        setNear(entries.at(-1)?.isIntersecting ?? false);
       },
       { root: node.closest(".message-history"), rootMargin: "400px 0px" },
     );
     observer.observe(node);
+    return () => observer.disconnect();
+  }, [failed]);
+  const visible = near || open;
+  useEffect(() => {
+    if (!visible || failed) return;
+    let active = true;
+    const content = acquireImage(file);
+    content.load.then(
+      (loaded) => active && setURL(loaded),
+      () => active && setFailed(true),
+    );
     return () => {
       active = false;
-      observer.disconnect();
-      release?.();
+      content.release();
     };
-  }, [file, failed]);
+  }, [file, failed, visible]);
+  const preview = visible && url === loadedImage(file.id) ? url : undefined;
   // The row still offers the file, and says why if that fails too.
   if (failed) return <FileRow file={file} locale={locale} />;
   // The final size is known before the image loads, so the messages below never move.
   const width = Math.min(image.width, previewWidth, (previewHeight * image.width) / image.height);
   return (
-    <Dialog.Root>
+    <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger
         ref={place}
         className="image-preview"
         style={{ "--width": `${width}px`, "--ratio": image.width / image.height } as CSSProperties}
         aria-label={`${t.enlargeImage}: ${file.name}`}
-        aria-busy={!url}
-        disabled={!url}
+        aria-busy={!preview}
+        disabled={!preview}
       >
-        {url && <img src={url} alt="" decoding="async" onError={() => setFailed(true)} />}
+        {preview && <img src={preview} alt="" decoding="async" onError={() => setFailed(true)} />}
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="image-backdrop" />
@@ -155,7 +159,7 @@ function ImageFile({
               <X size={18} aria-hidden="true" />
             </Dialog.Close>
           </header>
-          <img src={url} alt={file.name} />
+          <img src={preview} alt={file.name} />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

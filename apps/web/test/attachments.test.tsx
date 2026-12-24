@@ -7,6 +7,7 @@ import { api, APIError } from "../src/api";
 import { fileSize, limiter, maxFileBytes } from "../src/attachments";
 import { canRetryUpload, createDrafts } from "../src/drafts";
 import { MessageComposer } from "../src/message-composer";
+import { MessageAttachments } from "../src/message-attachments";
 
 type Upload = PromiseWithResolvers<Attachment> & { id: string; signal: AbortSignal };
 let uploads: Upload[];
@@ -167,6 +168,58 @@ test("files are sent without text once they are uploaded, and a retry repeats th
   expect(requests[1]).toEqual(requests[0]!);
   expect(drafts.get("general")).toEqual({ body: "", files: [], pending: null });
   await act(async () => root.unmount());
+});
+
+test("only expired files need replacing after a failed send and reload", async () => {
+  Object.assign(api, { attachmentGone: async (id: string) => id === "id-1" });
+  const drafts = createDrafts("me");
+  drafts.set("general", { body: "keep me", pending: null, files: [] });
+  drafts.addFiles("general", [file("one"), file("two")]);
+  await settle();
+  await finish(0);
+  await finish(1);
+  expect(await drafts.markExpired("general", ["id-1", "id-2"])).toBe(true);
+  const restored = createDrafts("me");
+  const first = restored.get("general").files[0]!;
+  expect(first.expired).toBe(true);
+  expect(first.id).toBeUndefined();
+  restored.replaceFile("general", first.key, file("replacement"));
+  await settle();
+  await finish(2);
+  expect(restored.get("general").body).toBe("keep me");
+  expect(restored.get("general").files.map((item) => item.id)).toEqual(["id-3", "id-2"]);
+});
+
+test("leaving the preview area releases a pending image and re-entry reloads it", async () => {
+  let intersect!: (visible: boolean) => void;
+  const signals: AbortSignal[] = [];
+  Object.assign(globalThis, {
+    IntersectionObserver: class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        intersect = (visible) => callback([{ isIntersecting: visible }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  });
+  Object.assign(api, {
+    downloadContent: (_id: string, _type: string, _progress: unknown, signal: AbortSignal) =>
+      new Promise<Blob>((_, reject) => {
+        signals.push(signal);
+        signal.addEventListener("abort", () => reject(signal.reason as Error));
+      }),
+  });
+  const root = createRoot(document.createElement("div"));
+  const image = { type: "image/png", width: 10, height: 10 } as const;
+  const files = [{ id: "image", name: "image.png", size: 10, image }];
+  await act(async () => root.render(<MessageAttachments files={files} locale="en" />));
+  await act(async () => intersect(true));
+  await act(async () => intersect(false));
+  expect(signals[0]?.aborted).toBe(true);
+  await act(async () => intersect(true));
+  expect(signals[1]?.aborted).toBe(false);
+  await act(async () => root.unmount());
+  expect(signals[1]?.aborted).toBe(true);
 });
 
 test("a task given up while it waits does not start", async () => {

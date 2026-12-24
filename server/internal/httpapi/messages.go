@@ -231,6 +231,11 @@ func (a *CommunityAPI) RunMessageCleanup(ctx context.Context) {
 		if time.Since(swept) >= 24*time.Hour {
 			swept = time.Now()
 			a.sweepIdentities(ctx)
+			check, cancel := context.WithTimeout(ctx, cleanupPass)
+			if err := a.store.CheckAttachmentUsage(check); err != nil && ctx.Err() == nil {
+				slog.Warn("attachment usage check failed", "error", err)
+			}
+			cancel()
 		}
 		select {
 		case <-ctx.Done():

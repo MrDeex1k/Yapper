@@ -12,6 +12,7 @@ struct StaffSection: View {
     @State private var stale = true
     @State private var cursor = ""
     @State private var search = ""
+    @State private var submittedSearch = ""
     @State private var role = ""
     @State private var pending: StaffAction?
     @State private var problem: String?
@@ -62,6 +63,7 @@ struct StaffSection: View {
     }
 
     private func restart() {
+        submittedSearch = search
         cursor = ""
         stale = true
         load()
@@ -83,9 +85,9 @@ struct StaffSection: View {
     private func load() {
         guard stale, !model.state.busy else { return }
         stale = false
-        let (cursor, search, role) = (cursor, search, role)
+        let (cursor, search, role) = (cursor, submittedSearch, role)
         model.client.filteredStaffPage(section: section, cursor: cursor, search: search, role: role, locale: model.language) { incoming in
-            if self.cursor == cursor && self.search == search && self.role == role { page = incoming }
+            if self.cursor == cursor && self.submittedSearch == search && self.role == role { page = incoming }
         }
     }
 }

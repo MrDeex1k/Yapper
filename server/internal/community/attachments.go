@@ -64,7 +64,7 @@ func lockAttachmentSpace(ctx context.Context, tx pgx.Tx) error {
 // result reports whether that left files to remove.
 func (s *Store) ReserveAttachment(ctx context.Context, actor, name string, size int64) (Attachment, bool, error) {
 	file := Attachment{ID: uuid.New().String(), Name: name, Size: size}
-	var replaced bool
+	var replaced, full bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := chatActor(ctx, tx, actor); err != nil {
 			return err
@@ -72,25 +72,32 @@ func (s *Store) ReserveAttachment(ctx context.Context, actor, name string, size 
 		if err := lockAttachmentSpace(ctx, tx); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE attachments SET deleted_at=now() WHERE id IN (
+		var limit, used int64
+		if err := tx.QueryRow(ctx, `SELECT attachment_limit_bytes,used_bytes
+			FROM installation CROSS JOIN attachment_usage`).Scan(&limit, &used); err != nil {
+			return err
+		}
+		if limit == 0 || size > limit {
+			return ErrStorageFull
+		}
+		tag, err := tx.Exec(ctx, `UPDATE attachments SET deleted_at=now() WHERE message_id IS NULL AND id IN (
 			SELECT id FROM attachments WHERE uploader_id=$1 AND message_id IS NULL AND deleted_at IS NULL
 			ORDER BY created_at DESC OFFSET $2)`, actor, maxUnsentAttachments-1)
 		if err != nil {
 			return err
 		}
 		replaced = tag.RowsAffected() > 0
-		var fits bool
-		if err := tx.QueryRow(ctx, `SELECT attachment_limit_bytes>0 AND
-			$1+(SELECT COALESCE(sum(size),0) FROM attachments)<=attachment_limit_bytes
-			FROM installation WHERE singleton`, size).Scan(&fits); err != nil {
-			return err
-		}
-		if !fits {
-			return ErrStorageFull
+		if used+size > limit {
+			// Commit any eviction even when the new reservation must wait for cleanup.
+			full = true
+			return nil
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO attachments(id,uploader_id,name,size) VALUES($1,$2,$3,$4)", file.ID, actor, name, size)
 		return err
 	})
+	if err == nil && full {
+		return file, replaced, ErrStorageFull
+	}
 	return file, replaced && err == nil, err
 }
 
@@ -185,8 +192,8 @@ func (s *Store) attachmentStorage(ctx context.Context, actor string, limit *int6
 				return err
 			}
 		}
-		return tx.QueryRow(ctx, `SELECT attachment_limit_bytes,(SELECT COALESCE(sum(size),0)::bigint FROM attachments)
-			FROM installation WHERE singleton`).Scan(&storage.LimitBytes, &storage.UsedBytes)
+		return tx.QueryRow(ctx, `SELECT attachment_limit_bytes,used_bytes
+			FROM installation CROSS JOIN attachment_usage`).Scan(&storage.LimitBytes, &storage.UsedBytes)
 	})
 	return storage, err
 }
@@ -205,11 +212,29 @@ func (s *Store) RemovableAttachments(ctx context.Context) ([]RemovableAttachment
 		return nil, err
 	}
 	rows, err := s.Pool.Query(ctx, `SELECT id::text,uploaded_at IS NOT NULL FROM attachments
-		WHERE deleted_at IS NOT NULL ORDER BY deleted_at LIMIT $1`, attachmentRemovalBatch)
+		WHERE deleted_at <= now() ORDER BY deleted_at,id LIMIT $1`, attachmentRemovalBatch)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[RemovableAttachment])
+}
+
+// RetryAttachment moves a failed deletion behind other work.
+func (s *Store) RetryAttachment(ctx context.Context, id string) error {
+	_, err := s.Pool.Exec(ctx, "UPDATE attachments SET deleted_at=now()+interval '1 minute' WHERE id=$1 AND deleted_at IS NOT NULL", id)
+	return err
+}
+
+// CheckAttachmentUsage compares the counter and reservations in a single snapshot.
+func (s *Store) CheckAttachmentUsage(ctx context.Context) error {
+	var matches bool
+	if err := s.Pool.QueryRow(ctx, "SELECT used_bytes=(SELECT COALESCE(sum(size),0) FROM attachments) FROM attachment_usage").Scan(&matches); err != nil {
+		return err
+	}
+	if !matches {
+		return errors.New("attachment usage differs from reservations")
+	}
+	return nil
 }
 
 // ForgetAttachments deletes the rows of files whose objects are gone.

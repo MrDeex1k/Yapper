@@ -40,6 +40,13 @@ On Windows 11 Pro 10.0.26300, x64, the desktop app attached files from the picke
 | `pnpm test:turn`           | Passed.                                                                                                                                                                                     |
 | `:android:assembleRelease` | Built with R8. The APK is unsigned and was not installed.                                                                                                                                   |
 
+## PR 45 follow-up, 2026-12-24
+
+- Local checks included `pnpm format`, `pnpm lint`, `pnpm typecheck:scripts`, `node --test scripts/attachment-archive.test.ts` and `pnpm check:full`. Regression tests cover quota accounting during eviction and retry, an incomplete import, expired draft replacement, preview cancellation and re-entry, and HTTP HEAD for sent and discarded files.
+- In isolated Compose projects with PostgreSQL 19 and RustFS, online and coordinated archives verified. The online restore imported one object, and the usage counter and sum both measured three bytes. With a second database row whose object was missing, the coordinated backup failed. The online restore reported one import and one missing file.
+- Xcode built the shared staff search change for macOS and the arm64 iOS simulator. The generic simulator build also requested x86_64 and failed to link that architecture. Interactive staff search, real-device scrolling, a timed concurrent deletion during backup, encrypted archives and sustained slow storage were not exercised in this follow-up. No latency or memory benchmark was run.
+- Context7 supplied PostgreSQL 19 snapshot documentation and current Node readline documentation without an exact Node version match. The backup drill used Node 26.15.1.
+
 ## Known limits
 
 - Clients preview images up to 20 MB and 40 megapixels. Larger images can only be downloaded.

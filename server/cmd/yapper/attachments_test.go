@@ -137,6 +137,9 @@ func TestAttachmentArchive(t *testing.T) {
 	}
 
 	// The database of an older dump does not know the last file.
+	if _, err := runArchive(t, "import", nil, store, archiveBucket(t)); err == nil {
+		t.Fatal("accepted an archive without any of the required files")
+	}
 	if err := store.DiscardAttachment(ctx, guest.ID, later); err != nil {
 		t.Fatal(err)
 	}

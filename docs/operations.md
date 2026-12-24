@@ -131,11 +131,11 @@ Pass the same overlay flags to backup, unseal, and restore. Unseal validates dec
 
 ### Attachments in a backup
 
-A backup copies files through the S3 API, so it works the same with RustFS and an external service. `attachments.json` lists each file with its size and SHA-256 digest, and the files are in `attachments/`.
+A backup copies files through the S3 API, so it works the same with RustFS and an external service. The application dump and `attachments.json` use the same PostgreSQL snapshot. The list records each file with its size and SHA-256 digest, and the files are in `attachments/`.
 
 - A file that the newest backup of the project in the same parent directory already has becomes a hard link. It takes disk space once, and deleting one backup does not affect the others. Use a tool that preserves hard links to copy several backups at once, such as `rsync -H`. Otherwise each copy is complete and takes its full size.
 - An encrypted backup always holds every file, in `attachments.tar.age`. Plaintext files are not written to the staging directory.
-- A file that is deleted while an online backup runs can be missing from the copy. The backup reports the number of missing files. After a restore, their messages show them as unavailable.
+- A file that is deleted while an online backup runs can be missing from the copy. The backup records each missing object with a `.missing` entry and reports the count. A coordinated backup fails on a missing object. Restore reports imported and missing counts and fails if a required object has no entry. After an online restore, messages show recorded gaps as unavailable.
 - A stored file that no longer matches its digest ends the backup with an error that names the attachment. The older backups stay in place. Restore that object from one of them, or delete its message.
 
 Restore copies the files after the databases and accepts only an empty bucket, because two installations must never share one. An external bucket usually still holds the files of the old installation, so name a new one:

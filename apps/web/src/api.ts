@@ -402,6 +402,17 @@ export const api = {
     request<Attachment>("/api/v1/attachments", { name, size }, signal),
   uploadContent,
   downloadContent,
+  attachmentGone: (id: string) =>
+    withToken(account, (token) =>
+      withDeadline(10000, undefined, async (signal) => {
+        const response = await fetch(`/api/v1/attachments/${id}/content`, {
+          method: "HEAD",
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal,
+        });
+        return response.status === 410;
+      }),
+    ),
   discardAttachment: (id: string) => request(`/api/v1/attachments/${id}/delete`, {}),
   attachmentStorage: (signal: AbortSignal) =>
     request<AttachmentStorage>("/api/v1/attachment-storage", undefined, signal),

@@ -10,7 +10,7 @@ import { File, Paperclip, RotateCw, Send, X } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { Message } from "@yapper/api";
-import { api } from "./api";
+import { api, APIError } from "./api";
 import { fileSize } from "./attachments";
 import { canRetryUpload, type DraftFile, type Drafts } from "./drafts";
 import { errorText } from "./errors";
@@ -105,6 +105,12 @@ export function MessageComposer({
           pending: null,
         });
     } catch (e) {
+      if (
+        e instanceof APIError &&
+        e.code === "attachment_unavailable" &&
+        (await drafts.markExpired(channelId, attachments))
+      )
+        return;
       setError(e);
     } finally {
       setSending(false);
@@ -132,6 +138,7 @@ export function MessageComposer({
                 locale={locale}
                 disabled={sending}
                 onRetry={() => drafts.retryFile(channelId, file.key)}
+                onReplace={(chosen) => drafts.replaceFile(channelId, file.key, chosen)}
                 onRemove={() => {
                   setTooMany(false);
                   drafts.removeFile(channelId, file.key);
@@ -211,16 +218,19 @@ function ComposerFile({
   locale,
   disabled,
   onRetry,
+  onReplace,
   onRemove,
 }: {
   file: DraftFile;
   locale: Locale;
   disabled: boolean;
   onRetry: () => void;
+  onReplace: (chosen: File) => void;
   onRemove: () => void;
 }) {
   const t = messages[locale];
-  const failed = file.error !== undefined;
+  const replacement = useRef<HTMLInputElement>(null);
+  const failed = file.error !== undefined || file.expired;
   return (
     <li className="file-row" data-failed={failed}>
       <File size={18} aria-hidden="true" />
@@ -228,7 +238,9 @@ function ComposerFile({
         <span className="file-name" title={file.name}>
           {file.name}
         </span>
-        {failed ? (
+        {file.expired ? (
+          <small role="alert">{t.expiredFile}</small>
+        ) : failed ? (
           <small role="alert">{errorText(file.error, locale)}</small>
         ) : file.id ? (
           <small>{fileSize(file.size, locale)}</small>
@@ -240,14 +252,26 @@ function ComposerFile({
           />
         )}
       </div>
+      {file.expired && (
+        <input
+          hidden
+          type="file"
+          ref={replacement}
+          onChange={(event) => {
+            const chosen = event.target.files?.[0];
+            if (chosen) onReplace(chosen);
+          }}
+        />
+      )}
       {failed && canRetryUpload(file.error) && (
         <Button
           type="button"
           size="icon"
           variant="ghost"
           disabled={disabled}
-          aria-label={`${t.retryUpload}: ${file.name}`}
-          onClick={onRetry}
+          aria-label={`${file.expired ? t.chooseFileAgain : t.retryUpload}: ${file.name}`}
+          title={file.expired ? t.chooseFileAgain : t.retryUpload}
+          onClick={file.expired ? () => replacement.current?.click() : onRetry}
         >
           <RotateCw size={16} aria-hidden="true" />
         </Button>

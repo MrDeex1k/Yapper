@@ -8,6 +8,7 @@ export type DraftFile = {
   name: string;
   size: number;
   id?: string;
+  expired?: boolean;
   sentBytes: number;
   error?: unknown;
 };
@@ -39,7 +40,10 @@ export function createDrafts(participantId: string) {
   function save() {
     // The content of a file that is not on the server yet does not survive a reload.
     const kept = [...drafts]
-      .map(([id, draft]) => [id, { ...draft, files: draft.files.filter((f) => f.id) }] as const)
+      .map(
+        ([id, draft]) =>
+          [id, { ...draft, files: draft.files.filter((f) => f.id || f.expired) }] as const,
+      )
       .filter(([, draft]) => draft.body || draft.files.length > 0);
     try {
       if (kept.length + edits.size === 0) window.sessionStorage.removeItem(key);
@@ -106,7 +110,7 @@ export function createDrafts(participantId: string) {
     /** True when a reload would lose something, because this browser does not store it. */
     hasUnsaved: () =>
       (!saved && drafts.size + edits.size > 0) ||
-      [...drafts.values()].some((draft) => draft.files.some((file) => !file.id)),
+      [...drafts.values()].some((draft) => draft.files.some((file) => !file.id && !file.expired)),
     get,
     set,
     /** Adds the files that fit into the message. Returns false if it left some out. */
@@ -127,6 +131,34 @@ export function createDrafts(participantId: string) {
         for (const { key: fileKey, file } of added) void upload(channelId, fileKey, file);
       }
       return added.length === all.length;
+    },
+    async markExpired(channelId: string, ids: string[]) {
+      // Only a definitive 410 invalidates a file. Keep its siblings and the text.
+      const gone = new Set(
+        (
+          await Promise.all(
+            ids.map(async (id) =>
+              (await api.attachmentGone(id).catch(() => false)) ? id : undefined,
+            ),
+          )
+        ).filter(Boolean),
+      );
+      const draft = get(channelId);
+      if (!draft.files.some((file) => file.id && gone.has(file.id))) return false;
+      const files = draft.files.map((file) =>
+        file.id && gone.has(file.id) ? { ...file, id: undefined, expired: true } : file,
+      );
+      set(channelId, { ...draft, files, pending: null });
+      return true;
+    },
+    replaceFile(channelId: string, key: string, file: File) {
+      const draft = get(channelId);
+      if (!draft.files.some((item) => item.key === key && item.expired)) return;
+      const files = draft.files.map((item) =>
+        item.key === key ? { key, name: file.name, size: file.size, sentBytes: 0 } : item,
+      );
+      set(channelId, { ...draft, files });
+      void upload(channelId, key, file);
     },
     retryFile(channelId: string, fileKey: string) {
       const known = uploads.get(fileKey);

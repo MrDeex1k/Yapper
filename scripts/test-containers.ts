@@ -784,6 +784,16 @@ expect(
   200,
   "discard an unsent file",
 );
+for (const [file, status] of [
+  [storedFile, 200],
+  [unsent, 410],
+] as const) {
+  const head = await fetch(base + `/api/v1/attachments/${file.id}/content`, {
+    method: "HEAD",
+    headers: { Origin: base, Cookie: firstGuest.cookie },
+  });
+  expect(head.status, status, "check attachment availability without downloading");
+}
 const storagePath = "/api/v1/attachment-storage";
 expect(
   (await call(storagePath, { cookie: firstGuest.cookie })).response.status,

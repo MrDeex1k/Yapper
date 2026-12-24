@@ -108,12 +108,12 @@ func (a *CommunityAPI) reserveAttachment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	file, replaced, err := a.store.ReserveAttachment(r.Context(), p.participant.ID, name, *input.Size)
+	if replaced {
+		a.wakeCleanup()
+	}
 	if err != nil {
 		resultError(w, err)
 		return
-	}
-	if replaced {
-		a.wakeCleanup()
 	}
 	writeJSON(w, 201, file)
 }
@@ -463,7 +463,7 @@ func (a *CommunityAPI) removeAttachments(ctx context.Context) {
 	pass, cancel := context.WithTimeout(ctx, cleanupPass)
 	defer cancel()
 	for {
-		removed, err := a.removeAttachmentBatch(pass)
+		removed, err := a.removeAttachmentBatch(pass, ctx)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("attachment cleanup interrupted", "error", err)
 		}
@@ -473,7 +473,7 @@ func (a *CommunityAPI) removeAttachments(ctx context.Context) {
 	}
 }
 
-func (a *CommunityAPI) removeAttachmentBatch(ctx context.Context) (int, error) {
+func (a *CommunityAPI) removeAttachmentBatch(ctx, worker context.Context) (int, error) {
 	if err := a.config.Files.Prepare(ctx); err != nil {
 		return 0, err
 	}
@@ -485,23 +485,42 @@ func (a *CommunityAPI) removeAttachmentBatch(ctx context.Context) (int, error) {
 	a.mu.Lock()
 	files = slices.DeleteFunc(files, func(f community.RemovableAttachment) bool { return a.uploads[f.ID] != nil })
 	a.mu.Unlock()
+	// Look past active uploads, but checkpoint each ten attempted removals.
+	files = files[:min(10, len(files))]
 	var gone []string
+	retried := 0
 	for _, file := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err = nil
 		if !file.Uploaded {
-			err = a.config.Files.Abort(ctx, file.ID)
+			err = a.config.Files.Abort(attempt, file.ID)
 		}
 		if err == nil {
-			err = a.config.Files.Remove(ctx, file.ID)
+			err = a.config.Files.Remove(attempt, file.ID)
 		}
+		cancel()
 		if err != nil {
-			break
+			slog.Warn("attachment removal deferred", "error", err)
+			save, stop := context.WithTimeout(worker, 3*time.Second)
+			err = a.store.RetryAttachment(save, file.ID)
+			stop()
+			if err != nil {
+				break
+			}
+			retried++
+			continue
 		}
 		gone = append(gone, file.ID)
 	}
 	if len(gone) == 0 {
-		return 0, err
+		return retried, err
 	}
-	return len(gone), errors.Join(err, a.store.ForgetAttachments(ctx, gone))
+	save, cancel := context.WithTimeout(worker, 3*time.Second)
+	defer cancel()
+	return len(gone) + retried, errors.Join(err, a.store.ForgetAttachments(save, gone))
 }
 
 // wakeCleanup starts the maintenance worker before its next tick.

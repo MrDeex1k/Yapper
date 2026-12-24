@@ -52,11 +52,12 @@ func (s *Store) SetReaction(ctx context.Context, actor, channel, id, emoji strin
 		if archived {
 			return ErrArchived
 		}
-		m, err := editTarget(ctx, tx, channel, id)
-		if err != nil {
+		var live bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM messages
+			WHERE channel_id=$1 AND id=$2 AND body IS NOT NULL)`, channel, id).Scan(&live); err != nil {
 			return err
 		}
-		if m.deleted {
+		if !live {
 			return ErrMessageGone
 		}
 		query := "DELETE FROM reactions WHERE message_id=$1 AND participant_id=$2 AND emoji=$3"

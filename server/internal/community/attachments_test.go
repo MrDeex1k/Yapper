@@ -231,6 +231,37 @@ func TestUnsentAttachmentsAreGivenUp(t *testing.T) {
 	}
 }
 
+func TestFullStorageCommitsEvictionAndCountsPendingRemoval(t *testing.T) {
+	s, owner := configuredStore(t)
+	ctx := t.Context()
+	if _, err := s.SetAttachmentLimit(ctx, owner.ID, maxUnsentAttachments); err != nil {
+		t.Fatal(err)
+	}
+	for range maxUnsentAttachments {
+		reserve(t, s, owner.ID, "file", 1)
+	}
+	if _, replaced, err := s.ReserveAttachment(ctx, owner.ID, "new", 1); !replaced || !errors.Is(err, ErrStorageFull) {
+		t.Fatalf("replaced=%t, %v", replaced, err)
+	}
+	ids := removable(t, s)
+	if len(ids) != 1 {
+		t.Fatalf("pending removals: %v", ids)
+	}
+	if err := s.RetryAttachment(ctx, ids[0]); err != nil || len(removable(t, s)) != 0 {
+		t.Fatalf("failed deletion not deferred: %v", err)
+	}
+	if usage, err := s.AttachmentStorage(ctx, owner.ID); err != nil || usage.UsedBytes != maxUnsentAttachments {
+		t.Fatalf("pending object uncharged: %+v, %v", usage, err)
+	}
+	if err := s.ForgetAttachments(ctx, ids); err != nil {
+		t.Fatal(err)
+	}
+	reserve(t, s, owner.ID, "new", 1)
+	if err := s.CheckAttachmentUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAttachmentSpaceIsBounded(t *testing.T) {
 	s, owner := configuredStore(t)
 	ctx := t.Context()

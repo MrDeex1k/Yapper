@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setImmediate } from "node:timers/promises";
 import { connect } from "node:tls";
 import { parseArgs } from "node:util";
@@ -67,10 +68,9 @@ const profiles = [
 ];
 const profile = profiles.join("+") || "base";
 const files = ["compose.yaml", ...profiles.map((name) => "compose." + name + ".yaml")];
-const databases = [
-  { name: "yapper_auth", password: "AUTH_DB_PASSWORD" },
-  { name: "yapper_app", password: "APP_DB_PASSWORD" },
-];
+const authDatabase = { name: "yapper_auth", password: "AUTH_DB_PASSWORD" };
+const appDatabase = { name: "yapper_app", password: "APP_DB_PASSWORD" };
+const databases = [authDatabase, appDatabase];
 const turnFiles = values.turn ? ["fullchain.pem", "privkey.pem"] : [];
 const archiveFiles = [
   ".env",
@@ -134,6 +134,7 @@ const services = () =>
     .split(/\s+/);
 
 type Manifest = {
+  online?: boolean;
   format: number;
   project: string;
   profile: string;
@@ -294,6 +295,8 @@ async function verify(directory: string, signal?: AbortSignal) {
     }
   }
   const attachments = await verifyFiles(directory, signal);
+  if (attachments.absent && manifest.online === false)
+    throw new Error("Coordinated backup has missing attachments");
   return { ...manifest, attachments };
 }
 
@@ -447,13 +450,21 @@ function transferDatabase(
   directory: string,
   database: (typeof databases)[number],
   mode: "dump" | "list" | "restore",
+  snapshot?: string,
 ) {
   const path = join(directory, database.name + ".dump");
   const output = mode === "dump";
   const fd = output ? openSync(path, "wx", 0o600) : openSync(path, "r");
   const [program, ...args] =
     mode === "dump"
-      ? ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", database.name]
+      ? [
+          "pg_dump",
+          "--format=custom",
+          "--no-owner",
+          "--no-privileges",
+          ...(snapshot ? ["--snapshot", snapshot] : []),
+          database.name,
+        ]
       : mode === "list"
         ? ["pg_restore", "--list"]
         : [
@@ -474,6 +485,59 @@ function transferDatabase(
     if (result.status !== 0) throw new Error(mode + " failed for " + database.name);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Keep the exporting transaction open until pg_dump has used its snapshot. */
+async function dumpApplication(directory: string, signal: AbortSignal) {
+  const command = databaseCommand(appDatabase, "psql", [
+    "-XqAt",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-d",
+    appDatabase.name,
+  ]);
+  const session = spawn("docker", command, {
+    cwd: root,
+    env: deploymentEnvironment(),
+    stdio: ["pipe", "pipe", "ignore"],
+    signal,
+  });
+  const closed = new Promise<number | null>((resolve) => {
+    session.once("error", () => resolve(null));
+    session.once("close", resolve);
+  });
+  session.stdin.on("error", () => {});
+  const lines = createInterface({ input: session.stdout });
+  let snapshot = "";
+  const files: ArchivedFile[] = [];
+  try {
+    session.stdin.write(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+      SELECT pg_export_snapshot();
+      SELECT json_build_object('id',id,'size',size,'sha256',encode(sha256,'hex'))
+        FROM attachments WHERE uploaded_at IS NOT NULL AND deleted_at IS NULL ORDER BY id;
+      SELECT 'ready';
+`);
+    for await (const line of lines) {
+      if (!snapshot) {
+        if (!/^[0-9a-f-]+$/i.test(line)) throw new Error("Invalid database snapshot");
+        snapshot = line;
+      } else if (line === "ready") {
+        signal.throwIfAborted();
+        transferDatabase(directory, appDatabase, "dump", snapshot);
+        session.stdin.end("COMMIT;\n");
+        if ((await closed) !== 0) throw new Error("Database snapshot session failed");
+        return files;
+      } else {
+        files.push(...parseFiles("[" + line + "]"));
+      }
+    }
+    throw new Error("Could not read the attachment snapshot");
+  } finally {
+    lines.close();
+    if (!session.stdin.writableEnded) session.stdin.end();
+    session.stdout.resume();
+    await closed;
   }
 }
 
@@ -514,6 +578,8 @@ function attachmentFailure(command: string, stderr: string) {
 async function backupAttachments(
   directory: string,
   destination: string,
+  files: ArchivedFile[],
+  online: boolean,
   recipient: string | undefined,
   signal: AbortSignal,
 ) {
@@ -521,15 +587,6 @@ async function backupAttachments(
   const container = docker(...compose("ps", "--quiet", "--all", "server")).trim();
   if (!container) throw new Error("The server service has no container");
   const image = docker("inspect", "--format", "{{.Image}}", container).trim();
-  const list = attachmentCommand("list", image);
-  const listed = spawnSync(list.command, list.args, {
-    cwd: root,
-    env: list.env,
-    encoding: "utf8",
-    maxBuffer: 1024 ** 3,
-  });
-  if (listed.status !== 0) throw attachmentFailure("list", listed.stderr ?? "");
-  const files = parseFiles(listed.stdout);
   writeFileSync(join(directory, attachmentList), JSON.stringify(files) + "\n", { mode: 0o600 });
   const wanted: ArchivedFile[] = recipient
     ? files
@@ -551,6 +608,7 @@ async function backupAttachments(
     if (target.status !== 0) throw new Error("The attachments could not be written");
     if (server.status !== 0) throw attachmentFailure("export", server.stderr);
     const absent = /lacks some attachments count=(\d+)/.exec(server.stderr)?.[1];
+    if (absent && !online) throw new Error("Coordinated backup lacks " + absent + " attachments");
     if (absent) console.warn("The file store lacks " + absent + " of the attachments");
   } finally {
     if (fd !== undefined) closeSync(fd);
@@ -605,6 +663,7 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       await setImmediate(undefined, { signal });
       checkMigrations();
       const manifest: Manifest = {
+        online: mode === "online",
         format: 2,
         project,
         profile,
@@ -645,13 +704,21 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       }
       // The application refers to accounts, so its dump comes first. An account created between
       // the two dumps is then only unused, never missing.
-      for (const db of databases.toReversed()) {
-        transferDatabase(directory, db, "dump");
-        transferDatabase(directory, db, "list");
-        await setImmediate(undefined, { signal });
-      }
+      const attachments = await dumpApplication(directory, signal);
+      transferDatabase(directory, appDatabase, "list");
+      await setImmediate(undefined, { signal });
+      transferDatabase(directory, authDatabase, "dump");
+      transferDatabase(directory, authDatabase, "list");
+      await setImmediate(undefined, { signal });
       // While the application is stopped, nobody can delete a file that the dump refers to.
-      await backupAttachments(directory, destination, recipient, signal);
+      await backupAttachments(
+        directory,
+        destination,
+        attachments,
+        mode === "online",
+        recipient,
+        signal,
+      );
       if (needsResume && mode === "resume") {
         docker(...compose("start", ...paused));
         needsResume = false;
@@ -659,7 +726,8 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       for (const name of archiveFiles) {
         manifest.files[name] = await checksum(join(directory, name), signal);
       }
-      if (!recipient) await verifyFiles(directory, signal);
+      if (!recipient && (await verifyFiles(directory, signal)).absent && !manifest.online)
+        throw new Error("Coordinated backup has missing attachments");
       writeFileSync(join(directory, manifestName), JSON.stringify(manifest, null, 2) + "\n", {
         mode: 0o600,
       });
@@ -718,8 +786,7 @@ async function restore(directory: string) {
   );
   for (const database of databases) transferDatabase(directory, database, "list");
   for (const database of databases) transferDatabase(directory, database, "restore");
-  const { files: attachments, absent } = manifest.attachments;
-  if (attachments.length > 0) {
+  {
     const [tar, server] = await pipePrograms(
       {
         command: "tar",
@@ -731,11 +798,14 @@ async function restore(directory: string) {
     );
     if (server.status !== 0) throw attachmentFailure("import", server.stderr);
     if (tar.status !== 0) throw new Error("The attachments could not be read");
+    const counts = /attachments imported count=(\d+) missing=(\d+)/.exec(server.stderr);
+    if (!counts) throw new Error("Attachment import did not report its result");
+    console.info("Imported " + counts[1] + " attachments. Missing " + counts[2] + ".");
+    if (Number(counts[2]) !== manifest.attachments.absent)
+      throw new Error("Missing attachments differ from the verified archive");
   }
   console.info(
-    "Restored both databases and " +
-      (attachments.length - absent) +
-      " attachments. Start the verified image revision with the archived environment.",
+    "Restored both databases. Start the verified image revision with the archived environment.",
   );
 }
 
