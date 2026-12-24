@@ -91,7 +91,7 @@ fun MobileClient.filteredStaffPage(section: String, cursor: String, search: Stri
             add(StaffItem(t("manageChannels"), "", listOf(
                 StaffOption(t("newCategory"), "newCategory", fields = listOf(StaffField("categoryName"))),
                 StaffOption(t("newChannel"), "newText", fields = listOf(StaffField("channelName"))),
-                StaffOption(t("voiceChannels"), "newVoice", fields = listOf(StaffField("channelName"))),
+                StaffOption(t("newVoiceChannel"), "newVoice", fields = listOf(StaffField("channelName"))),
             )))
             member.categories.forEach { group ->
                 add(StaffItem(group.name, t("category"), listOf(

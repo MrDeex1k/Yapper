@@ -7,8 +7,8 @@ struct Installation: Decodable {
 }
 
 struct Member: Decodable { let id, nickname, role: String }
-struct Category: Decodable { let id, name: String }
-struct Channel: Decodable {
+struct Category: Decodable, Equatable { let id, name: String }
+struct Channel: Decodable, Equatable {
     let id, name, kind, categoryId: String
     let archived: Bool
 }

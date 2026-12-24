@@ -388,8 +388,8 @@ struct Chat: View {
 
     /// Starts each day with its date. Dates and times use the reader's time zone.
     @ViewBuilder private func messageRow(_ message: Message, after previous: Message?, channel: Channel) -> some View {
-        let sent = messageDate(message.createdAt)
-        if let sent, previous.flatMap({ messageDate($0.createdAt) }).map({ Calendar.current.isDate($0, inSameDayAs: sent) }) != true {
+        let sent = serverDate(message.createdAt)
+        if let sent, previous.flatMap({ serverDate($0.createdAt) }).map({ Calendar.current.isDate($0, inSameDayAs: sent) }) != true {
             Text(sent.formatted(Date.FormatStyle(date: .complete, time: .omitted, locale: Locale(identifier: model.language))))
                 .yapperFont(.caption).foregroundStyle(muted).frame(maxWidth: .infinity).padding(.vertical, 6)
                 .accessibilityAddTraits(.isHeader)
@@ -428,11 +428,6 @@ struct Chat: View {
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func messageDate(_ timestamp: String) -> Date? {
-        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
-            ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
     }
 }
 

@@ -96,7 +96,8 @@
 "muteMember" = "Force microphone mute";
 "network_error" = "Could not connect. Try again.";
 "newCategory" = "New category";
-"newChannel" = "New channel";
+"newChannel" = "New text channel";
+"newVoiceChannel" = "New voice channel";
 "newModerator" = "Create moderator";
 "nickname" = "Your nickname";
 "noChannels" = "No text channels";
@@ -153,6 +154,8 @@
 "messageTextSize" = "Message text size";
 "defaultTextSize" = "Default";
 "rename" = "Rename";
+"actions" = "Actions";
+"role" = "Role";
 "channelActions" = "Channel actions";
 "participantActions" = "Participant actions";
 "removeFromVoice" = "Remove from voice channel";

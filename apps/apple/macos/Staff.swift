@@ -92,7 +92,7 @@ extension CommunityClient {
             var items = [StaffItem(title: t(section), detail: "", actions: [
                 option("newCategory", "newCategory", "", [StaffField(label: "categoryName")]),
                 option("newChannel", "newText", "", [StaffField(label: "channelName")]),
-                option("voiceChannels", "newVoice", "", [StaffField(label: "channelName")])])]
+                option("newVoiceChannel", "newVoice", "", [StaffField(label: "channelName")])])]
             items += member.categories.map { group in
                 StaffItem(title: group.name, detail: t("category"), actions: [
                     option("edit", "saveCategory", group.id, [StaffField(label: "categoryName", value: group.name)]),

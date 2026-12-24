@@ -80,7 +80,6 @@ import yapper.canSaveEdit
 import yapper.canSend
 import yapper.messageLength
 import yapper.mobileText
-import yapper.applyStaff
 import yapper.voiceStaffActions
 import yapper.StaffPage
 import java.time.Instant
@@ -399,7 +398,7 @@ private fun Workspace(model: MobileModel) {
                         val actionsLabel = "${copy("participantActions")} · ${peer.name}"
                         IconButton(enabled = !state.busy, onClick = {
                             voiceStaffTarget = VoiceStaffTarget(audio.channel.id, peer.mediaIdentity, peer.name)
-                        }) { Text("⋯", Modifier.semantics { contentDescription = actionsLabel }) }
+                        }) { Glyph(R.drawable.yapper_ellipsis_vertical, label = actionsLabel) }
                     }
                 }
                 if (!peer.local) {
@@ -509,7 +508,7 @@ private fun WorkspaceChannels(
                             IconButton(enabled = connectionAllowed && !state.busy, onClick = {
                                 model.openStaffPanel()
                                 model.staffPanel?.channel = channel
-                            }) { Text("⋯", Modifier.semantics { contentDescription = channelActionsLabel }) }
+                            }) { Glyph(R.drawable.yapper_ellipsis_vertical, label = channelActionsLabel) }
                         }
                     }
                 }
@@ -722,37 +721,37 @@ private data class VoiceStaffTarget(val channel: String, val identity: String, v
 @Composable
 private fun VoiceStaffActions(model: MobileModel, target: VoiceStaffTarget, onDismiss: () -> Unit) {
     var page by remember(target) { mutableStateOf<StaffPage?>(null) }
-    var error by remember(target) { mutableStateOf<String?>(null) }
+    var form by remember(target) { mutableStateOf<StaffActionForm?>(null) }
     LaunchedEffect(target, model.state.busy) {
         if (page == null && !model.state.busy) {
             model.client.voiceStaffActions(target.identity, target.channel, model.locale) { page = it }
         }
     }
+    val open = form
+    if (open != null) {
+        StaffActionDialog(model, open, onCancel = { form = null }, onFinish = { result ->
+            form = null
+            if (result.error == null) onDismiss() else page = StaffPage(emptyList(), result.error)
+        })
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(target.name) },
+        containerColor = Panel,
+        title = { Text(target.name, fontSize = 20.sp) },
         text = {
             Column {
                 val current = page
-                if (current == null) CircularProgressIndicator(Modifier.size(24.dp))
-                else if (current.items.isEmpty()) Text(copy(current.error ?: "noResults"))
-                else current.items.flatMap { it.actions }.forEach { action ->
-                    TextButton(enabled = !model.state.busy, onClick = {
-                        model.client.applyStaff(action, emptyList()) { result ->
-                            if (result.error == "voiceTargetGone") {
-                                page = StaffPage(emptyList(), result.error)
-                                error = null
-                            } else {
-                                error = result.error
-                                if (result.error == null) onDismiss()
-                            }
-                        }
-                    }) { Text(action.label) }
-                    if (action.key == "mod:mute" || action.key == "mod:unmute") Text(copy("forcedMuteScope"))
+                val actions = current?.items.orEmpty().flatMap { it.actions }
+                if (current == null) CircularProgressIndicator(Modifier.size(24.dp), color = Muted)
+                else if (actions.isEmpty()) Text(copy(current.error ?: "noResults"))
+                actions.forEachIndexed { index, action ->
+                    SettingsLinkRow(action.label, index == 0, index == actions.lastIndex, action.destructive, !model.state.busy) {
+                        form = StaffActionForm(action, target.name)
+                    }
                 }
-                error?.let { Text(copy(it), color = Danger) }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(copy("dismiss")) } },
+        confirmButton = { DialogAction(copy("dismiss"), action = onDismiss) },
     )
 }

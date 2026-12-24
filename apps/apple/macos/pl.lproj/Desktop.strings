@@ -96,7 +96,8 @@
 "muteMember" = "Wymuś wyciszenie mikrofonu";
 "network_error" = "Nie udało się połączyć. Spróbuj ponownie.";
 "newCategory" = "Nowa kategoria";
-"newChannel" = "Nowy kanał";
+"newChannel" = "Nowy kanał tekstowy";
+"newVoiceChannel" = "Nowy kanał głosowy";
 "newModerator" = "Utwórz moderatora";
 "nickname" = "Twój nick";
 "noChannels" = "Brak kanałów tekstowych";
@@ -153,6 +154,8 @@
 "messageTextSize" = "Rozmiar tekstu wiadomości";
 "defaultTextSize" = "Domyślny";
 "rename" = "Zmień nazwę";
+"actions" = "Akcje";
+"role" = "Rola";
 "channelActions" = "Akcje kanału";
 "participantActions" = "Akcje uczestnika";
 "removeFromVoice" = "Usuń z kanału głosowego";
