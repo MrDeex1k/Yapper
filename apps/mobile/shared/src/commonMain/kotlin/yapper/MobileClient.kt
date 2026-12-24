@@ -357,15 +357,18 @@ class MobileClient internal constructor(
             }
             expectData(OPENING_MS)
             transport.events(authenticated.origin, ticket.ticket) { event ->
-                lastDataAt = now()
-                if (event.type == "ready") {
-                    // Older servers do not announce heartbeats, so their silence proves nothing.
-                    silenceMs = (event.payload?.get("heartbeat")?.jsonPrimitive?.longOrNull ?: 0) * 2_500
-                    ready()
-                    set(state.copy(connected = true, connectionProblem = null))
+                // The socket reads on threads of its own, but the state and its listener belong to the dispatcher.
+                withContext(dispatcher) {
+                    lastDataAt = now()
+                    if (event.type == "ready") {
+                        // Older servers do not announce heartbeats, so their silence proves nothing.
+                        silenceMs = (event.payload?.get("heartbeat")?.jsonPrimitive?.longOrNull ?: 0) * 2_500
+                        ready()
+                        set(state.copy(connected = true, connectionProblem = null))
+                    }
+                    if (silenceMs > 0) expectData(silenceMs) else watchdog?.cancel()
+                    receive(event)
                 }
-                if (silenceMs > 0) expectData(silenceMs) else watchdog?.cancel()
-                receive(event)
             }
             watchdog?.cancel()
         }

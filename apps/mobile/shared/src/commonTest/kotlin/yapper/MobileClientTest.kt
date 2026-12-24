@@ -2,7 +2,9 @@ package yapper
 
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel as EventQueue
 import kotlinx.coroutines.delay
@@ -11,12 +13,14 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -38,6 +42,17 @@ internal class MemoryStore : DeviceStore {
     override fun removeSecret(key: String) { secrets.remove(key) }
     override fun readSetting(key: String) = settings[key]
     override fun saveSetting(key: String, value: String) { settings[key] = value }
+}
+
+/** Knows whether the code that runs now was dispatched by it. */
+private class MarkedDispatcher(private val target: CoroutineDispatcher) : CoroutineDispatcher() {
+    var running = false
+        private set
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) = target.dispatch(context, Runnable {
+        running = true
+        try { block.run() } finally { running = false }
+    })
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -72,6 +87,29 @@ class MobileClientTest {
             runCurrent()
             assertEquals(2, backend.tickets)
             assertNull(client.state.connectionProblem)
+            assertTrue(client.state.connected)
+        } finally {
+            client.dispose()
+        }
+    }
+
+    /** Apple's user interface crashes when the state changes on another thread than its own. */
+    @Test
+    fun eventsChangeTheStateOnlyOnTheDispatcher() = runTest {
+        val screen = MarkedDispatcher(StandardTestDispatcher(testScheduler))
+        val socket = StandardTestDispatcher(testScheduler)
+        val backend = Fixture()
+        backend.onEvents = { notify ->
+            withContext(socket) {
+                notify(Event(1, "ready"))
+                awaitCancellation()
+            }
+        }
+        val client = MobileClient(guest(), false, backend, screen) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            client.observe { state -> if (state.connected) assertTrue(screen.running) }
+            runCurrent()
             assertTrue(client.state.connected)
         } finally {
             client.dispose()
