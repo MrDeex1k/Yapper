@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"slices"
@@ -115,9 +116,16 @@ func TestAttachmentArchive(t *testing.T) {
 	if err := json.Unmarshal(list, &listed); err != nil || len(listed) != 4 {
 		t.Fatalf("list: %s, %v", list, err)
 	}
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	archive, err := runArchive(t, "export", list, store, source)
+	slog.SetDefault(previous)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := "count=1 first=" + lost + "\n"; !strings.HasSuffix(log.String(), want) {
+		t.Fatalf("export log %q, want %q", log.String(), want)
 	}
 	var names []string
 	for reader := tar.NewReader(bytes.NewReader(archive)); ; {

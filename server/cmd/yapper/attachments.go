@@ -21,6 +21,9 @@ import (
 // no longer has. A file can be deleted while an online backup runs.
 const missingSuffix = ".missing"
 
+// maxNamedMissing bounds how many missing files the export log names.
+const maxNamedMissing = 20
+
 // attachmentArchive serves the operator script, which keeps the files of a backup.
 func attachmentArchive(ctx context.Context, args []string, in io.Reader, out io.Writer, store *community.Store, files *objects.Store) error {
 	if files == nil {
@@ -51,19 +54,21 @@ func exportAttachments(ctx context.Context, in io.Reader, out io.Writer, files *
 		return errors.New("invalid attachment list")
 	}
 	archive := tar.NewWriter(out)
-	missing := 0
+	var missing []string
 	for _, file := range wanted {
 		err := exportAttachment(ctx, archive, file, files)
 		if errors.Is(err, objects.ErrMissing) {
-			missing++
+			missing = append(missing, file.ID)
 			err = archive.WriteHeader(&tar.Header{Name: file.ID + missingSuffix, Mode: 0o400})
 		}
 		if err != nil {
 			return fmt.Errorf("export attachment %s: %w", file.ID, err)
 		}
 	}
-	if missing > 0 {
-		slog.Warn("the file store lacks some attachments", "count", missing)
+	if len(missing) > 0 {
+		// The operator script reads this line, because an encrypted archive hides the names.
+		slog.Warn("the file store lacks some attachments", "count", len(missing),
+			"first", strings.Join(missing[:min(maxNamedMissing, len(missing))], ","))
 	}
 	return archive.Close()
 }

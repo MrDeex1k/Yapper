@@ -104,6 +104,20 @@ export async function verifyFiles(directory: string, signal?: AbortSignal) {
   return { files, absent };
 }
 
+/** Reads which files the server could not export. It names only the first ones. */
+export function missingFromExport(stderr: string) {
+  const found = /lacks some attachments count=(\d+)(?: first=([0-9a-f,-]+))?/.exec(stderr);
+  if (!found) return;
+  const count = Number(found[1]);
+  const names = found[2]?.split(",") ?? [];
+  const more = count - names.length;
+  return (
+    count +
+    (count === 1 ? " attachment" : " attachments") +
+    (names.length ? ": " + names.join(", ") + (more > 0 ? " and " + more + " more" : "") : "")
+  );
+}
+
 export type Step = {
   command: string;
   args: string[];

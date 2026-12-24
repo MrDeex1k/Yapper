@@ -16,6 +16,7 @@ import { test, type TestContext } from "node:test";
 import {
   attachmentDirectory,
   attachmentList,
+  missingFromExport,
   parseFiles,
   pipePrograms,
   shareFiles,
@@ -126,4 +127,17 @@ test("programs are connected and report their own failures", async (context) => 
   );
   assert.equal(unknown.missingProgram, true);
   assert.notEqual(unknown.status, 0);
+});
+
+test("a failed export names the missing files", () => {
+  const [first, second] = [randomUUID(), randomUUID()];
+  const line = "2026/12/24 12:00:00 WARN the file store lacks some attachments count=";
+  assert.equal(missingFromExport("2026/12/24 12:00:00 INFO ready\n"), undefined);
+  assert.equal(missingFromExport(line + "1 first=" + first + "\n"), "1 attachment: " + first);
+  assert.equal(
+    missingFromExport(line + "5 first=" + first + "," + second + "\n"),
+    "5 attachments: " + first + ", " + second + " and 3 more",
+  );
+  // The server of an older release reports only the count.
+  assert.equal(missingFromExport(line + "2\n"), "2 attachments");
 });

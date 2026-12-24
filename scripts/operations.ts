@@ -25,6 +25,7 @@ import {
   attachmentDirectory,
   attachmentList,
   checksum,
+  missingFromExport,
   parseFiles,
   pipePrograms,
   shareFiles,
@@ -51,6 +52,7 @@ const { values, positionals } = parseArgs({
     identity: { type: "string" },
     "leave-stopped": { type: "boolean" },
     online: { type: "boolean" },
+    "allow-missing": { type: "boolean" },
     to: { type: "string" },
     keep: { type: "string", default: "14" },
     "max-backup-age": { type: "string", default: "26" },
@@ -135,6 +137,8 @@ const services = () =>
 
 type Manifest = {
   online?: boolean;
+  /** The operator accepted that this coordinated backup lacks files. */
+  allowMissing?: boolean;
   format: number;
   project: string;
   profile: string;
@@ -295,7 +299,7 @@ async function verify(directory: string, signal?: AbortSignal) {
     }
   }
   const attachments = await verifyFiles(directory, signal);
-  if (attachments.absent && manifest.online === false)
+  if (attachments.absent && manifest.online === false && !manifest.allowMissing)
     throw new Error("Coordinated backup has missing attachments");
   return { ...manifest, attachments };
 }
@@ -579,7 +583,7 @@ async function backupAttachments(
   directory: string,
   destination: string,
   files: ArchivedFile[],
-  online: boolean,
+  acceptMissing: boolean,
   recipient: string | undefined,
   signal: AbortSignal,
 ) {
@@ -607,9 +611,15 @@ async function backupAttachments(
       throw new Error(classifyAgeFailure("encrypt", target.stderr, encryptedAttachments));
     if (target.status !== 0) throw new Error("The attachments could not be written");
     if (server.status !== 0) throw attachmentFailure("export", server.stderr);
-    const absent = /lacks some attachments count=(\d+)/.exec(server.stderr)?.[1];
-    if (absent && !online) throw new Error("Coordinated backup lacks " + absent + " attachments");
-    if (absent) console.warn("The file store lacks " + absent + " of the attachments");
+    const absent = missingFromExport(server.stderr);
+    if (absent && !acceptMissing)
+      throw new Error(
+        "The file store lacks " +
+          absent +
+          "\nRestore the objects, delete their messages, or accept the gaps with --allow-missing." +
+          "\nSee Attachments in a backup in docs/operations.md.",
+      );
+    if (absent) console.warn("The backup records that the file store lacks " + absent);
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -664,6 +674,7 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       checkMigrations();
       const manifest: Manifest = {
         online: mode === "online",
+        ...(values["allow-missing"] && { allowMissing: true }),
         format: 2,
         project,
         profile,
@@ -715,7 +726,7 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
         directory,
         destination,
         attachments,
-        mode === "online",
+        mode === "online" || values["allow-missing"] === true,
         recipient,
         signal,
       );
@@ -726,7 +737,12 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       for (const name of archiveFiles) {
         manifest.files[name] = await checksum(join(directory, name), signal);
       }
-      if (!recipient && (await verifyFiles(directory, signal)).absent && !manifest.online)
+      if (
+        !recipient &&
+        (await verifyFiles(directory, signal)).absent &&
+        !manifest.online &&
+        !manifest.allowMissing
+      )
         throw new Error("Coordinated backup has missing attachments");
       writeFileSync(join(directory, manifestName), JSON.stringify(manifest, null, 2) + "\n", {
         mode: 0o600,
@@ -1358,6 +1374,12 @@ try {
       !/^age1pq1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(values.recipient))
   ) {
     throw new Error("Use --recipient with a backup and supply a hybrid age recipient");
+  }
+  if (
+    values["allow-missing"] &&
+    (!["backup", "scheduled-backup", "update"].includes(command ?? "") || values.online)
+  ) {
+    throw new Error("Use --allow-missing with a coordinated backup or an update");
   }
   if (values.identity !== undefined && command !== "unseal-backup") {
     throw new Error("Use --identity with unseal-backup");

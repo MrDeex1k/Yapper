@@ -135,7 +135,7 @@ A backup copies files through the S3 API, so it works the same with RustFS and a
 
 - A file that the newest backup of the project in the same parent directory already has becomes a hard link. It takes disk space once, and deleting one backup does not affect the others. Use a tool that preserves hard links to copy several backups at once, such as `rsync -H`. Otherwise each copy is complete and takes its full size.
 - An encrypted backup always holds every file, in `attachments.tar.age`. Plaintext files are not written to the staging directory.
-- A file that is deleted while an online backup runs can be missing from the copy. The backup records each missing object with a `.missing` entry and reports the count. A coordinated backup fails on a missing object. Restore reports imported and missing counts and fails if a required object has no entry. After an online restore, messages show recorded gaps as unavailable.
+- A file that is deleted while an online backup runs can be missing from the copy. The backup records each missing object with a `.missing` entry and names the first 20. A coordinated backup, including the one before an update, fails on a missing object unless you [accept the gap](#missing-attachments). Restore reports imported and missing counts and fails if a required object has no entry. After an online restore, messages show recorded gaps as unavailable.
 - A stored file that no longer matches its digest ends the backup with an error that names the attachment. The older backups stay in place. Restore that object from one of them, or delete its message.
 
 Restore copies the files after the databases and accepts only an empty bucket, because two installations must never share one. An external bucket usually still holds the files of the old installation, so name a new one:
@@ -145,6 +145,27 @@ node scripts/operations.ts restore --external-s3 --bucket yapper-restored --proj
 ```
 
 Then set `YAPPER_S3_BUCKET` to the same name in the archived environment file before you start the services.
+
+### Missing attachments
+
+The database can refer to a file that the file store no longer has, for example after the restore of an online backup with recorded gaps. Online backups keep working. A coordinated backup and `update` stop, name the missing files, and start the application again. Choose one way to continue:
+
+- Restore the object. Copy the file with that identifier from `attachments/` in an older backup to the key `attachments/<identifier>` in the bucket.
+- Delete the message that holds the file. This query finds it:
+
+  ```sh
+  docker compose --env-file .env exec postgres psql -U postgres yapper_app -c "SELECT c.name AS channel, p.name AS author, m.created_at, a.name AS file FROM attachments a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id JOIN participants p ON p.id=m.author_id WHERE a.id='<identifier>'"
+  ```
+
+  No row means that the file was uploaded but not sent. The server removes such a file after 24 hours.
+
+- Accept the gaps. Repeat the command with a new backup directory and `--allow-missing`:
+
+  ```sh
+  node scripts/operations.ts update --allow-missing --project yapper --env-file .env --to <revision> /protected/before-update
+  ```
+
+  The backup records every gap, and `verify` and `restore` accept it. The flag accepts all missing files, not only the ones from an earlier error, so compare the names that it prints. It also works with `backup` and with `scheduled-backup` without `--online`. Do not add it to a schedule, because it would hide a new loss.
 
 ### Scheduled backups
 
