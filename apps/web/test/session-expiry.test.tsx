@@ -3,7 +3,7 @@ import type { CurrentUser } from "@yapper/api";
 import { messages } from "@yapper/i18n";
 import { Window } from "happy-dom";
 import { act } from "react";
-import { createDrafts } from "../src/message-composer";
+import { createDrafts } from "../src/drafts";
 
 function token(subject: string) {
   return `header.${btoa(JSON.stringify({ sub: subject }))}.signature`;
@@ -24,6 +24,7 @@ test("a tab whose person signed out elsewhere stops, and keeps the draft for tha
     Element: browser.Element,
     HTMLElement: browser.HTMLElement,
     HTMLMediaElement: browser.HTMLMediaElement,
+    ResizeObserver: browser.ResizeObserver,
     WebSocket: class extends EventTarget {
       close() {}
       send() {}
@@ -74,7 +75,7 @@ test("a tab whose person signed out elsewhere stops, and keeps the draft for tha
     });
 
     signedIn = "account-bob";
-    await act(async () => document.querySelector<HTMLElement>(".composer button")?.click());
+    await act(async () => document.querySelector<HTMLElement>(".composer [type=submit]")?.click());
     await settle();
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(messages.en.sessionExpired);
     expect(field()).toBeNull();

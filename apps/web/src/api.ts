@@ -1,4 +1,6 @@
 import type {
+  Attachment,
+  AttachmentStorage,
   CurrentUser,
   ChannelPatch,
   CreateChannelInput,
@@ -146,25 +148,32 @@ export function bindVoiceRequest(): <T>(path: string, body: unknown) => Promise<
   return (path, body) => requestWithSession(session, path, body, undefined, "POST");
 }
 
-async function requestWithSession<T>(
+function requestWithSession<T>(
   session: AccountSession | null,
   path: string,
   body: unknown,
   signal: AbortSignal | undefined,
   method: string,
 ): Promise<T> {
+  return withToken(session, (token) => requestWithToken(path, body, signal, method, token));
+}
+
+async function withToken<T>(
+  session: AccountSession | null,
+  run: (accountToken: string | null) => Promise<T>,
+): Promise<T> {
   if (session?.expired) throw new APIError("access_denied", 401);
-  if (!session) return requestWithToken(path, body, signal, method, null);
+  if (!session) return run(null);
   const expiring = session === account && Date.now() - session.refreshedAt > 240000;
   if (expiring) await refreshAccount(session);
   const { token } = session;
   try {
-    return await requestWithToken(path, body, signal, method, token);
+    return await run(token);
   } catch (error) {
     // The server denies before it changes anything, so one retry with a new token is safe.
     if (expiring || session !== account || !mayRejectToken(error)) throw error;
     if (session.token === token) await refreshAccount(session);
-    return requestWithToken(path, body, signal, method, session.token);
+    return run(session.token);
   }
 }
 function requestWithToken<T>(
@@ -190,6 +199,88 @@ function requestWithToken<T>(
     return result;
   });
 }
+
+/** A file may take as long as the connection needs, but not stand still. The server allows 30 s. */
+const transferStall = 45_000;
+export type Progress = (movedBytes: number) => void;
+
+function uploadContent(id: string, file: Blob, onProgress: Progress, signal: AbortSignal) {
+  return withToken(
+    account,
+    (token) =>
+      // Fetch cannot report how much of a request it has sent.
+      new Promise<Attachment>((resolve, reject) => {
+        signal.throwIfAborted();
+        const upload = new XMLHttpRequest();
+        const unavailable = () => reject(new APIError("service_unavailable", 0));
+        const abort = () => upload.abort();
+        let watchdog = setTimeout(abort, transferStall);
+        upload.open("PUT", `/api/v1/attachments/${id}/content`);
+        upload.setRequestHeader("Content-Type", "application/octet-stream");
+        if (token) upload.setRequestHeader("Authorization", `Bearer ${token}`);
+        upload.upload.onprogress = (event) => {
+          clearTimeout(watchdog);
+          watchdog = setTimeout(abort, transferStall);
+          onProgress(event.loaded);
+        };
+        upload.onerror = unavailable;
+        upload.onabort = () => (signal.aborted ? reject(signal.reason as Error) : unavailable());
+        upload.onload = () => {
+          let result: Partial<Attachment> & { code?: string } = {};
+          try {
+            result = JSON.parse(upload.responseText) as typeof result;
+          } catch {
+            // A proxy can answer without JSON.
+          }
+          if (upload.status === 200) resolve(result as Attachment);
+          else reject(new APIError(result.code ?? "service_unavailable", upload.status));
+        };
+        upload.onloadend = () => {
+          clearTimeout(watchdog);
+          signal.removeEventListener("abort", abort);
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        upload.send(file);
+      }),
+  );
+}
+
+function downloadContent(id: string, type: string, onProgress: Progress, signal: AbortSignal) {
+  return withToken(account, async (token) => {
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    const stalled = () => controller.abort(new APIError("service_unavailable", 0));
+    let watchdog = setTimeout(stalled, transferStall);
+    try {
+      const response = await fetch(`/api/v1/attachments/${id}/content`, {
+        credentials: "same-origin",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const { code } = (await response.json().catch(() => ({}))) as { code?: string };
+        throw new APIError(code ?? "service_unavailable", response.status);
+      }
+      const parts: Uint8Array<ArrayBuffer>[] = [];
+      let moved = 0;
+      const reader = response.body?.getReader();
+      for (let part = await reader?.read(); part?.value; part = await reader?.read()) {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(stalled, transferStall);
+        parts.push(part.value);
+        moved += part.value.length;
+        onProgress(moved);
+      }
+      return new Blob(parts, { type });
+    } finally {
+      clearTimeout(watchdog);
+      signal.removeEventListener("abort", abort);
+    }
+  });
+}
+
 export async function login(username: string, password: string): Promise<CurrentUser> {
   await fetchAccount(
     "/api/auth/sign-in/username",
@@ -304,6 +395,15 @@ export const api = {
     request<MessageRetention>("/api/v1/message-retention", input),
   send: (channel: string, body: SendInput) =>
     request<Message>(`/api/v1/channels/${channel}/messages`, body),
+  reserveAttachment: (name: string, size: number, signal: AbortSignal) =>
+    request<Attachment>("/api/v1/attachments", { name, size }, signal),
+  uploadContent,
+  downloadContent,
+  discardAttachment: (id: string) => request(`/api/v1/attachments/${id}/delete`, {}),
+  attachmentStorage: (signal: AbortSignal) =>
+    request<AttachmentStorage>("/api/v1/attachment-storage", undefined, signal),
+  setAttachmentLimit: (limitBytes: number) =>
+    request<AttachmentStorage>("/api/v1/attachment-storage", { limitBytes }),
   ticket: (signal?: AbortSignal) =>
     request<{ ticket: string }>("/api/v1/events/ticket", {}, signal),
   members: ({

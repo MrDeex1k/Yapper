@@ -3,7 +3,8 @@ import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { MessageComposer, createDrafts } from "../src/message-composer";
+import { createDrafts } from "../src/drafts";
+import { MessageComposer } from "../src/message-composer";
 
 test("a render during the input event does not discard the typed text", async () => {
   const browser = new Window({ url: "http://localhost:5173" });
@@ -50,7 +51,7 @@ test("a render during the input event does not discard the typed text", async ()
 
 test("unsent text returns after a reload to the person who wrote it, until they sign out", () => {
   Object.assign(globalThis, { window: new Window({ url: "http://localhost:5173" }) });
-  const draft = { body: "Hello ", pending: { requestId: "request", body: "Hello" } };
+  const draft = { body: "Hello ", files: [], pending: { requestId: "request", body: "Hello" } };
   const edit = { body: "Corrected", revision: 3 };
   const drafts = createDrafts("me");
   drafts.set("general", draft);

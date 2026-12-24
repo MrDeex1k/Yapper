@@ -15,8 +15,9 @@ import { api } from "./api";
 import { errorText } from "./errors";
 import { isStaff, type ModerationNotice } from "./staff";
 import { MemberMenu } from "./staff-tools";
+import { MessageAttachments } from "./message-attachments";
 import { MessageText } from "./message-text";
-import type { Drafts, Edit } from "./message-composer";
+import type { Drafts, Edit } from "./drafts";
 
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),
@@ -76,6 +77,7 @@ export const MessageHistory = memo(function MessageHistory({
   const t = messages[locale];
   const history = useRef<HTMLElement>(null);
   const followLatest = useRef(true);
+  const viewHeight = useRef(0);
   const shown = useRef({ firstId: "", height: 0 });
   useLayoutEffect(() => {
     const node = history.current;
@@ -87,6 +89,17 @@ export const MessageHistory = memo(function MessageHistory({
       node.scrollTop += node.scrollHeight - height;
     shown.current = { firstId: items[0]?.id ?? "", height: node.scrollHeight };
   }, [items]);
+  useEffect(() => {
+    const node = history.current;
+    if (!node) return;
+    // The composer grows with its files and text; the newest message stays above it.
+    const observer = new ResizeObserver(() => {
+      viewHeight.current = node.clientHeight;
+      if (followLatest.current) node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const days = items.map((item) => dayLabel(item, locale));
   return (
     <section
@@ -98,7 +111,9 @@ export const MessageHistory = memo(function MessageHistory({
       aria-relevant="additions text"
       onScroll={(event) => {
         const node = event.currentTarget;
-        followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+        // A scroll event can arrive before the resize is handled, and then says nothing about intent.
+        if (node.clientHeight === viewHeight.current)
+          followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
         shown.current.height = node.scrollHeight;
         if (hasOlder && !loadingOlder && !locked && node.scrollTop < loadOlderPx) onLoadOlder();
       }}
@@ -152,9 +167,9 @@ export const MessageHistory = memo(function MessageHistory({
 
 type Action = ({ kind: "edit" } & Edit) | { kind: "delete" };
 
-function validEdit(body: string) {
+function validEdit(body: string, mayBeEmpty: boolean) {
   const length = Array.from(body.trim()).length;
-  return length >= 1 && length <= 2000;
+  return (mayBeEmpty || length >= 1) && length <= 2000;
 }
 
 const MessageRow = memo(function MessageRow({
@@ -184,6 +199,7 @@ const MessageRow = memo(function MessageRow({
 }) {
   const t = messages[locale];
   const staff = isStaff(actor);
+  const hasFiles = message.attachments.length > 0;
   const [action, setAction] = useState<Action | null>(() => {
     const edit = own ? drafts.edit(message.id) : undefined;
     return edit ? { kind: "edit", ...edit } : null;
@@ -219,7 +235,8 @@ const MessageRow = memo(function MessageRow({
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!action || busy || locked) return;
-    if (action.kind === "edit" && (archived || !validEdit(action.body) || isEditStale)) return;
+    if (action.kind === "edit" && (archived || !validEdit(action.body, hasFiles) || isEditStale))
+      return;
     setBusy(true);
     setError(null);
     try {
@@ -292,11 +309,13 @@ const MessageRow = memo(function MessageRow({
           </time>
           {message.editedAt && <small>{t.messageEdited}</small>}
         </header>
-        {action?.kind !== "edit" && <MessageText body={message.body} />}
+        {action?.kind !== "edit" && message.body && <MessageText body={message.body} />}
+        {hasFiles && <MessageAttachments files={message.attachments} locale={locale} />}
         {action && (
           <MessageActionForm
             form={form}
             action={action}
+            hasFiles={hasFiles}
             locale={locale}
             busy={busy}
             locked={locked}
@@ -322,6 +341,7 @@ const MessageRow = memo(function MessageRow({
 function MessageActionForm({
   form,
   action,
+  hasFiles,
   locale,
   busy,
   locked,
@@ -335,6 +355,7 @@ function MessageActionForm({
 }: {
   form: React.RefObject<HTMLFormElement | null>;
   action: Action;
+  hasFiles: boolean;
   locale: Locale;
   busy: boolean;
   locked: boolean;
@@ -366,7 +387,7 @@ function MessageActionForm({
           onChange={(event) => onBody(event.target.value)}
         />
       ) : (
-        <p>{t.confirmMessageDelete}</p>
+        <p>{hasFiles ? t.confirmMessageDeleteFiles : t.confirmMessageDelete}</p>
       )}
       {action.kind === "edit" && Array.from(action.body.trim()).length > 2000 && (
         <p role="alert">{t.messageLengthError}</p>
@@ -395,7 +416,8 @@ function MessageActionForm({
           disabled={
             busy ||
             locked ||
-            (action.kind === "edit" && (archived || !validEdit(action.body) || newerBody !== null))
+            (action.kind === "edit" &&
+              (archived || !validEdit(action.body, hasFiles) || newerBody !== null))
           }
         >
           {action.kind === "delete" ? t.deleteMessage : t.save}

@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Page, type Response } from "@playwright/test";
 import { en, pl } from "../../packages/i18n/src/index.ts";
 import { ownerCredentials } from "./setup.ts";
@@ -557,9 +558,9 @@ test("delivers a message between sessions and restores history after reload", as
       const composer = sender.getByRole("textbox", { name: en.messagePlaceholder });
       await composer.fill(message);
       await composer.press("Enter");
+      await expect(composer).toHaveValue("");
       await expect(sender.getByText(message, { exact: true })).toBeVisible();
       await expect(recipient.getByText(message, { exact: true })).toBeVisible();
-      await expect(composer).toHaveValue("");
       await recipient.reload();
       await expect(recipient.getByText(message, { exact: true })).toBeVisible();
       await recipient.getByRole("combobox", { name: en.language }).selectOption("pl");
@@ -570,6 +571,120 @@ test("delivers a message between sessions and restores history after reload", as
   } finally {
     await first.close();
   }
+});
+
+test("sends, previews and downloads files, and recovers from a failed upload", async ({
+  page,
+  browser,
+}) => {
+  await openOwner(page);
+  const code = await inviteGuests(page, 1);
+  const guest = await browser.newContext({ baseURL: new URL(page.url()).origin, locale: "en-US" });
+  try {
+    const sender = await guest.newPage();
+    await join(sender, unique("Sender"), code);
+    const photo = `${unique("photo")}.png`;
+    const notes = `${unique("zażółć")}.txt`;
+    const pixels = await sender.evaluate(async () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 1200, height: 800 });
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#64dba0";
+      context.fillRect(0, 0, 1200, 800);
+      context.fillStyle = "#28282d";
+      context.fillRect(300, 200, 600, 400);
+      return canvas.toDataURL("image/png").split(",")[1]!;
+    });
+    let failures = 0;
+    await sender.route("**/api/v1/attachments/*/content", (route) =>
+      route.request().method() === "PUT" && failures++ === 0 ? route.abort() : route.continue(),
+    );
+    await sender.locator("input[type=file]").setInputFiles({
+      name: photo,
+      mimeType: "image/png",
+      buffer: Buffer.from(pixels, "base64"),
+    });
+    const added = sender.getByRole("list", { name: en.addedFiles });
+    await expect(added.getByRole("alert")).toHaveText(en.errorUnavailable);
+    const send = sender.getByRole("button", { name: en.send, exact: true });
+    await expect(send).toBeDisabled();
+    await added.getByRole("button", { name: `${en.retryUpload}: ${photo}` }).click();
+
+    const dropped = await sender.evaluateHandle((name) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["Dropped text"], name, { type: "text/plain" }));
+      return transfer;
+    }, notes);
+    const composer = sender.getByRole("textbox", { name: en.messagePlaceholder });
+    await composer.dispatchEvent("drop", { dataTransfer: dropped });
+    await expect(added.getByRole("listitem")).toHaveCount(2);
+    const history = sender.getByRole("region", { name: en.messageHistory });
+    await expect
+      .poll(() =>
+        history.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
+      )
+      .toBeLessThan(2);
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect(added).toBeHidden();
+
+    for (const reader of [sender, page]) {
+      const preview = reader.getByRole("button", { name: `${en.enlargeImage}: ${photo}` });
+      await expect(preview).toBeEnabled();
+      await preview.click();
+      const viewer = reader.getByRole("dialog", { name: photo });
+      const shown = viewer.getByRole("img", { name: photo });
+      await expect
+        .poll(() => shown.evaluate((image: HTMLImageElement) => image.naturalWidth))
+        .toBe(1200);
+      await viewer.getByRole("button", { name: en.close }).click();
+      await expect(viewer).toBeHidden();
+      const [download] = await Promise.all([
+        reader.waitForEvent("download"),
+        reader.getByRole("button", { name: `${en.downloadFile}: ${notes}` }).click(),
+      ]);
+      // WebKit on macOS reports the name in decomposed form.
+      expect(download.suggestedFilename().normalize()).toBe(notes);
+      expect(await readFile(await download.path(), "utf8")).toBe("Dropped text");
+    }
+
+    const row = sender.getByRole("article").filter({ hasText: notes });
+    await row.getByRole("button", { name: en.deleteMessage }).click();
+    await expect(row.getByText(en.confirmMessageDeleteFiles)).toBeVisible();
+    await row.locator("form").getByRole("button", { name: en.deleteMessage }).click();
+    await expect(page.getByText(notes, { exact: true })).toBeHidden();
+  } finally {
+    await guest.close();
+  }
+});
+
+test("turns uploads off and on again with the space for files", async ({ page }) => {
+  await openOwner(page);
+  await openTool(page, en.admissionSettings);
+  const storage = page.getByRole("region", { name: en.fileStorage });
+  const limit = storage.getByRole("spinbutton", { name: en.fileStorageLimit });
+  const save = async (gigabytes: string) => {
+    await limit.fill(gigabytes);
+    await Promise.all([
+      page.waitForResponse(apiResponse("POST", "/api/v1/attachment-storage", 200)),
+      storage.getByRole("button", { name: en.save }).click(),
+    ]);
+    await expect(storage.getByText(en.fileStorageSaved)).toBeVisible();
+  };
+  const name = `${unique("notes")}.txt`;
+  const added = page.getByRole("list", { name: en.addedFiles });
+  try {
+    await save("0");
+    await page
+      .locator("input[type=file]")
+      .setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("text") });
+    await expect(added.getByRole("alert")).toHaveText(en.errorStorageFull);
+  } finally {
+    await save("5");
+  }
+  await added.getByRole("button", { name: `${en.retryUpload}: ${name}` }).click();
+  await expect(page.getByRole("button", { name: en.send, exact: true })).toBeEnabled();
+  await added.getByRole("button", { name: `${en.removeFile}: ${name}` }).click();
+  await expect(added).toBeHidden();
 });
 
 test("reports message moderation failures and opens moderation for a banned author", async ({

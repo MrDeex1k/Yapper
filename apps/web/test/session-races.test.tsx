@@ -12,6 +12,7 @@ Object.assign(globalThis, {
   Element: browser.Element,
   HTMLElement: browser.HTMLElement,
   HTMLMediaElement: browser.HTMLMediaElement,
+  ResizeObserver: browser.ResizeObserver,
   location: browser.location,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
@@ -171,6 +172,7 @@ const sample = {
   body: "before",
   createdAt: new Date().toISOString(),
   revision: 1,
+  attachments: [],
 };
 const calls: string[] = [];
 let readChangesOverride:
@@ -251,7 +253,8 @@ const { initialVoiceState } = await import("../src/voice-state");
 
 const { ModerationPanel } = await import("../src/moderation-panel");
 const { MessageHistory } = await import("../src/message-history");
-const { MessageComposer, createDrafts } = await import("../src/message-composer");
+const { createDrafts } = await import("../src/drafts");
+const { MessageComposer } = await import("../src/message-composer");
 
 function mountConversation(
   refresh: (signal: AbortSignal) => Promise<CurrentUser | undefined> = refreshCommunity,
@@ -923,7 +926,8 @@ function mountComposer() {
         Object.entries(field()).find(([key]) => key.startsWith("__reactProps$")) ?? [];
       (props as { onChange: (event: unknown) => void }).onChange({ target: { value } });
     });
-  const submit = () => act(async () => container.querySelector("button")?.click());
+  const submit = () =>
+    act(async () => container.querySelector<HTMLElement>("button[type=submit]")?.click());
   const close = async () => {
     await act(async () => root.unmount());
     container.remove();

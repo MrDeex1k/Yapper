@@ -30,3 +30,5 @@ export type MessageChanges = components["schemas"]["MessageChanges"];
 export type MessageEdit = components["schemas"]["MessageEdit"];
 export type MessageRetention = components["schemas"]["MessageRetention"];
 export type ErrorCode = components["schemas"]["Error"]["code"];
+export type Attachment = components["schemas"]["Attachment"];
+export type AttachmentStorage = components["schemas"]["AttachmentStorage"];

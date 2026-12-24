@@ -1,74 +1,22 @@
-import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { Send } from "lucide-react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
+import { File, Paperclip, RotateCw, Send, X } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
-import type { Message, SendInput } from "@yapper/api";
+import type { Message } from "@yapper/api";
 import { api } from "./api";
+import { fileSize } from "./attachments";
+import { canRetryUpload, type DraftFile, type Drafts } from "./drafts";
 import { errorText } from "./errors";
 
-/** A message being written, with the request that may already have delivered it. */
-type Draft = { body: string; pending: SendInput | null };
-/** A new text for a sent message, written against one of its revisions. */
-export type Edit = { body: string; revision: number };
-const emptyDraft: Draft = { body: "", pending: null };
-export type Drafts = ReturnType<typeof createDrafts>;
-
-/** Drafts by channel. A composer that was left can still finish its message in the reopened one. */
-export function createDrafts(participantId: string) {
-  // This tab keeps the unsent text through a reload, for the person who wrote it only.
-  const key = `yapper.drafts.${participantId}`;
-  const { drafts, edits } = restore(key);
-  const listeners = new Set<() => void>();
-  let saved = true;
-
-  function save() {
-    try {
-      if (drafts.size + edits.size === 0) window.sessionStorage.removeItem(key);
-      else window.sessionStorage.setItem(key, JSON.stringify([[...drafts], [...edits]]));
-      saved = true;
-    } catch {
-      saved = false;
-    }
-  }
-  return {
-    /** True when a reload would lose text, because this browser does not store it. */
-    hasUnsaved: () => !saved && drafts.size + edits.size > 0,
-    get: (channelId: string) => drafts.get(channelId) ?? emptyDraft,
-    set(channelId: string, draft: Draft) {
-      if (draft.body) drafts.set(channelId, draft);
-      else drafts.delete(channelId);
-      save();
-      for (const listener of listeners) listener();
-    },
-    edit: (messageId: string) => edits.get(messageId),
-    setEdit(messageId: string, edit: Edit | null) {
-      if (edit) edits.set(messageId, edit);
-      else if (!edits.delete(messageId)) return;
-      save();
-    },
-    /** Signing out leaves no text behind for the next person at this device. */
-    clear() {
-      drafts.clear();
-      edits.clear();
-      save();
-      for (const listener of listeners) listener();
-    },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-  };
-}
-function restore(key: string) {
-  try {
-    const stored = JSON.parse(window.sessionStorage.getItem(key) ?? "[[],[]]") as [
-      [string, Draft][],
-      [string, Edit][],
-    ];
-    return { drafts: new Map(stored[0]), edits: new Map(stored[1]) };
-  } catch {
-    return { drafts: new Map<string, Draft>(), edits: new Map<string, Edit>() };
-  }
+function sameFiles(a: string[] = [], b: string[] = []) {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 export function MessageComposer({
@@ -88,33 +36,74 @@ export function MessageComposer({
   disabled: boolean;
 }) {
   const t = messages[locale];
-  const { body, pending } = useSyncExternalStore(drafts.subscribe, () => drafts.get(channelId));
+  const { body, files, pending } = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.get(channelId),
+  );
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [tooMany, setTooMany] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const filesReady = files.every((file) => file.id);
+  const canSend = !disabled && !sending && filesReady && (body.trim() !== "" || files.length > 0);
   const write = (next: string) => {
-    if (next !== drafts.get(channelId).body) drafts.set(channelId, { body: next, pending });
+    const draft = drafts.get(channelId);
+    if (next !== draft.body) drafts.set(channelId, { ...draft, body: next });
   };
+  function add(chosen: Iterable<File>) {
+    if (disabled || sending) return;
+    setTooMany(!drafts.addFiles(channelId, chosen));
+    input.current?.focus();
+  }
+  const drop = useEffectEvent((event: DragEvent) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    // Without this the browser would leave the page and open the file.
+    event.preventDefault();
+    if (event.type === "drop") add(event.dataTransfer.files);
+    setDragging(event.type === "dragover" && !disabled && !sending);
+  });
+  useEffect(() => {
+    const listen = (event: DragEvent) => drop(event);
+    const leave = (event: DragEvent) => {
+      if (!event.relatedTarget) setDragging(false);
+    };
+    window.addEventListener("dragover", listen);
+    window.addEventListener("drop", listen);
+    window.addEventListener("dragleave", leave);
+    return () => {
+      window.removeEventListener("dragover", listen);
+      window.removeEventListener("drop", listen);
+      window.removeEventListener("dragleave", leave);
+    };
+  }, []);
   async function send(event: FormEvent) {
     event.preventDefault();
     input.current?.focus();
-    if (disabled || sending || !body.trim()) return;
+    if (!canSend) return;
+    const attachments = files.flatMap((file) => file.id ?? []);
     const request =
-      pending && pending.body === body.trim()
+      pending && pending.body === body.trim() && sameFiles(pending.attachments, attachments)
         ? pending
-        : { requestId: crypto.randomUUID(), body: body.trim() };
-    drafts.set(channelId, { body, pending: request });
+        : {
+            requestId: crypto.randomUUID(),
+            body: body.trim(),
+            ...(attachments.length > 0 && { attachments }),
+          };
+    drafts.set(channelId, { body, files, pending: request });
     setSending(true);
     setError(null);
+    setTooMany(false);
     try {
       onSent(await api.send(channelId, request));
       // The channel may have been left and reopened meanwhile, and its draft edited.
       const draft = drafts.get(channelId);
       if (draft.pending === request)
-        drafts.set(
-          channelId,
-          draft.body.trim() === request.body ? emptyDraft : { body: draft.body, pending: null },
-        );
+        drafts.set(channelId, {
+          body: draft.body.trim() === request.body ? "" : draft.body,
+          files: draft.files.filter((file) => !file.id || !attachments.includes(file.id)),
+          pending: null,
+        });
     } catch (e) {
       setError(e);
     } finally {
@@ -128,11 +117,57 @@ export function MessageComposer({
           {errorText(error, locale)}
         </p>
       )}
-      <form className="composer" onSubmit={(event) => void send(event)}>
+      {tooMany && (
+        <p className="error-message" role="alert">
+          {t.tooManyFiles}
+        </p>
+      )}
+      <form className="composer" data-dragging={dragging} onSubmit={(event) => void send(event)}>
+        {files.length > 0 && (
+          <ul className="composer-files" aria-label={t.addedFiles}>
+            {files.map((file) => (
+              <ComposerFile
+                key={file.key}
+                file={file}
+                locale={locale}
+                disabled={sending}
+                onRetry={() => drafts.retryFile(channelId, file.key)}
+                onRemove={() => {
+                  setTooMany(false);
+                  drafts.removeFile(channelId, file.key);
+                  input.current?.focus();
+                }}
+              />
+            ))}
+          </ul>
+        )}
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          aria-label={t.addFiles}
+          onChange={(event) => {
+            add(event.target.files ?? []);
+            // Choosing the same file again has to be a change.
+            event.target.value = "";
+          }}
+        />
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          disabled={disabled || sending}
+          aria-label={t.addFiles}
+          title={t.addFiles}
+          onClick={() => picker.current?.click()}
+        >
+          <Paperclip size={19} aria-hidden="true" />
+        </Button>
         <textarea
           ref={input}
           aria-label={t.messagePlaceholder}
-          placeholder={`${t.messagePlaceholder} #${name}`}
+          placeholder={dragging ? t.dropFiles : `${t.messagePlaceholder} #${name}`}
           value={body}
           maxLength={2000}
           rows={2}
@@ -144,6 +179,13 @@ export function MessageComposer({
           // old draft back before `onChange`, so the text is stored in the first listener.
           onInputCapture={(event) => write(event.currentTarget.value)}
           onChange={(event) => write(event.target.value)}
+          onPaste={(event) => {
+            const { files: pasted, types } = event.clipboardData;
+            // Office programs add a picture of the copied text.
+            if (pasted.length === 0 || types.includes("text/plain")) return;
+            event.preventDefault();
+            add(pasted);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -154,12 +196,72 @@ export function MessageComposer({
         <Button
           type="submit"
           size="icon"
-          disabled={disabled || sending || !body.trim()}
+          disabled={!canSend}
           aria-label={sending ? t.sending : pending ? t.retrySend : t.send}
         >
           <Send size={19} />
         </Button>
       </form>
     </>
+  );
+}
+
+function ComposerFile({
+  file,
+  locale,
+  disabled,
+  onRetry,
+  onRemove,
+}: {
+  file: DraftFile;
+  locale: Locale;
+  disabled: boolean;
+  onRetry: () => void;
+  onRemove: () => void;
+}) {
+  const t = messages[locale];
+  const failed = file.error !== undefined;
+  return (
+    <li className="file-row" data-failed={failed}>
+      <File size={18} aria-hidden="true" />
+      <div className="file-details">
+        <span className="file-name" title={file.name}>
+          {file.name}
+        </span>
+        {failed ? (
+          <small role="alert">{errorText(file.error, locale)}</small>
+        ) : file.id ? (
+          <small>{fileSize(file.size, locale)}</small>
+        ) : (
+          <progress
+            aria-label={`${t.uploading}: ${file.name}`}
+            max={Math.max(1, file.size)}
+            value={file.sentBytes}
+          />
+        )}
+      </div>
+      {failed && canRetryUpload(file.error) && (
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          disabled={disabled}
+          aria-label={`${t.retryUpload}: ${file.name}`}
+          onClick={onRetry}
+        >
+          <RotateCw size={16} aria-hidden="true" />
+        </Button>
+      )}
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        disabled={disabled}
+        aria-label={`${t.removeFile}: ${file.name}`}
+        onClick={onRemove}
+      >
+        <X size={16} aria-hidden="true" />
+      </Button>
+    </li>
   );
 }

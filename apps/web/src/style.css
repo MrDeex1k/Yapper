@@ -688,6 +688,7 @@ h1 {
 }
 .composer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   background: var(--panel);
@@ -707,6 +708,10 @@ h1 {
   line-height: 1.6;
   padding: 4px;
 }
+.composer[data-dragging="true"] {
+  background: var(--selected);
+}
+.composer[data-dragging="true"],
 .composer:focus-within {
   border-color: var(--accent);
 }
@@ -715,6 +720,134 @@ h1 {
 }
 .composer textarea::placeholder {
   color: var(--muted);
+}
+.composer-files,
+.message-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.composer-files {
+  flex-basis: 100%;
+  max-height: 30dvh;
+  overflow: auto;
+}
+.message-files {
+  align-items: start;
+  margin-block-start: 8px;
+}
+.message-files > li {
+  max-width: 100%;
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 280px;
+  max-width: 100%;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+}
+.file-row > svg {
+  flex: none;
+}
+.file-details {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 13px;
+}
+.file-details small {
+  font-size: 11px;
+}
+.file-row[data-failed="true"] small {
+  color: var(--danger);
+}
+.file-details progress {
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  margin-block: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  background: var(--selected);
+}
+.file-details progress::-webkit-progress-bar {
+  background: var(--selected);
+}
+.file-details progress::-webkit-progress-value {
+  background: var(--accent);
+}
+.file-details progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.image-preview {
+  display: block;
+  width: var(--width);
+  aspect-ratio: var(--ratio);
+  max-width: 100%;
+  min-width: 40px;
+  min-height: 40px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--panel);
+}
+.image-preview:not(:disabled) {
+  cursor: zoom-in;
+}
+.image-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.image-backdrop {
+  position: fixed;
+  z-index: 9;
+  inset: 0;
+  background: #000d;
+}
+.image-viewer {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  pointer-events: none;
+}
+.image-viewer:focus-visible {
+  outline: 0;
+}
+.image-viewer header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: max(8px, env(safe-area-inset-top)) 12px 8px 18px;
+  background: var(--navigation);
+  pointer-events: auto;
+}
+.image-viewer header .file-name {
+  flex: 1;
+}
+.image-viewer img {
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  padding: 12px;
+  object-fit: contain;
+  pointer-events: auto;
 }
 .composer-hint {
   display: flex;
