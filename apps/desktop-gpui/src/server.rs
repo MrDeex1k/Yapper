@@ -158,12 +158,36 @@ pub struct Message {
     pub author_id: String,
     pub sequence: i64,
     pub revision: i64,
+    /// Counts the edits of the text, so an edit can name the text it replaces.
+    pub body_revision: i64,
     pub nickname: String,
     pub body: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
     #[serde(default, deserialize_with = "timestamp")]
     pub created_at: Option<Timestamp>,
+}
+
+/// One emoji below a message with everyone who chose it, in the order of their choice.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub participants: Vec<Reactor>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Reactor {
+    pub id: String,
+    pub nickname: String,
+}
+
+/// Whether the participant adds a reaction or takes it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReactionChange {
+    Add,
+    Withdraw,
 }
 
 /// A new message as the live event announces it.
@@ -596,13 +620,13 @@ impl Session {
         channel_id: &str,
         message_id: &str,
         body: &str,
-        revision: i64,
+        body_revision: i64,
     ) -> Result<(), Failure> {
         self.mutate_message(
             channel_id,
             message_id,
             "edit",
-            json!({"body": body, "revision": revision}),
+            json!({"body": body, "bodyRevision": body_revision}),
         )
         .await
         .map_err(|error| match error {
@@ -614,6 +638,22 @@ impl Session {
     pub async fn delete_message(&self, channel_id: &str, message_id: &str) -> Result<(), Failure> {
         self.mutate_message(channel_id, message_id, "delete", json!({}))
             .await
+    }
+
+    pub async fn change_reaction(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        emoji: &str,
+        change: ReactionChange,
+    ) -> Result<(), Failure> {
+        self.mutate_message(
+            channel_id,
+            message_id,
+            "reactions",
+            json!({"emoji": emoji, "active": change == ReactionChange::Add}),
+        )
+        .await
     }
 
     async fn mutate_message(

@@ -35,6 +35,7 @@ mod global_key;
 mod placement;
 mod preferences;
 mod push_to_talk;
+mod reactions;
 mod staff;
 mod view;
 

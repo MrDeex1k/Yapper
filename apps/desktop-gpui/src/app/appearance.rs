@@ -48,6 +48,10 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/copy.svg"),
     ),
     (
+        "icons/ellipsis.svg",
+        include_bytes!("../../assets/icons/ellipsis.svg"),
+    ),
+    (
         "icons/hash.svg",
         include_bytes!("../../assets/icons/hash.svg"),
     ),
@@ -94,6 +98,10 @@ const ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/sliders-horizontal.svg",
         include_bytes!("../../assets/icons/sliders-horizontal.svg"),
+    ),
+    (
+        "icons/smile-plus.svg",
+        include_bytes!("../../assets/icons/smile-plus.svg"),
     ),
     (
         "icons/trash-2.svg",

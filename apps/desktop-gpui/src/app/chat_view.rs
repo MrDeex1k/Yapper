@@ -488,6 +488,7 @@ impl Yapper {
                     })),
                 )
             });
+        let header = header.children(self.reaction_button(message, chat, archived, cx));
         message_row(
             message,
             div()
@@ -509,6 +510,10 @@ impl Yapper {
                 })
                 .when(!message.attachments.is_empty(), |content| {
                     content.child(self.message_files(message, cx))
+                })
+                .when(!message.reactions.is_empty(), |content| {
+                    let own_id = &admission.membership.participant.id;
+                    content.child(self.reaction_row(message, own_id, archived, cx))
                 })
                 .when(deleting, |content| {
                     content.child(self.delete_panel(message, cx))

@@ -1,7 +1,11 @@
-use super::{Yapper, drafts::DraftFile};
+use super::{
+    Yapper,
+    drafts::DraftFile,
+    reactions::{self, ReactionPicker},
+};
 use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
 use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window, px};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -28,6 +32,9 @@ pub(super) struct Chat {
     pub(super) loading_older: bool,
     pub(super) edit: Option<Edit>,
     pub(super) delete_confirmation: Option<String>,
+    pub(super) reaction_picker: Option<ReactionPicker>,
+    /// The message and the emoji of each reaction change without an answer yet.
+    changing_reactions: HashSet<(String, String)>,
     /// Files for the next message, in the order of their addition.
     pub(super) files: Vec<DraftFile>,
     revision: Option<i64>,
@@ -37,7 +44,7 @@ pub(super) struct Chat {
 
 pub(super) struct Edit {
     pub(super) id: String,
-    revision: i64,
+    body_revision: i64,
     draft: String,
     /// The files stay with the message, so its text may become empty.
     has_files: bool,
@@ -57,7 +64,7 @@ enum Submission {
     },
     Edit {
         message_id: String,
-        revision: i64,
+        body_revision: i64,
     },
 }
 
@@ -83,6 +90,8 @@ impl Chat {
             loading_older: false,
             edit: None,
             delete_confirmation: None,
+            reaction_picker: None,
+            changing_reactions: HashSet::new(),
             files: Vec::new(),
             revision: None,
             retry: None,
@@ -110,7 +119,7 @@ impl Chat {
         if let Some(edit) = &self.edit {
             return Submission::Edit {
                 message_id: edit.id.clone(),
-                revision: edit.revision,
+                body_revision: edit.body_revision,
             };
         }
 
@@ -567,7 +576,7 @@ impl Yapper {
         chat.send_error = None;
         chat.edit = Some(Edit {
             id: id.to_owned(),
-            revision: message.revision,
+            body_revision: message.body_revision,
             draft,
             has_files: !message.attachments.is_empty(),
         });
@@ -611,6 +620,66 @@ impl Yapper {
             .runtime
             .spawn(async move { session.delete_message(&channel_id, &message_id).await });
         Self::track_chat_action(chat, request, cx);
+    }
+
+    /// Adds the reaction of this participant to a message, or withdraws it.
+    pub(super) fn toggle_reaction(
+        &mut self,
+        message_id: &str,
+        emoji: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(chat), Some(admission)) = (&mut self.chat, &self.admission) else {
+            return;
+        };
+        let Some(message) = chat
+            .messages
+            .iter()
+            .flatten()
+            .find(|message| message.id == message_id)
+        else {
+            return;
+        };
+        let change = reactions::next_change(message, emoji, &admission.membership.participant.id);
+        let key = (message_id.to_owned(), emoji.to_owned());
+        // The second click would repeat the first one, because the message is still the old one.
+        if !chat.changing_reactions.insert(key.clone()) {
+            return;
+        }
+        let session = admission.session.clone();
+        let channel_id = chat.channel_id.clone();
+        let generation = chat.generation;
+        let origin = channel_id.clone();
+        let (message_id, emoji) = key.clone();
+        let request = self.runtime.spawn(async move {
+            session
+                .change_reaction(&channel_id, &message_id, &emoji, change)
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = request.await.unwrap_or(Err(Failure::Network));
+            let _ = this.update(cx, |app, cx| {
+                if let Some(chat) = app
+                    .chat
+                    .iter_mut()
+                    .chain(app.inactive_chats.values_mut())
+                    .find(|chat| chat.generation == generation)
+                {
+                    chat.changing_reactions.remove(&key);
+                }
+                if record_chat_action_result(
+                    app.chat.as_mut(),
+                    &mut app.inactive_chats,
+                    &origin,
+                    generation,
+                    result,
+                ) {
+                    app.chat_refresh.notify_one();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn moderate_participant(
@@ -746,9 +815,9 @@ impl Yapper {
                     .map(Some),
                 Submission::Edit {
                     message_id,
-                    revision,
+                    body_revision,
                 } => session
-                    .edit_message(&channel, &message_id, &body, revision)
+                    .edit_message(&channel, &message_id, &body, body_revision)
                     .await
                     .map(|()| None),
             }
@@ -808,9 +877,11 @@ mod tests {
             author_id: "author".to_owned(),
             sequence,
             revision,
+            body_revision: 0,
             nickname: "Ada".to_owned(),
             body: "text".to_owned(),
             attachments: Vec::new(),
+            reactions: Vec::new(),
             created_at: None,
         }
     }
@@ -911,13 +982,13 @@ mod tests {
 
         chat.edit = Some(Edit {
             id: "message-to-edit".to_owned(),
-            revision: 5,
+            body_revision: 5,
             draft: "unsent draft".to_owned(),
             has_files: false,
         });
         assert!(matches!(
             chat.begin_submission("edited body"),
-            Submission::Edit { message_id, revision: 5 } if message_id == "message-to-edit"
+            Submission::Edit { message_id, body_revision: 5 } if message_id == "message-to-edit"
         ));
         assert_eq!(chat.finish_submission(Err(Failure::Network), true), None);
         assert!(chat.edit.is_some());
@@ -1016,7 +1087,7 @@ mod tests {
         for has_files in [false, true] {
             chat.edit = Some(Edit {
                 id: "message-to-edit".to_owned(),
-                revision: 5,
+                body_revision: 5,
                 draft: String::new(),
                 has_files,
             });
