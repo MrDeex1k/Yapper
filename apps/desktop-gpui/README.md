@@ -82,4 +82,6 @@ This exercises guest admission, credential restoration when a store is available
 
 See the [desktop acceptance record](../../docs/evidence/stage-4-desktop.md) and [Stage 7.5 verification](../../docs/evidence/stage-7-5-verification.md) for platform coverage.
 
+The Inter 4.001 fonts in `assets/fonts` are modified: their character maps no longer contain the heart ❤ (U+2764). Inter draws it in one color, so without the entry the heart comes from the emoji font of the system. Repeat this change when you update the fonts.
+
 The GPUI 0.3.0 dependency graph no longer includes the older `xattr` dependency that required a `libc` compatibility pin. Keep the committed lockfile when building.
