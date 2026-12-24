@@ -217,3 +217,20 @@ func (s *Store) ForgetAttachments(ctx context.Context, ids []string) error {
 	_, err := s.Pool.Exec(ctx, "DELETE FROM attachments WHERE id=ANY($1::uuid[]) AND deleted_at IS NOT NULL", ids)
 	return err
 }
+
+// ArchivedAttachment identifies a stored file and its content for a backup.
+type ArchivedAttachment struct {
+	ID     string `json:"id"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// StoredAttachments lists every file whose content belongs in a backup.
+func (s *Store) StoredAttachments(ctx context.Context) ([]ArchivedAttachment, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT id::text,size,encode(sha256,'hex') FROM attachments
+		WHERE uploaded_at IS NOT NULL AND deleted_at IS NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[ArchivedAttachment])
+}

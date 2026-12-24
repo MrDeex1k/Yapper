@@ -1,0 +1,4 @@
+# Used by scripts/operations.ts when files pass through the output of a server container.
+services:
+  server:
+    logging: !override { driver: none }

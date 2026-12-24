@@ -1,6 +1,6 @@
 # Installation and operations
 
-`compose.yaml` provides Caddy, Go, AUTH, PostgreSQL, and LiveKit. Use `compose.smoke.yaml` only for loopback HTTP testing. Backup, restore, update, and diagnostics were rehearsed locally; media over a public network and acceptance on a deployment host remain open. See the [Stage 3 record](evidence/stage-3-automated.md).
+`compose.yaml` provides Caddy, Go, AUTH, PostgreSQL, LiveKit, and RustFS. Use `compose.smoke.yaml` only for loopback HTTP testing. Backup, restore, update, and diagnostics were rehearsed locally; media over a public network and acceptance on a deployment host remain open. See the [Stage 3 record](evidence/stage-3-automated.md).
 
 The base Compose configuration requires `YAPPER_DOMAIN` (trusted public domain), `YAPPER_PUBLIC_IP` (advertised media address), and the distinct secrets/database settings in `.env.example`. Ingress uses TCP 80/443; media uses TCP 7881 and UDP 7882. Internal signaling port 7880 must remain private so clients cannot bypass Go admission/revocation. The optional [TURN overlay](#turntls-on-one-public-ipv4-address) adds restrictive-network fallback. Generated development settings are not a production installation procedure.
 
@@ -60,9 +60,24 @@ Use a Linux host with Docker and Compose 2.24.4 or newer. Build for the host arc
 3. Run `docker compose --env-file .env up -d --build --wait`. PostgreSQL creates two separate databases and roles. Compose runs each service migration before starting its dependent service. Open the configured HTTPS origin and supply the one-time setup token locally. A configured installation rejects reuse of that token.
 4. Check `GET /api/v1/health` through the trusted HTTPS origin. Sign in, join as a guest, send a message, and verify voice and any configured TURN path with a real client. Use the diagnostics command below to check dependent services.
 
-Each container has a memory limit: 1 GiB for PostgreSQL and LiveKit, 512 MiB for Go and AUTH, and 256 MiB for the ingress. The [20-person rehearsal](evidence/stage-3-automated.md) peaked at about 330 MiB in all containers together. Set the `YAPPER_*_MEMORY` values from the environment template to raise a limit.
+Each container has a memory limit: 1 GiB for PostgreSQL and LiveKit, 512 MiB for Go, AUTH, and RustFS, and 256 MiB for the ingress. The [20-person rehearsal](evidence/stage-3-automated.md), which predates RustFS, peaked at about 330 MiB in all containers together. Set the `YAPPER_*_MEMORY` values from the environment template to raise a limit.
 
 Set `YAPPER_AUTH_IMAGE`, `YAPPER_SERVER_IMAGE`, and `YAPPER_INGRESS_IMAGE` to release-specific references and retain the corresponding images or reproducible source. Record the installed source revision and all image IDs. The Web client is served by the same installation.
+
+### Attachment storage
+
+RustFS keeps the files of messages in the `rustfs-data` volume. It has no published port. Only Go talks to it, with `S3_ACCESS_KEY` and `S3_SECRET_KEY` from the environment file. The owner sets the space for files in the server settings. The default is 5 GB, and 0 turns uploads off. Leave room for that amount on the Docker disk, and again wherever backups are kept. Chat and voice keep working while the file store is down.
+
+To use Amazon S3 or a similar service instead of RustFS, add `-f compose.external-s3.yaml` as the last file and pass `--external-s3` to every operator command. Set these values:
+
+| Variable                         | Value                                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------- |
+| `YAPPER_S3_ENDPOINT`             | HTTPS origin of the service, for example `https://s3.eu-central-1.amazonaws.com`       |
+| `YAPPER_S3_REGION`               | Region of the bucket                                                                   |
+| `YAPPER_S3_BUCKET`               | A private bucket for this installation only. Go creates it when the key pair allows it |
+| `S3_ACCESS_KEY`, `S3_SECRET_KEY` | A key pair that can list the bucket and read, write, and delete its objects            |
+
+Choose the store before people send files. The operator script does not move files between stores.
 
 ## Post-quantum transport
 
@@ -96,13 +111,13 @@ node scripts/operations.ts restore --project yapper-restore /protected/yapper-ba
 
 Announce downtime first. The operator script takes deployment values from the selected environment file. Before stopping services, it compares the resolved values and image references with the installed containers and rejects mismatches without printing values. Finish any active migration and stop direct writers before the maintenance window. Run Compose updates and operator mutations serially from one operator account per project, and check for active commands before clearing a stale host operator lock.
 
-Backup pauses the running application, AUTH, ingress and media services while both databases are dumped. Normally it resumes those services before computing archive checksums. With `--leave-stopped`, it keeps them stopped after writing a complete archive. On failure or interruption with SIGINT or SIGTERM, it attempts to resume the services it paused. Check `docker compose ps` after an interrupted maintenance operation. The protected archive includes both custom-format dumps, the environment, Compose files, image inventory, and a SHA-256 manifest. The AUTH dump and its original secret preserve signing and login material. The TURN profile includes its certificate and key. Caddy can reacquire managed HTTPS certificates on the restored host.
+Backup pauses the running application, AUTH, ingress and media services while both databases are dumped and new attachments are copied. Normally it resumes those services before computing archive checksums. With `--leave-stopped`, it keeps them stopped after writing a complete archive. On failure or interruption with SIGINT or SIGTERM, it attempts to resume the services it paused. Check `docker compose ps` after an interrupted maintenance operation. The protected archive includes both custom-format dumps, the environment, Compose files, image inventory, and a SHA-256 manifest. The AUTH dump and its original secret preserve signing and login material. The TURN profile includes its certificate and key. Caddy can reacquire managed HTTPS certificates on the restored host.
 
 `--online` keeps every service running, so nobody loses a call or a connection. Each dump is consistent on its own, but the two databases are dumped one after another: the application first, AUTH second. An account created in between is therefore only unused after a restore. A password changed or an account removed in between has its later state. Anything sent after a dump started is not in the archive. Use the default, coordinated mode before an update or a move to another host. `--online` and `--leave-stopped` exclude each other.
 
 Only accept an archive from protected operator storage. Checksums detect corruption. Keep backup copies off the host, restrict their access, and expire them under the installation's retention policy, including copies containing expired chat history. Keep the archive out of version control.
 
-Restore validates the checksums and Compose configuration before provisioning a separate, empty project. On the destination, check out the source used for backup, retain the recorded images, and restore any TURN certificate files to the directory referenced in the archived environment. If import is interrupted, investigate and use a fresh destination project. The command leaves application services stopped until both databases are present. To resume on the clean destination, start the matching images using the archived environment and verify owner login, the prior guest identity, message history, roles, and voice admission.
+Restore validates the checksums and Compose configuration before provisioning a separate, empty project. On the destination, check out the source used for backup, retain the recorded images, and restore any TURN certificate files to the directory referenced in the archived environment. If import is interrupted, investigate and use a fresh destination project. The command leaves application services stopped until both databases are present. To resume on the clean destination, start the matching images using the archived environment and verify owner login, the prior guest identity, message history, an attachment, roles, and voice admission.
 
 Use a pinned `age` release with hybrid recipient support (1.3 or later) for off-host copies. Generate a hybrid identity on a protected recovery system with `age-keygen -pq` and transfer its public `age1pq1…` recipient to the backup host. A backup with `--recipient` writes only encrypted files to its destination. It uses a private staging directory alongside that destination, so use a protected local filesystem and upload the completed ciphertext directory after a successful exit. The staging directory can survive an abrupt host or process failure. Review and remove any abandoned staging directory before transferring files.
 
@@ -114,9 +129,26 @@ node scripts/operations.ts restore --project yapper-restore /protected/restored-
 
 Pass the same overlay flags to backup, unseal, and restore. Unseal validates decrypted checksums before returning a directory usable by restore. Accept encrypted archives from authenticated operator storage and retain access to old identities until their backups expire. Keep decrypted recovery material on a protected filesystem and remove it after the recovered installation has been configured.
 
+### Attachments in a backup
+
+A backup copies files through the S3 API, so it works the same with RustFS and an external service. `attachments.json` lists each file with its size and SHA-256 digest, and the files are in `attachments/`.
+
+- A file that the newest backup of the project in the same parent directory already has becomes a hard link. It takes disk space once, and deleting one backup does not affect the others. Use a tool that preserves hard links to copy several backups at once, such as `rsync -H`. Otherwise each copy is complete and takes its full size.
+- An encrypted backup always holds every file, in `attachments.tar.age`. Plaintext files are not written to the staging directory.
+- A file that is deleted while an online backup runs can be missing from the copy. The backup reports the number of missing files. After a restore, their messages show them as unavailable.
+- A stored file that no longer matches its digest ends the backup with an error that names the attachment. The older backups stay in place. Restore that object from one of them, or delete its message.
+
+Restore copies the files after the databases and accepts only an empty bucket, because two installations must never share one. An external bucket usually still holds the files of the old installation, so name a new one:
+
+```sh
+node scripts/operations.ts restore --external-s3 --bucket yapper-restored --project yapper-restore /protected/yapper-backup
+```
+
+Then set `YAPPER_S3_BUCKET` to the same name in the archived environment file before you start the services.
+
 ### Scheduled backups
 
-`scheduled-backup` writes a new `<project>-<UTC timestamp>` archive to an existing directory and then removes its own oldest archives beyond `--keep` (default 14). It leaves other directories and incomplete archives alone. A failed run deletes its partial copy and keeps every older archive. All `backup` rules apply, including `--recipient` and the overlay flags. With `--online`, as in the provided unit, the services keep running. Without it, they stop while both databases are dumped.
+`scheduled-backup` writes a new `<project>-<UTC timestamp>` archive to an existing directory and then removes its own oldest archives beyond `--keep` (default 14). It leaves other directories and incomplete archives alone. A failed run deletes its partial copy and keeps every older archive. All `backup` rules apply, including `--recipient` and the overlay flags. With `--online`, as in the provided unit, the services keep running. Without it, they stop while both databases are dumped and new attachments are copied.
 
 ```sh
 node scripts/operations.ts scheduled-backup --online --project yapper --env-file .env --keep 14 /var/backups/yapper
@@ -169,7 +201,7 @@ Signing keys rotate lazily on token issuance after a 30-day lifetime. AUTH publi
 
 ## Diagnostics and request limits
 
-Run `node scripts/operations.ts diagnostics --project yapper --env-file .env` on the host. A temporary probe uses the installed AUTH image on the private network and queries Go, AUTH and LiveKit independently. The structured output contains Compose service state and image references, application database readiness, AUTH readiness, LiveKit reachability, active event streams, unrevoked voice grants, database size and pool use, and the number, failures and total duration of requests since the application started. `requestMs / requests` gives the average duration. Save the output privately and review it before sharing. The export omits raw logs and credentials.
+Run `node scripts/operations.ts diagnostics --project yapper --env-file .env` on the host. A temporary probe uses the installed AUTH image on the private network and queries Go, AUTH and LiveKit independently. The structured output contains Compose service state and image references, application database readiness, AUTH readiness, LiveKit and file store reachability, active event streams, unrevoked voice grants, database size and pool use, and the number, failures and total duration of requests since the application started. `requestMs / requests` gives the average duration. Save the output privately and review it before sharing. The export omits raw logs and credentials.
 
 ### Installation check
 
@@ -179,7 +211,7 @@ Run `node scripts/operations.ts diagnostics --project yapper --env-file .env` on
 node scripts/operations.ts check --project yapper --env-file .env /var/backups/yapper
 ```
 
-It reports a stopped or unhealthy service, an application that cannot reach its database, AUTH, or LiveKit, a public, TURN, or internal certificate that expires within 14 days, less than 2 GiB of free disk space or less than both 10% and 20 GiB, and a newest backup older than `--max-backup-age` hours (default 26). Service, readiness, and certificate checks are skipped while another operator command holds the lock, and the output says so instead of reporting that all checks passed. A lock older than one hour is reported.
+It reports a stopped or unhealthy service, an application that cannot reach its database, AUTH, LiveKit, or the file store, a public, TURN, or internal certificate that expires within 14 days, less than 2 GiB of free disk space or less than both 10% and 20 GiB, and a newest backup older than `--max-backup-age` hours (default 26). Service, storage, readiness, and certificate checks are skipped while another operator command holds the lock, and the output says so instead of reporting that all checks passed. A lock older than one hour is reported.
 
 Set `YAPPER_ALERT_URL` in the process environment to receive a plain-text `POST` when the set of problems changes, once a day while it stays the same, and once when all checks pass again. A problem found before maintenance stays open until its check runs again, so a skipped check never counts as passed. The state file is kept in `STATE_DIRECTORY` or the temporary directory. The message names the project and the problems and carries no credentials. This check runs on the same host and cannot report that the host itself is down, so add an external probe of `GET /api/v1/health` if that matters.
 

@@ -81,6 +81,11 @@ func run() error {
 	if files != nil {
 		defer files.Close()
 	}
+	if len(os.Args) > 1 && os.Args[1] == "attachments" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return attachmentArchive(ctx, os.Args[2:], os.Stdin, os.Stdout, store, files)
+	}
 	expires, err := time.Parse(time.RFC3339, os.Getenv("SETUP_TOKEN_EXPIRES_AT"))
 	if err != nil {
 		return errors.New("invalid setup token expiry")
