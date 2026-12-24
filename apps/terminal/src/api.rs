@@ -163,6 +163,20 @@ pub(crate) struct Attachment {
     pub size: u64,
 }
 
+/// Someone who reacted to a message.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Reactor {
+    pub id: Uuid,
+    pub nickname: String,
+}
+
+/// An emoji under a message with everyone who chose it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Reaction {
+    pub emoji: String,
+    pub participants: Vec<Reactor>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Message {
     pub id: Uuid,
@@ -176,6 +190,8 @@ pub(crate) struct Message {
     pub created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
 }
 
 /// A new message as the live event announces it.

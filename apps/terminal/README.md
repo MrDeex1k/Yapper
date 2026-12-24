@@ -63,6 +63,10 @@ The line below the list is the folder for saved files. It starts with your downl
 
 This client does not send files or show pictures. Use another Yapper client for that.
 
+### Reactions
+
+Reactions appear below a message with the names of the people who chose them. An emoji names three people and counts the others, such as `+2`. Your own reactions use the accent color. This client does not add or withdraw reactions. Use another Yapper client for that.
+
 ### Voice settings
 
 F9 lists the microphones, the speakers, and the people in the call. Changes apply at once and are saved in `settings.json`. You can mute a person for yourself only. The LiveKit SDK for Rust has no volume control for one person, and terminals do not report key releases reliably, so per-person volume and push-to-talk are not available here.

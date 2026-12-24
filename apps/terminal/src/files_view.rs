@@ -304,6 +304,7 @@ mod tests {
                     size: 1,
                 })
                 .collect(),
+            reactions: Vec::new(),
         }
     }
 

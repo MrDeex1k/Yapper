@@ -332,6 +332,11 @@ mod tests {
                     };
                     assert_eq!(message.message.nickname, "Zażółć");
                     assert_eq!(message.message.revision, 57);
+                    let [reaction] = message.message.reactions.as_slice() else {
+                        panic!("{kind} has other reactions: {message:?}");
+                    };
+                    assert_eq!(reaction.emoji, "❤️");
+                    assert_eq!(reaction.participants[0].nickname, "Zażółć");
                     assert_eq!(message.previous_revision, 55);
                     created += 1;
                 }
