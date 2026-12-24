@@ -23,6 +23,51 @@ enum CommunitySmoke {
         }
     }
 
+    /// Sends an image and a larger file without text, reads both as another person and deletes them.
+    static func files(_ author: CommunityClient, _ reader: CommunityClient) async throws {
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
+        let large = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) })
+        let chosen = [("pixel.png", png), ("raport ż.bin", large)]
+        let picked = chosen.map { PickedFile(name: $0.0, size: Int64($0.1.count)) }
+        guard author.addFiles(chosen: picked + picked + picked).count == maxFiles, author.state.error == "tooManyFiles"
+        else { throw Failure(step: "at most four files") }
+        for file in author.state.files { author.removeFile(key: file.key) }
+        let huge = author.addFiles(chosen: [PickedFile(name: "huge.iso", size: maxFileBytes + 1), PickedFile(name: "gone.txt", size: 1)])
+        author.failFile(key: huge[1])
+        guard author.state.files.map(\.error) == ["attachment_too_large", "fileUnreadable"], !canSend("text", author.state.files)
+        else { throw Failure(step: "unusable files block sending") }
+        for key in huge { author.removeFile(key: key) }
+
+        for (key, file) in zip(author.addFiles(chosen: picked), chosen) {
+            let path = author.newLocalFile()
+            try file.1.write(to: URL(filePath: path))
+            author.provideFile(key: key, path: path)
+        }
+        try await wait("uploaded files") { canSend("", author.state.files) }
+        author.send(body: "") { _ in }
+        try await wait("peer received files") { reader.state.messages?.last?.attachments.map(\.name) == chosen.map(\.0) && !author.state.sending }
+        guard author.state.files.isEmpty, let message = reader.state.messages?.last, message.body.isEmpty,
+              message.attachments[0].image?.width == 1, message.attachments[1].image == nil else { throw Failure(step: "file details") }
+
+        guard let shown = try await reader.image(attachment: message.attachments[0]),
+              FileManager.default.fileExists(atPath: shown) else { throw Failure(step: "image content") }
+        var saved: String?
+        reader.download(attachment: message.attachments[1]) { saved = $0 }
+        guard reader.state.received(message.attachments[1].id) == 0 else { throw Failure(step: "download progress") }
+        try await wait("downloaded file") { reader.state.downloads.isEmpty }
+        guard let saved, URL(filePath: saved).lastPathComponent == chosen[1].0, try Data(contentsOf: URL(filePath: saved)) == large
+        else { throw Failure(step: "downloaded content") }
+        reader.removeDownload(path: saved)
+        guard !FileManager.default.fileExists(atPath: saved) else { throw Failure(step: "temporary copy removed") }
+
+        guard let own = author.state.messages?.last(where: { $0.id == message.id }) else { throw Failure(step: "own files") }
+        author.delete(message: own)
+        try await wait("peer received deletion of files") { reader.state.messages?.contains { $0.id == own.id } == false && !author.state.busy }
+        reader.download(attachment: message.attachments[1]) { _ in }
+        try await wait("deleted file refused") { reader.state.downloads.isEmpty }
+        guard reader.state.error != nil else { throw Failure(step: "deleted file refused") }
+    }
+
     static func main() async throws {
         guard CommandLine.arguments.count >= 2,
               let url = URL(string: CommandLine.arguments[1]), ["127.0.0.1", "localhost"].contains(url.host)
@@ -45,9 +90,19 @@ enum CommunitySmoke {
         microphone.update(enabled: false)
         guard !microphone.resume(now: 1) else { throw Failure(step: "A mute during the gap stays") }
 
+        guard fileSize(1023, "en") == "1023 B", fileSize(1536, "pl") == "1,5 KB", fileSize(maxFileBytes, "en") == "100 MB",
+              storageLimit("0,5") == 1 << 29, storageLimit("0") == 0, storageLimit("-1") == nil, storageLimit("five") == nil,
+              !canSend(" ", []) else { throw Failure(step: "File sizes and limits") }
+
+        let folder = URL.temporaryDirectory.appending(path: "yapper-smoke-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Each client empties its cache directory when it starts.
+        func client(_ store: SmokeStore, _ cache: String) -> CommunityClient {
+            CommunityClient(store: store, debugLoopback: true, cacheDirectory: folder.appending(path: cache).path(percentEncoded: false))
+        }
         let store = SmokeStore()
-        let author = CommunityClient(store: store, debugLoopback: true)
-        let reader = CommunityClient(store: SmokeStore(), debugLoopback: true)
+        let author = client(store, "author")
+        let reader = client(SmokeStore(), "reader")
         let suffix = String(UUID().uuidString.prefix(8))
         for (index, client) in [author, reader].enumerated() {
             client.connect(address: url.absoluteString)
@@ -76,11 +131,12 @@ enum CommunitySmoke {
         try await wait("peer received edit") { reader.state.messages?.contains { $0.id == original.id && $0.body == text + " edited" } == true && !author.state.busy }
         author.delete(message: original)
         try await wait("peer received deletion") { reader.state.messages?.contains { $0.id == original.id } == false && !author.state.busy }
+        try await files(author, reader)
         let identity = author.state.membership?.participant.id
         author.networkAvailable()
         guard !author.state.connected else { throw Failure(step: "new network replaces the connection") }
         try await wait("events after a network change") { author.state.connected }
-        let restarted = CommunityClient(store: store, debugLoopback: true)
+        let restarted = client(store, "restarted")
         restarted.resume()
         try await wait("last server opened with the same identity") { restarted.state.membership?.participant.id == identity && restarted.state.connected && !restarted.state.busy }
         restarted.switchServer()
@@ -99,6 +155,6 @@ enum CommunitySmoke {
         }
         author.switchServer()
         reader.switchServer()
-        print("Passed origin, message validation, two guest admissions, live create/edit/delete, drafts, channel memory, reconnection, and session restoration.")
+        print("Passed origin, message validation, two guest admissions, live create/edit/delete, files and images, drafts, channel memory, reconnection, and session restoration.")
     }
 }

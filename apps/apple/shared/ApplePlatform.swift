@@ -7,9 +7,26 @@ typealias CommunityClient = MobileClient
 typealias CommunityState = MobileState
 typealias CredentialStore = DeviceStore
 
+let maxFileBytes = AttachmentsKt.MAX_FILE_BYTES
+
 func appleText(_ language: String, _ key: String) -> String { CopyKt.mobileText(locale: language, key: key) }
 func validChatMessage(_ body: String) -> Bool { PendingSendsKt.validMessage(body: body) }
 func chatMessageLength(_ body: String) -> Int32 { PendingSendsKt.messageLength(body: body) }
+func canSend(_ body: String, _ files: [DraftFile]) -> Bool { AttachmentsKt.canSend(body: body, files: files) }
+func canSaveEdit(_ message: Message, _ body: String) -> Bool { AttachmentsKt.canSaveEdit(message: message, body: body) }
+func fileSize(_ bytes: Int64, _ language: String) -> String { AttachmentsKt.fileSize(bytes: bytes, locale: language) }
 func staffSectionsForRole(_ role: String) -> [String] { StaffKt.staffSections(role: role) }
 func appleBool(_ value: KotlinBoolean) -> Bool { value.boolValue }
+
+extension MobileClient {
+    // Objective-C reserves names that start with "new", so Kotlin exports this one with a prefix.
+    func newLocalFile() -> String { doNewLocalFile() }
+}
+
+extension Attachment: @retroactive Identifiable {}
+
+extension MobileState {
+    /// The bytes that a running download has received.
+    func received(_ id: String) -> Int64? { downloads[id]?.int64Value }
+}
 #endif

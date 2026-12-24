@@ -66,7 +66,7 @@ struct StaffSettings: View {
                                 let field = pending.fields[index]
                                 if field.kind != "hidden" {
                                     Field(label: t(field.label), value: $inputs[index], protected: field.kind == "password",
-                                          keyboard: field.kind == "number" ? .numberPad : .default)
+                                          keyboard: field.kind == "number" ? .numberPad : field.kind == "decimal" ? .decimalPad : .default)
                                 }
                             }
                             if pending.key == "deleteChannel" || pending.key == "archiveChannel" {

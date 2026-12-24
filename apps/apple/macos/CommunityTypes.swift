@@ -24,6 +24,7 @@ struct Message: Decodable {
     let id, authorId, nickname, body, createdAt: String
     let sequence, revision: Int64
     let editedAt: String?
+    let attachments: [Attachment]
 }
 struct SavedServer: Codable { let name, origin: String }
 struct VoiceGrant: Decodable {
@@ -58,6 +59,10 @@ struct CommunityState {
     var sending = false
     var loadingOlder = false
     var joiningVoice = false
+    /// Files of the message being written in the open channel.
+    var files: [DraftFile] = []
+    /// Received bytes of the running downloads by file.
+    var downloads: [String: Int64] = [:]
     var error: String?
 }
 

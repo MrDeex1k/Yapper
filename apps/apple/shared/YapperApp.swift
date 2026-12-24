@@ -51,7 +51,7 @@ struct YapperApp: App {
 #if os(iOS)
 typealias EntryKeyboard = UIKeyboardType
 #else
-enum EntryKeyboard { case `default`, URL, numberPad }
+enum EntryKeyboard { case `default`, URL, numberPad, decimalPad }
 #endif
 
 struct Field: View {

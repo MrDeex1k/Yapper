@@ -11,15 +11,20 @@ struct ServiceError: Error {
 }
 
 final class CommunityTransport: NSObject, URLSessionTaskDelegate {
-    private(set) lazy var http: URLSession = {
+    private(set) lazy var http = session(silence: 12)
+    /// Files take long, so only a transfer that stops moving fails soon.
+    private lazy var files = session(silence: 30, total: 2 * 60 * 60)
+
+    private func session(silence: TimeInterval, total: TimeInterval? = nil) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 12
+        configuration.timeoutIntervalForRequest = silence
+        if let total { configuration.timeoutIntervalForResource = total }
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-    }()
+    }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -43,29 +48,58 @@ final class CommunityTransport: NSObject, URLSessionTaskDelegate {
         return url.absoluteString
     }
 
-    func exchange(_ origin: String, _ path: String, body: [String: Any]? = nil, method: String? = nil,
-                  cookie: String? = nil, bearer: String? = nil) async throws -> (Data, HTTPURLResponse) {
+    private func request(_ origin: String, _ path: String, method: String, cookie: String?, bearer: String?) throws -> URLRequest {
         guard let resource = URLComponents(string: path), resource.path.hasPrefix("/api/"),
               !resource.path.contains(".."), resource.fragment == nil,
               let url = URL(string: origin + path) else {
             throw ServiceError("invalid_request")
         }
         var request = URLRequest(url: url)
-        request.httpMethod = method ?? (body == nil ? "GET" : "POST")
+        request.httpMethod = method
         request.setValue(origin, forHTTPHeaderField: "Origin")
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
         if let bearer { request.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization") }
+        return request
+    }
+
+    @discardableResult
+    private func accepted(_ response: URLResponse, _ data: @autoclosure () -> Data) throws -> HTTPURLResponse {
+        guard let response = response as? HTTPURLResponse else { throw ServiceError("network_error") }
+        guard (200..<300).contains(response.statusCode) else {
+            struct Failure: Decodable { let code: String }
+            throw ServiceError((try? JSONDecoder().decode(Failure.self, from: data()).code) ?? "service_unavailable", status: response.statusCode)
+        }
+        return response
+    }
+
+    func exchange(_ origin: String, _ path: String, body: [String: Any]? = nil, method: String? = nil,
+                  cookie: String? = nil, bearer: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        var request = try request(origin, path, method: method ?? (body == nil ? "GET" : "POST"), cookie: cookie, bearer: bearer)
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await http.data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw ServiceError("network_error") }
-        guard (200..<300).contains(response.statusCode) else {
-            struct Failure: Decodable { let code: String }
-            throw ServiceError((try? JSONDecoder().decode(Failure.self, from: data).code) ?? "service_unavailable", status: response.statusCode)
-        }
-        return (data, response)
+        return (data, try accepted(response, data))
+    }
+
+    func upload(_ origin: String, _ path: String, file: String, size: Int64, cookie: String, bearer: String?,
+                progress: @escaping @MainActor (Int64) -> Void) async throws {
+        let request = try request(origin, path, method: "PUT", cookie: cookie, bearer: bearer)
+        let transfer = FileTransfer(size: size, bytes: \.countOfBytesSent, progress: progress)
+        let (data, response) = try await files.upload(for: request, fromFile: URL(filePath: file), delegate: transfer)
+        try accepted(response, data)
+    }
+
+    func download(_ origin: String, _ path: String, to file: String, size: Int64, cookie: String, bearer: String?,
+                  progress: @escaping @MainActor (Int64) -> Void) async throws {
+        let request = try request(origin, path, method: "GET", cookie: cookie, bearer: bearer)
+        let transfer = FileTransfer(size: size, bytes: \.countOfBytesReceived, progress: progress)
+        let (received, response) = try await files.download(for: request, delegate: transfer)
+        defer { try? FileManager.default.removeItem(at: received) }
+        try accepted(response, (try? Data(contentsOf: received)) ?? Data())
+        do { try FileManager.default.moveItem(at: received, to: URL(filePath: file)) }
+        catch { throw ServiceError("fileNotSaved") }
     }
 
     func events(origin: String, ticket: String) throws -> URLSessionWebSocketTask {

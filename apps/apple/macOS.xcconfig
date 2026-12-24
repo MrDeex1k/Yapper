@@ -14,6 +14,8 @@ ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES
 // WebRTC binds ephemeral local sockets for ICE connectivity checks.
 ENABLE_INCOMING_NETWORK_CONNECTIONS = YES
 ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES
+// Files that the person picks for a message, and folders for saved ones.
+ENABLE_USER_SELECTED_FILES = readwrite
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.social-networking
 INFOPLIST_KEY_NSMicrophoneUsageDescription = Yapper uses your microphone when you unmute in a voice channel.

@@ -16,10 +16,24 @@ struct StaffResult { var value: String?; var error: String? }
 
 func staffSectionsForRole(_ role: String) -> [String] {
     switch role {
-    case "owner": return ["admissionSettings", "manageChannels", "membersAndRoles", "participants", "moderationLog"]
+    case "owner": return ["admissionSettings", "fileStorage", "manageChannels", "membersAndRoles", "participants", "moderationLog"]
     case "moderator": return ["manageChannels", "participants", "moderationLog"]
     default: return []
     }
+}
+
+private let gigabyte = Double(1024 * 1024 * 1024)
+
+private func gigabytes(_ bytes: Int64, _ language: String) -> String {
+    let value = Double(bytes) / gigabyte
+    let text = value == value.rounded() ? String(Int64(value)) : String(value)
+    return language == "pl" ? text.replacing(".", with: ",") : text
+}
+
+/// Bytes for a number of GB as people write it in either language.
+func storageLimit(_ gigabytes: String) -> Int64? {
+    guard let value = Double(gigabytes.replacing(",", with: ".")), (0...1024 * 1024).contains(value) else { return nil }
+    return Int64((value * gigabyte).rounded())
 }
 
 extension CommunityClient {
@@ -114,6 +128,12 @@ extension CommunityClient {
                     items += try JSONDecoder().decode(Catalog.self, from: data).invitations.map {
                         StaffItem(title: t("invitation"), detail: $0.createdAt, actions: $0.revoked ? [] : [option("revoke", "revokeInvite", $0.id)])
                     }
+                case "fileStorage":
+                    struct Storage: Decodable { let limitBytes, usedBytes: Int64 }
+                    let storage = try await JSONDecoder().decode(Storage.self, from: request("/api/v1/attachment-storage"))
+                    items = [StaffItem(title: "\(t("fileStorageUsed")): \(fileSize(storage.usedBytes, locale)) / \(fileSize(storage.limitBytes, locale))",
+                                       detail: t("fileStorageHint"), actions: [
+                        option("edit", "fileStorage", "", [StaffField(label: "fileStorageLimit", value: gigabytes(storage.limitBytes, locale), kind: "decimal")])])]
                 case "participants", "membersAndRoles":
                     struct Person: Decodable { let id, nickname, role: String; let banned, canBlockIp, ipBlocked, micMuted, registered: Bool }
                     struct Page: Decodable { let members: [Person]; let next: String? }
@@ -183,6 +203,9 @@ extension CommunityClient {
         case "retention":
             guard let days = Int(value), (0...36500).contains(days) else { completion(StaffResult(error: "invalid_request")); return }
             path = "message-retention"; body["days"] = days
+        case "fileStorage":
+            guard let limit = storageLimit(value) else { completion(StaffResult(error: "fileStorageInvalid")); return }
+            path = "attachment-storage"; body["limitBytes"] = limit
         case "provisionModerator", "resetPassword":
             // Spaces belong to the password, so it is sent exactly as entered.
             let password = values.last ?? ""
