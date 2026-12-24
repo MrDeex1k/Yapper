@@ -503,9 +503,12 @@ if (process.argv.includes("--verify-persistence")) {
   );
   expect(history.data.messages.length, 1, "restored history");
   expect(history.data.messages[0]?.attachments[0]?.id, saved.file, "restored attachment");
+  const [reaction] = history.data.messages[0]!.reactions;
+  expect(reaction?.emoji, "❤️", "restored reaction");
+  expect(reaction?.participants[1]?.id, saved.guest.id, "restored reaction order");
   const file = await transfer(saved.file, saved.guest.cookie);
   assert(file.bytes.equals(document), "The restored file differs");
-  console.info("PASS: guest identity, committed message and its file survived.");
+  console.info("PASS: guest identity, committed message, its file and its reactions survived.");
   if (process.argv.includes("--verify-internal-tls")) verifyInternalTls();
   process.exit(0);
 }
@@ -760,6 +763,13 @@ const history = (
 ).data.messages;
 expect(history.length, 1, "shared history");
 assert.deepEqual(history[0]!.attachments, [storedFile, storedPicture]);
+for (const guest of [secondGuest, firstGuest]) {
+  const reacted = await call(`/api/v1/channels/${channel}/messages/${history[0]!.id}/reactions`, {
+    body: { emoji: "❤️", active: true },
+    cookie: guest.cookie,
+  });
+  expect(reacted.response.status, 200, "reaction");
+}
 const downloaded = await transfer(storedFile.id, secondGuest.cookie);
 expect(downloaded.response.status, 200, "download");
 assert(downloaded.bytes.equals(document), "The downloaded file differs");
