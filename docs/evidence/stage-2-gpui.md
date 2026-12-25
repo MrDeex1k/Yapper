@@ -12,7 +12,7 @@ The prototype is in [apps/desktop-gpui](../../apps/desktop-gpui/README.md). It u
 An OrbStack Linux container used Clang 21 to build the pinned dependencies. `cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --locked` passed. The three unit tests cover trusted origins and both forms of signaling request. The repository `pnpm check` also passed. Cargo emitted a future-compiler compatibility warning for the transitive `proc-macro-error2 2.0.1` dependency.
 
 - The Linux binary opened a 1200 × 800 Yapper window under Xvfb (X11).
-- The opt-in smoke test against a fresh Stage 2 Compose project passed native guest admission, the media grant, the WebSocket upgrade through Go to LiveKit 1.13.11, and clean release.
+- The opt-in smoke test against a fresh Stage 2 Compose project passed native guest admission, the media grant, the WebSocket upgrade through Go to LiveKit, and clean release.
 - With a disposable GNOME Keyring and D-Bus session, the same test passed and a Secret Service query confirmed the per-origin credential was stored. The smoke test restored the same nickname from that credential.
 
 ## HTTPS signaling follow-up

@@ -1,11 +1,8 @@
 # Keeps attachments in another S3 service, for example Amazon S3, instead of RustFS.
-x-external-s3: &external-s3
-  S3_ENDPOINT: ${YAPPER_S3_ENDPOINT:?Required}
 services:
   rustfs: !reset null
-  server-migrate:
-    environment: *external-s3
   server:
-    environment: *external-s3
+    environment:
+      S3_ENDPOINT: ${YAPPER_S3_ENDPOINT:?Required}
 volumes:
   rustfs-data: !reset null

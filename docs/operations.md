@@ -13,6 +13,7 @@ Requirements:
 - Docker Compose 2.24.4 or newer, including support for `!override`.
 - Distinct `YAPPER_DOMAIN` and `YAPPER_TURN_DOMAIN` DNS names resolving directly to `YAPPER_PUBLIC_IP`. Do not put an HTTP-only CDN/proxy in front of the TURN hostname. TURN clients must send TLS SNI; encrypted ClientHello routing is not supported by this configuration.
 - A trusted certificate chain and matching private key for the TURN hostname, in `fullchain.pem` and `privkey.pem` inside `YAPPER_TURN_CERT_DIR`. Use an absolute directory, restrict host access, and mount the directory read-only. Files under `deploy/certs/` are ignored by Git. Missing directories fail startup instead of being created implicitly.
+- Set `YAPPER_TURN_UID` (default 10002) to the nonzero UID of the account running `turn-certificate` on Linux. For the sample systemd unit, use the result of `id -u yapper`. That account must own the certificate directory, the hidden rotation directories and the files inside them. Use mode `0700` for directories and `0600` for keys. LiveKit reads the files under this UID. Account for UID mapping if the engine remaps users.
 - A nonoverlapping private subnet for HAProxy's TURN connection. Defaults are `YAPPER_TURN_PROXY_SUBNET=172.30.244.0/29` and `YAPPER_TURN_PROXY_IP=172.30.244.2`; change both consistently if they overlap host/VPN/Docker routes. Only that proxy address is trusted to supply PROXY headers to both Caddy and LiveKit on the private subnet. The router starts first to reserve its configured address. Signaling still uses the private application network and Go admission.
 
 Start with the same protected environment file used by the base installation:
@@ -53,16 +54,24 @@ If an additional proxy or tunnel is placed in front of Caddy, the connection pee
 
 ## Installation
 
-Use a Linux host with Docker and Compose 2.24.4 or newer. Build for the host architecture with the repository's pinned Dockerfile. The full Stage 3 rehearsal used arm64 in OrbStack. Verify resource capacity on the actual deployment host before putting it into use.
+Use a Linux host with Docker and Compose 2.24.4 or newer. Start with empty project volumes. Build for the host architecture using the pinned [Dockerfile](../Dockerfile), [base Compose file](../compose.yaml) and selected overlays. Compose initializes the data directories with the service accounts on first start. The full Stage 3 rehearsal used arm64 in OrbStack. Verify resource capacity on the actual deployment host before putting it into use.
 
 1. Point a trusted domain at the host, set `YAPPER_DOMAIN` and `YAPPER_PUBLIC_IP` in a protected `.env`, and set the distinct credentials listed in [the environment template](../.env.example). `node scripts/setup-dev.ts` generates distinct random values and a setup token with a 24-hour expiry. Set the production domain and media IP before starting Compose. Keep `.env` readable only by the operator.
 2. Allow TCP 80/443 and 7881 and UDP 443 and 7882. PostgreSQL 5432, AUTH 3001, Go 8080, and LiveKit signaling 7880 stay on the private Compose network. Use the TURN overlay above for additional ports and certificate requirements.
 3. Run `docker compose --env-file .env up -d --build --wait`. PostgreSQL creates two separate databases and roles. Compose runs each service migration before starting its dependent service. Open the configured HTTPS origin and supply the one-time setup token locally. A configured installation rejects reuse of that token.
 4. Check `GET /api/v1/health` through the trusted HTTPS origin. Sign in, join as a guest, send a message, and verify voice and any configured TURN path with a real client. Use the diagnostics command below to check dependent services.
 
-Each container has a memory limit: 1 GiB for PostgreSQL and LiveKit, 512 MiB for Go, AUTH, and RustFS, and 256 MiB for the ingress. The [20-person rehearsal](evidence/stage-3-automated.md), which predates RustFS, peaked at about 330 MiB in all containers together. Set the `YAPPER_*_MEMORY` values from the environment template to raise a limit.
+The default memory limits are 1 GiB each for PostgreSQL and LiveKit, 512 MiB each for Go, AUTH, their migration jobs and RustFS, 256 MiB for ingress and 128 MiB each for the optional TLS proxies. The [20-person rehearsal](evidence/stage-3-automated.md), which predates RustFS, peaked at about 330 MiB in all containers together. The environment template lists the adjustable limits.
 
 Set `YAPPER_AUTH_IMAGE`, `YAPPER_SERVER_IMAGE`, and `YAPPER_INGRESS_IMAGE` to release-specific references and retain the corresponding images or reproducible source. Record the installed source revision and all image IDs. The Web client is served by the same installation.
+
+### Container permissions
+
+The multi-stage Dockerfile builds the Web client, AUTH dependencies and Go binary as unprivileged users. The final images contain the deployed files, with no build workspace. Compose runs every service and migration job with a nonzero UID and GID, a read-only root filesystem, all Linux capabilities dropped and `no-new-privileges`. The ingress and TURN listeners use a per-network-namespace unprivileged port threshold. Host ports and the host's own threshold stay unchanged.
+
+PostgreSQL (70), RustFS (10001) and ingress (10003) write to their named volumes. Temporary mounts hold the PostgreSQL socket and scratch files, RustFS scratch files and the LiveKit TLS proxy's disposable Caddy state. RustFS sends logs to Docker. AUTH (1000), Go (10001), LiveKit (10002 by default) and HAProxy (99) require no writable application directories. Keep bind-mounted configuration readable by the corresponding UID.
+
+To restart the entire installation, use `docker compose stop` followed by `docker compose up -d --no-build --wait` with the original project and overlay arguments. A blanket `restart` can start completed migration jobs before PostgreSQL is ready. Protect access to Docker and the environment file. Docker administrators can still inspect container credentials.
 
 ### Attachment storage
 
@@ -89,7 +98,7 @@ Add `-f compose.internal-tls.yaml` independently to protect the internal connect
 2. Put the public CA certificate there as `ca.crt`. Keep the CA signing key offline.
 3. Add `tls.crt` and `tls.key` in each of the directories `auth`, `server`, `postgres`, and `livekit`. Each certificate needs a DNS subject alternative name that matches its directory name.
 4. Add `rustfs/rustfs_cert.pem`, `rustfs/rustfs_key.pem`, and a copy of the CA certificate as `rustfs/ca.crt`, unless an external S3 service holds the files. The certificate needs the name `rustfs`, and UID 10001 must be able to read the three files.
-5. Let only its own service read each key. AUTH runs as UID 1000, Go as UID 10001, PostgreSQL as UID 70, and the LiveKit TLS proxy as root. PostgreSQL accepts a key that it owns with mode `0600`, or a root-owned key readable by its group with mode `0640`.
+5. Let only its own service read each key. AUTH runs as UID 1000, Go as UID 10001, PostgreSQL as UID 70, and the LiveKit TLS proxy as UID 10004. PostgreSQL accepts a key that it owns with mode `0600`, or a root-owned key readable by its group with mode `0640`.
 
 Go prefers the hybrid group for RustFS, but RustFS 1.1.0 has no setting that refuses classical groups or TLS 1.2. The other internal services accept only the hybrid group.
 

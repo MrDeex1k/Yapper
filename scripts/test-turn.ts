@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 // Uses the real deployment overlay, but replaces public addresses/certificates
@@ -11,6 +11,10 @@ type Port = { target: number; published?: string; protocol?: string };
 type Volume = { type: string; source: string; target: string; read_only?: boolean };
 type Service = {
   image: string;
+  user?: string;
+  read_only?: boolean;
+  cap_drop?: string[];
+  security_opt?: string[];
   ports?: Port[];
   environment?: Record<string, string>;
   networks?: Record<string, { ipv4_address?: string; aliases?: string[] }>;
@@ -76,6 +80,10 @@ try {
     "-out",
     join(certs, "fullchain.pem"),
   ]);
+  // Two different container UIDs read this disposable pair on Linux. Its parent
+  // stays private (0700) on the host. Production never shares a key this way.
+  await chmod(certs, 0o755);
+  for (const name of ["privkey.pem", "fullchain.pem"]) await chmod(join(certs, name), 0o444);
   const secret = () => randomBytes(32).toString("hex");
   const env = {
     ...process.env,
@@ -83,6 +91,7 @@ try {
     YAPPER_PUBLIC_IP: "172.30.245.3",
     YAPPER_TURN_DOMAIN: "turn.yapper.test",
     YAPPER_TURN_CERT_DIR: certs,
+    YAPPER_TURN_UID: "10002",
     YAPPER_TURN_PROXY_SUBNET: "172.30.245.0/29",
     YAPPER_TURN_PROXY_IP: "172.30.245.2",
     LIVEKIT_API_KEY: "turn-test-key",
@@ -152,6 +161,9 @@ try {
   for (const name of ["livekit", "ingress", "tls-router"]) {
     const service = config.services[name];
     assert(service);
+    assert.match(service.user ?? "", /^[1-9]\d*:[1-9]\d*$/);
+    assert(service.read_only && service.cap_drop?.includes("ALL"));
+    assert(service.security_opt?.includes("no-new-privileges:true"));
     delete service.ports;
     delete service.depends_on;
     delete service.build;
@@ -192,13 +204,22 @@ try {
   );
   config.services.probe = {
     image: livekit.image,
+    user: "10005:10005",
+    read_only: true,
+    cap_drop: ["ALL"],
+    security_opt: ["no-new-privileges:true"],
     entrypoint: ["/test/turn.test", "-test.v", "-test.timeout=40s"],
     environment: {
       YAPPER_TURN_TEST: "1",
       LIVEKIT_API_KEY: env.LIVEKIT_API_KEY,
       LIVEKIT_API_SECRET: env.LIVEKIT_API_SECRET,
     },
-    volumes: [{ type: "bind", source: dir, target: "/test", read_only: true }],
+    volumes: ["turn.test", "certs/fullchain.pem"].map((file) => ({
+      type: "bind",
+      source: join(dir, file),
+      target: "/test/" + file,
+      read_only: true,
+    })),
     networks: { "turn-proxy": { ipv4_address: "172.30.245.4" } },
   };
   delete config.name;

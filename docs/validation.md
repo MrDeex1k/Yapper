@@ -14,9 +14,19 @@ Stages 0–3 passed their scoped acceptance gates and the maintainer closed Stag
 | Reactions                      | [Reactions](evidence/reactions.md)                                                                                                                                                                                                                                                                                                           |
 | Settings redesign              | [Settings](evidence/settings-redesign.md)                                                                                                                                                                                                                                                                                                    |
 | Repository review, 2026-12-22  | [P0](evidence/review-p0-2026-12-22.md), [P1](evidence/review-p1-2026-12-22.md), [external review](evidence/review-followup-2026-12-22.md), [P2](evidence/review-p2-2026-12-22.md), [P3](evidence/review-p3-2026-12-23.md)                                                                                                                    |
-| Dependency refreshes           | [12-22](evidence/dependency-refresh-2026-12-22.md), [12-14](evidence/dependency-refresh-2026-12-14.md), [11-28](evidence/dependency-refresh-2026-11-28.md), [11-21](evidence/dependency-refresh-2026-11-21.md), [10-17](evidence/dependency-refresh-2026-10-17.md), [10-06](evidence/dependency-refresh-2026-10-06.md)                       |
+| Dependency refresh             | [2026-12-22](evidence/dependency-refresh-2026-12-22.md)                                                                                                                                                                                                                                                                                      |
 
-Manifests and lockfiles hold the current versions.
+Use the [Dockerfile](../Dockerfile), [Compose configuration](../compose.yaml) and selected overlays for the current image versions and digests. Dated checks describe the builds tested at the time. Their exact inputs are available in Git history.
+
+## Container permissions, 2026-12-26
+
+On macOS arm64 with OrbStack, Docker 29.8.2 and Compose 5.5.0, the following checks covered the [container permissions](operations.md#container-permissions) and the existing recovery gate.
+
+- `pnpm check:full` passed, including repository formatting, lint, type checks, builds, Go analysis and race tests (166 passed, two expected skips), AUTH integration and all 43 API operations. Docker inspection checked nonzero UID/GID, read-only root, dropped capabilities and `no-new-privileges` on three development containers and eight application containers including migrations. Stopping and starting through Compose preserved the guest, message, file and reactions.
+- A second `pnpm check:full` built AUTH, server and ingress once each. The migration jobs reused those images. After cleanup, Docker listed no project containers, volumes or images, including untagged images with the test project's Compose label.
+- A disposable internal TLS deployment accepted the expected certificates and rejected untrusted and plaintext connections in the existing smoke checks. A coordinated backup verified and restored both databases and two files into a separate project. The persistence and internal TLS checks passed on that project.
+- `pnpm test:turn` passed with the non-root router, ingress, LiveKit and test client, including HTTPS routing and a bidirectional relay. Compose validated the combined TURN, public and internal TLS overlays with and without external S3, plus the capacity, browser and attachment overlays.
+- Public ACME issuance and renewal, a deployment on a public host, native Linux host bind-mount ownership, external S3 traffic, public TURN and physical audio remain unverified. OrbStack maps bind-mount ownership for the container user. Check [service account permissions](operations.md#container-permissions) on the deployment host.
 
 ## Review fixes after P3
 

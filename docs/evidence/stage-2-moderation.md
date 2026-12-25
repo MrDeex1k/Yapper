@@ -1,6 +1,6 @@
 # Stage 2 moderation evidence
 
-Local verification on 2026-11-21 used the moderation revision on `feat/stage-2-community` on macOS arm64 and disposable OrbStack Linux containers. Versions were Go 1.27.4, Node 26.13.1, Bun 1.4.5, Better Auth 1.7.27, PostgreSQL 19, LiveKit 1.13.11, Caddy 2.11.9, HAProxy 3.4.8 and Electron 45.4.1.
+Local verification on 2026-11-21 used the moderation revision on `feat/stage-2-community` on macOS arm64 and disposable OrbStack Linux containers. The run used the toolchain and Compose services pinned at that revision.
 
 | Scenario               | Observed result                                                                                                                                                                                                                                                                                                                                                              |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

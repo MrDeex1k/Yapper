@@ -4,11 +4,11 @@ The conversation implementation was squash-merged as `ee997fc` in [PR #28](https
 
 ## Current status
 
-Stage 1 is accepted by the maintainer as of 2026-11-21. The conversation implementation and [dependency refresh](dependency-refresh-2026-11-21.md) form the baseline for Stage 2.
+Stage 1 is accepted by the maintainer as of 2026-11-21. The accepted conversation implementation formed the baseline for Stage 2.
 
 ## Acceptance run — 2026-11-21
 
-- The LAN call used the Stage 1 server and Web renderer from `56d9bb7` in an isolated Compose project on macOS arm64 with PostgreSQL 19 and LiveKit 1.13.11. Brave on macOS and Electron 45.4.1 on Windows x64 joined the same room. LiveKit recorded both clients active over UDP, with a published audio track from each client.
+- The LAN call used the Stage 1 server and Web renderer from `56d9bb7` in an isolated Compose project on macOS arm64 with PostgreSQL 19 and LiveKit. Brave on macOS and Electron 45.4.1 on Windows x64 joined the same room. LiveKit recorded both clients active over UDP, with a published audio track from each client.
 - The Windows run used the updated Electron startup path from `b312ae5`. This Stage 1 revision includes the same startup fix and keeps the Stage 1 renderer and media permission rules. The fix defers startup until the ESM entry point has loaded and clears an inherited `ELECTRON_RUN_AS_NODE` in the development launcher.
 - The maintainer confirmed the checks requested after the LAN run passed, including speech in both directions, direct UDP outside the LAN, TURN/TLS fallback, and recovery after disconnect. This confirmation was reported separately from the observed LAN run. The public host, client versions and selected ICE pair were not supplied for that follow-up.
 - The final local tree passed a frozen pnpm installation, `pnpm check`, the disposable AUTH and Go integration suite, the Compose setup/chat/persistence smoke test, the native macOS Electron join and credential restore smoke test, and `pnpm test:turn` against isolated containers.
@@ -26,7 +26,7 @@ Stage 1 is accepted by the maintainer as of 2026-11-21. The conversation impleme
 
 ## Executed evidence
 
-Environment: macOS 27.0.1 arm64, Node 24.20.0, pnpm 12.6.0, Bun 1.4.2, Go 1.27.1; Docker Engine 29.4 through OrbStack. LiveKit server 1.13.7, Go SDK 2.18.1, JS SDK 2.22.3; Electron 44.4.5. Exact dependency/image pins are in the lockfile and Compose/Dockerfile.
+Environment: macOS 27.0.1 arm64, Node 24.20.0, pnpm 12.6.0, Bun 1.4.2, Go 1.27.1; Docker Engine 29.4 through OrbStack. LiveKit server, Go SDK 2.18.1, JS SDK 2.22.3; Electron 44.4.5. Exact dependency/image pins are in the lockfile and Compose/Dockerfile.
 
 - Foundation local checks passed, including clean installation and AUTH/Go interoperability; PR #27 is merged. Foundation evidence remains in [Stage 0](stage-0.md).
 - Local `pnpm check` passed before this final checkpoint; final verification results are recorded below. This checks format, Oxlint/shadcn lint, contract generation, types, isolated tests and builds. Database-dependent tests are exercised separately rather than counting skipped unit-run integrations as coverage.
@@ -107,7 +107,7 @@ This supersedes the earlier lack of native startup evidence for the **unpackaged
 
 The optional `compose.turn.yaml` overlay shares public TCP 443 between Caddy HTTPS and embedded LiveKit TURN/TLS using HAProxy SNI passthrough. LiveKit accepts PROXY protocol only from the dedicated proxy address. The TURN certificate directory is mounted read-only; renewal and LiveKit restart remain operator responsibilities. Signaling port 7880 remains unpublished. See the [operator instructions](../operations.md#turntls-on-one-public-ipv4-address).
 
-`pnpm test:turn` passed on the macOS arm64 / OrbStack Docker environment with Go 1.27.1, LiveKit 1.13.7 and HAProxy 3.2.25. The harness derived its disposable topology from the actual overlay, then substituted private test addresses and an ephemeral certificate trusted only by the test. It compiled a Linux test binary and exercised actual sockets in the Docker network:
+`pnpm test:turn` passed on the macOS arm64 / OrbStack Docker environment with Go 1.27.1, LiveKit and HAProxy. The harness derived its disposable topology from the actual overlay, then substituted private test addresses and an ephemeral certificate trusted only by the test. It compiled a Linux test binary and exercised actual sockets in the Docker network:
 
 - Compose assertions confirmed that HAProxy owns public TCP 443, Caddy retains UDP 443, direct media mappings remain and LiveKit signaling is unpublished.
 - HAProxy accepted its configuration. HTTPS reached Caddy through the shared TLS router; TURN reached LiveKit through the same router.

@@ -4,13 +4,13 @@ The 2026-11-27 verification initially compared the first PR revision (`f705200`)
 
 ## Functional verification
 
-- The Go race suite used disposable PostgreSQL 19 and self-hosted LiveKit 1.13.11. It covered event tickets, kick close code `4001`, bans and blocked addresses, message deduplication across concurrent sends, edited and deleted message retries, cursor reconciliation, and LiveKit moderation.
+- The Go race suite used disposable PostgreSQL 19 and self-hosted LiveKit. It covered event tickets, kick close code `4001`, bans and blocked addresses, message deduplication across concurrent sends, edited and deleted message retries, cursor reconciliation, and LiveKit moderation.
 - A regression runs the voice reconciler during a pending replacement and verifies that a retry reuses the same replacement identity. Another pauses the second AUTH check of a signaling upgrade, admits an unrelated guest, and confirms that leaving during the paused check prevents the first upgrade from completing.
 - The formatting check, `go vet ./...`, and the repository's Go analysis script passed. The race-enabled HTTP and media suites passed the existing goroutine leak checks. The external AUTH check passed separately using a real JWT issued by the disposable AUTH service.
 
 ## Measurement method
 
-The same [Stage 3 driver](../../server/cmd/stage3-load/main.go) ran against fresh versions of the local [capacity stack](../../compose.capacity.yaml). The baseline server included the same private diagnostics counters as the candidate. The rest of the baseline server came from `5048a50`. Both runs used cached AUTH and ingress builds, PostgreSQL 19.0, and LiveKit 1.13.11.
+The same [Stage 3 driver](../../server/cmd/stage3-load/main.go) ran against fresh versions of the local [capacity stack](../../compose.capacity.yaml). The baseline server included the same private diagnostics counters as the candidate. The rest of the baseline server came from `5048a50`. Both runs used cached AUTH and ingress builds, PostgreSQL 19.0, and LiveKit.
 
 The driver measured delivery from the start of the HTTP send to each stream's receipt of its first matching event, including events received before the HTTP acknowledgement. The run used 100 persisted identities, 30 guest event streams, 20 synthetic Opus publishers across two rooms, three concurrent text sends every six seconds, and one event and voice reconnect. Each run used a 10-second warmup followed by 72 seconds of workload.
 
@@ -72,7 +72,7 @@ A separate store test timed the full `Store.Send` call with three concurrent wri
 
 The revised store used one statement and had a slightly higher isolated p95 than main in both series. Under the full capacity workload, `pg_stat_statements` counted exactly 40 executions of the revised statement per run for 36 new messages and four replays.
 
-The revised Go source passed `gofmt`, `go vet ./...`, Staticcheck, go-critic and `go test -race -count=1 ./...` with the branch's dependency pins, disposable PostgreSQL 19 and LiveKit 1.13.11. The external AUTH test passed separately against a fresh AUTH instance. The TURN deployment test requires a public deployment and was skipped. The follow-up covered loopback traffic and synthetic audio.
+The revised Go source passed `gofmt`, `go vet ./...`, Staticcheck, go-critic and `go test -race -count=1 ./...` with the branch's dependency pins, disposable PostgreSQL 19 and LiveKit. The external AUTH test passed separately against a fresh AUTH instance. The TURN deployment test requires a public deployment and was skipped. The follow-up covered loopback traffic and synthetic audio.
 
 ### Verification against updated main
 

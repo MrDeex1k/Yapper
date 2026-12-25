@@ -1,6 +1,6 @@
 # Stage 3 automated verification
 
-The disposable rehearsals used the accepted Stage 2 PR head `281a213` and the capacity harness at `08c1013` on `test/verify-stage-3`. The environment was a Mac16,8 with macOS 27.2.1, 12 CPU cores, and 24 GiB of physical memory. OrbStack exposed 12 vCPUs and 11.73 GiB to Docker Engine 29.8.2 and Compose 5.5.0. Builds used Go 1.27.4, Node 26.13.1, Bun 1.4.5, and pnpm 12.21.0. Service images used the repository's PostgreSQL 19.0, LiveKit 1.13.11, and Caddy 2.11.9 pins.
+The disposable rehearsals used the accepted Stage 2 PR head `281a213` and the capacity harness at `08c1013` on `test/verify-stage-3`. The environment was a Mac16,8 with macOS 27.2.1, 12 CPU cores, and 24 GiB of physical memory. OrbStack exposed 12 vCPUs and 11.73 GiB to Docker Engine 29.8.2 and Compose 5.5.0. Builds used Go 1.27.4, Node 26.13.1, Bun 1.4.5, and pnpm 12.21.0. The service images matched the Compose files at the tested revision.
 
 ## Recovery and operations
 
@@ -67,7 +67,7 @@ On 2026-11-23, the Stage 3 Compose stack at `5629a77` hosted a call in Lounge be
 
 ## Stage 3 implementation verification
 
-On 2026-11-23, the Stage 3 working tree based on `5629a77` was verified on the same Mac and OrbStack setup. The disposable Compose builds used PostgreSQL 19.0, LiveKit 1.13.11, Caddy 2.11.9, Go 1.27.4, and Bun 1.4.5. Each maintenance drill used independent project names and volumes. The [operator procedures](../operations.md#coordinated-backup-and-restore) now describe the commands exercised in these drills.
+On 2026-11-23, the Stage 3 working tree based on `5629a77` was verified on the same Mac and OrbStack setup. The disposable Compose builds used PostgreSQL 19.0, LiveKit, Caddy 2.11.9, Go 1.27.4, and Bun 1.4.5. Each maintenance drill used independent project names and volumes. The [operator procedures](../operations.md#coordinated-backup-and-restore) now describe the commands exercised in these drills.
 
 - **Application checks** `pnpm check`, AUTH integration against PostgreSQL, race-enabled Go tests against PostgreSQL and LiveKit, and the container smoke suite passed. The isolated TURN/TLS test confirmed trusted signaling, rejection of an untrusted certificate and invalid credentials, authenticated relay, and the peer restriction.
 - **GPUI voice roster** The opt-in LiveKit smoke reproduced the missing local nickname and passed after the fix. It asserts that the local participant appears first even when alone. Linux ARM64 formatting, pedantic Clippy, and all three default tests passed. The Windows build used in the earlier physical call predates this fix.

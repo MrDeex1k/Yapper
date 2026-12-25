@@ -1,6 +1,15 @@
 name: yapper-rebuild
+x-restricted: &restricted
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 services:
   postgres:
+    <<: *restricted
+    user: "70:70"
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70,mode=0770,size=1m,noexec,nosuid,nodev
+      - /tmp:uid=70,gid=70,mode=0700,size=16m,noexec,nosuid,nodev
     image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate .env first}
@@ -17,6 +26,8 @@ services:
       timeout: 3s
       retries: 20
   livekit:
+    <<: *restricted
+    user: "10002:10002"
     image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     environment:
       LIVEKIT_CONFIG: |
@@ -40,9 +51,14 @@ services:
       - "127.0.0.1:7881:7881"
       - "127.0.0.1:7882:7882/udp"
   rustfs:
+    <<: *restricted
+    user: "10001:10001"
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700,size=16m,noexec,nosuid,nodev
     image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     environment:
       RUSTFS_VOLUMES: /data
+      RUSTFS_OBS_LOG_DIRECTORY: ""
       RUSTFS_ADDRESS: 0.0.0.0:9000
       RUSTFS_CONSOLE_ENABLE: "false"
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?Run pnpm setup:dev}

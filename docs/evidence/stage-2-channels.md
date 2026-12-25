@@ -1,6 +1,6 @@
 # Stage 2 channel management evidence
 
-Verified locally on macOS arm64 with the Stage 2 dependency baseline, Go 1.27.4, PostgreSQL 19 and LiveKit 1.13.11. The channel-management revision is `783024e` on `feat/stage-2-community`.
+Verified locally on macOS arm64 with the Stage 2 dependency baseline, Go 1.27.4, PostgreSQL 19 and LiveKit. The channel-management revision is `783024e` on `feat/stage-2-community`.
 
 - Owners can create, rename and order categories and text/voice channels. Channel order is relative to channels of the same type and category. Connected clients refresh the catalog on the version 1 WebSocket event and when reconnecting.
 - PostgreSQL integration exercised migration with populated default channels, owner-only mutations, category and channel reorder, preserved message IDs and history after archival, denied writes and voice grants after archival, and revocation of an existing media grant. Archived text channels are read-only. Archived voice channels are removed from voice navigation.
@@ -28,14 +28,14 @@ The archive action opens a dialog above the scrollable channel settings. It expl
 ## Permanent deletion and archive follow-up
 
 - `pnpm check` passed, including format, Oxlint with `@shadcn/lint`, generated API consistency, type, test and build checks. React Doctor reported no diagnostics for the changed Web components. Its score endpoint was unavailable.
-- The Go race suite passed against disposable PostgreSQL 19 and LiveKit 1.13.11. It exercised owner-only deletion, retries, removal of active and redacted messages, preservation of audit metadata, migration with an existing pending voice removal, rejection of new grants, and active LiveKit removal on archive and deletion.
+- The Go race suite passed against disposable PostgreSQL 19 and LiveKit. It exercised owner-only deletion, retries, removal of active and redacted messages, preservation of audit metadata, migration with an existing pending voice removal, rejection of new grants, and active LiveKit removal on archive and deletion.
 - All 14 Flashwright scenarios passed in Chromium and WebKit on macOS arm64. A connected guest kept reading archived text history, lost the composer, and switched to the remaining text channel upon deletion. Cancel preserved the channel, a guest's delete request returned 403, and the deleted channel's timeline was empty after the owner confirmed. The voice archive dialog also covered an injected failure and successful retry.
 - The check used a newly built Go server and Web renderer with the AUTH and ingress images from `1304b81`. Production, Firefox, physical mobile browsers and native administration interfaces were outside this run. The [implementation plan](../plans/stages-0-4.md#channel-and-moderator-administration-follow-up) tracks native parity.
 
 ## Administration review fixes
 
 - `pnpm check` passed with 22 Web unit tests. React Doctor reported no diagnostics in the changed scope. Its score endpoint was unavailable.
-- The Go race suite passed against disposable PostgreSQL 19 and LiveKit 1.13.11. A RoomService proxy returned HTTP 503 during channel deletion and the first attempt to switch rooms. The old identity remained queued. Reconciliation removed it after recovery and preserved the next grant and its connected LiveKit participant.
+- The Go race suite passed against disposable PostgreSQL 19 and LiveKit. A RoomService proxy returned HTTP 503 during channel deletion and the first attempt to switch rooms. The old identity remained queued. Reconciliation removed it after recovery and preserved the next grant and its connected LiveKit participant.
 - The moderation audit foreign key now has a partial index for non-null message references. The migration ran on the test PostgreSQL instance. Deletion latency was not benchmarked.
 - All 14 Chromium and WebKit scenarios passed. Chromium signed in during an active guest call and verified that Web released the original grant under the guest identity. A Web unit test covered the grant response arriving after the account switch. The browser also verified the displayed role when provisioning was retried after a demotion, and the Go test verified a retry for a banned account.
 - All 15 shared Kotlin tests passed on the arm64 iOS simulator target, and the Android debug APK built. The shared regression test covers live catalog events for deletion of the open text channel and the last text channel. The Android emulator, physical devices and production were outside this run.
