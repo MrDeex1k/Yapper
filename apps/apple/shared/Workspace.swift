@@ -54,6 +54,9 @@ struct Workspace: View {
     @EnvironmentObject var model: CommunityModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drawer = false
+    @GestureState private var drawerDrag: CGFloat = 0
+    /// Stays set just past the end of a swipe, because the row under the finger acts at the same moment.
+    @State private var drawerSwiped = false
     @State private var staffPanel = false
     @State private var passwordForm = false
     @State private var signOutEverywhere = false
@@ -104,23 +107,46 @@ struct Workspace: View {
             }
             .allowsHitTesting(!drawer)
             .accessibilityHidden(drawer)
-            .overlay(alignment: .leading) {
-                if !expanded, drawer, let member = state.membership {
-                    Button(action: closeDrawer) {
-                        Color.black.opacity(0.52).ignoresSafeArea()
-                    }.buttonStyle(.plain).accessibilityLabel(t("close"))
-                    VStack(spacing: 0) {
-                        HStack {
-                            Text(t("channels")).font(.headline)
-                            Spacer()
-                            SymbolButton(symbol: "xmark", title: t("close"), action: closeDrawer)
-                                .keyboardShortcut(.cancelAction)
-                        }.padding(.horizontal, 12)
-                        channels(member)
+            .overlay {
+                ZStack(alignment: .leading) {
+                    if !expanded, drawer, let member = state.membership {
+                        Button(action: closeDrawer) {
+                            Color.black.opacity(0.52).ignoresSafeArea()
+                        }.buttonStyle(.plain).accessibilityLabel(t("close"))
+                        VStack(spacing: 0) {
+                            HStack {
+                                Text(t("channels")).font(.headline)
+                                Spacer()
+                                SymbolButton(symbol: "xmark", title: t("close"), action: closeDrawer)
+                                    .keyboardShortcut(.cancelAction)
+                            }.padding(.horizontal, 12)
+                            channels(member)
+                        }
+                        .frame(width: min(350, window.size.width * 0.88))
+                        .background(navigation.ignoresSafeArea())
+                        .offset(x: drawerDrag)
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 20)
+                                .updating($drawerDrag) { drag, offset, _ in
+                                    // A mostly vertical drag scrolls the channels instead.
+                                    guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
+                                    offset = min(0, drag.translation.width)
+                                }
+                                .onEnded { drag in
+                                    let sideways = abs(drag.translation.width) > abs(drag.translation.height)
+                                    if sideways && drag.predictedEndTranslation.width < -120 { closeDrawer() }
+                                }
+                        )
+                        .onChange(of: drawerDrag) {
+                            guard drawerDrag == 0 else { drawerSwiped = true; return }
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(100))
+                                drawerSwiped = false
+                            }
+                        }
+                        .onDisappear { drawerSwiped = false }
+                        .transition(.move(edge: .leading))
                     }
-                    .frame(width: min(350, window.size.width * 0.88))
-                    .background(navigation.ignoresSafeArea())
-                    .transition(.move(edge: .leading))
                 }
             }
             .onChange(of: expanded) {
@@ -213,6 +239,7 @@ struct Workspace: View {
                 let unread = state.unread.contains(channel.id)
                 HStack(spacing: 4) {
                 Button {
+                    guard !drawerSwiped else { return }
                     if voice { model.joinVoice(channel) }
                     else { model.client.select(channel: channel) }
                     composerFocused = false
@@ -446,47 +473,100 @@ struct Chat: View {
         let participant = state.membership?.participant
         let own = participant?.id == message.authorId
         let mayDelete = own || ["owner", "moderator"].contains(participant?.role ?? "")
+        let time = sent.map { sent in
+            Text("\(message.nickname) \(sent, style: .time)")
+        }
+        let clock = sent?.formatted(.dateTime.hour().minute().locale(Locale(identifier: model.language)))
         return HStack(alignment: .top, spacing: 10) {
-            Text(String(message.nickname.prefix(1)).uppercased()).yapperFont(.subheadline.weight(.semibold))
-                .frame(width: 34, height: 34).background(neutral ? selectedSurface : avatarColor(message.authorId), in: .circle).opacity(grouped ? 0 : 1)
-                .accessibilityHidden(true)
+            if grouped {
+                // The gutter keeps the time, so a continued message needs no line of its own for it.
+                // The day period after the space does not fit there.
+                Text((clock ?? "").prefix { !$0.isWhitespace })
+                    .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(width: 34).padding(.top, 4)
+                    .accessibilityLabel(time ?? Text(message.nickname))
+            } else {
+                Text(String(message.nickname.prefix(1)).uppercased()).yapperFont(.subheadline.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(neutral ? selectedSurface : avatarColor(message.authorId), in: .circle)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    if !grouped { Text(message.nickname).yapperFont(.subheadline.weight(.bold)).lineLimit(1) }
-                    if mayDelete || !message.body.isEmpty {
-                        Menu {
-                            messageActions(message, channel: channel, own: own, mayDelete: mayDelete)
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                #if os(iOS)
-                                .frame(width: 44, height: 44)
-                                #endif
-                        }.accessibilityLabel(t("actions"))
+                if !grouped {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(message.nickname).yapperFont(.subheadline.weight(.bold)).lineLimit(1)
+                        if let clock, let time {
+                            Text(clock)
+                                .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1).fixedSize()
+                                .accessibilityLabel(time)
+                        }
+                        if message.editedAt != nil { edited }
                     }
-                    if !channel.archived || !message.reactions.isEmpty {
-                        // In the dark appearance the system fills "face.smiling" and draws this one as an outline.
-                        SymbolButton(symbol: "face.smiling.inverse", title: t(channel.archived ? "whoReacted" : "addReaction"),
-                                     enabled: channel.archived || state.connectionProblem == nil) { reacting = message.id }
-                            .popover(isPresented: Binding(get: { reacting == message.id }, set: { if !$0 { reacting = nil } })) {
-                                ReactionPanel(message: message, readOnly: channel.archived)
-                            }
-                    }
-                    if let sent {
-                        Text(sent.formatted(.dateTime.hour().minute().locale(Locale(identifier: model.language))))
-                            .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1)
-                            .accessibilityLabel(Text("\(message.nickname) \(sent, style: .time)"))
-                    }
-                    if message.editedAt != nil { Text(t("messageEdited")).yapperFont(.caption2).foregroundStyle(muted) }
                 }
                 if !message.body.isEmpty { Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled).frame(maxWidth: 720, alignment: .leading) }
+                if grouped && message.editedAt != nil { edited }
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
                 MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
             }.frame(maxWidth: .infinity, alignment: .leading)
+            messageControls(message, channel: channel, own: own, mayDelete: mayDelete)
         }
+        .contentShape(.rect)
         .contextMenu { messageActions(message, channel: channel, own: own, mayDelete: mayDelete) }
     }
 
+    private var edited: some View {
+        Text(t("messageEdited")).yapperFont(.caption2).foregroundStyle(muted)
+    }
+
+    /// A phone has room for one button, so its menu also holds the reactions.
+    private func messageControls(_ message: Message, channel: Channel, own: Bool, mayDelete: Bool) -> some View {
+        HStack(spacing: 0) {
+            #if os(macOS)
+            if mayReact(message, channel) {
+                // In the dark appearance the system fills "face.smiling" and draws this one as an outline.
+                SymbolButton(symbol: "face.smiling.inverse", title: t(channel.archived ? "whoReacted" : "addReaction"),
+                             enabled: channel.archived || state.connectionProblem == nil) { reacting = message.id }
+            }
+            #endif
+            if mayDelete || !message.body.isEmpty || mayReact(message, channel) {
+                Menu {
+                    messageActions(message, channel: channel, own: own, mayDelete: mayDelete)
+                } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(muted)
+                        #if os(iOS)
+                        .frame(width: 44, height: 44).contentShape(.rect)
+                        #else
+                        .frame(width: 28, height: 28)
+                        #endif
+                }
+                .accessibilityLabel(t("actions"))
+                #if os(macOS)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                #endif
+            }
+        }
+        .popover(isPresented: Binding(get: { reacting == message.id }, set: { if !$0 { reacting = nil } })) {
+            ReactionPanel(message: message, readOnly: channel.archived)
+        }
+        // The buttons keep their full size for a finger without making a one-line message taller.
+        #if os(iOS)
+        .padding(.vertical, -11).padding(.trailing, -14)
+        #else
+        .padding(.vertical, -4)
+        .modifier(QuietControls(active: reacting == message.id))
+        #endif
+    }
+
+    private func mayReact(_ message: Message, _ channel: Channel) -> Bool {
+        !channel.archived || !message.reactions.isEmpty
+    }
+
     @ViewBuilder private func messageActions(_ message: Message, channel: Channel, own: Bool, mayDelete: Bool) -> some View {
+        if mayReact(message, channel) {
+            Button(t(channel.archived ? "whoReacted" : "addReaction"), systemImage: channel.archived ? "person.2" : "face.smiling") {
+                reacting = message.id
+            }.disabled(!channel.archived && state.connectionProblem != nil)
+        }
         if !message.body.isEmpty {
             Button(t("copy"), systemImage: "doc.on.doc") {
                 #if os(macOS)
@@ -505,10 +585,24 @@ struct Chat: View {
             }.disabled(!actionsAllowed)
         }
         if mayDelete {
-            Button(t("deleteMessage"), role: .destructive) { confirming = message }.disabled(!actionsAllowed)
+            Button(t("deleteMessage"), systemImage: "trash", role: .destructive) { confirming = message }.disabled(!actionsAllowed)
         }
     }
 }
+
+#if os(macOS)
+/// Dims the buttons beside a message until the pointer reaches them. They stay visible for the keyboard.
+private struct QuietControls: ViewModifier {
+    @State private var hovered = false
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content.opacity(hovered || active ? 1 : 0.45)
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.1), value: hovered)
+    }
+}
+#endif
 
 /// The messages of one channel. Its identity is the channel, so every visit starts at the newest message.
 private struct Timeline<Row: View>: View {
@@ -552,6 +646,10 @@ private struct Timeline<Row: View>: View {
                 }
                 .onChange(of: messages.last?.id, initial: true) { previous, latest in
                     if previous == latest || isAtBottom { reader.scrollTo("latest", anchor: .bottom) }
+                }
+                // The first reaction adds a line under the newest message.
+                .onChange(of: messages.last?.reactions.count) {
+                    if isAtBottom { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 .onChange(of: sentCount) { reader.scrollTo("latest", anchor: .bottom) }
                 .onChange(of: viewport.size.height) {

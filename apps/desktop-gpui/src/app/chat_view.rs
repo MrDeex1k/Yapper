@@ -435,40 +435,24 @@ impl Yapper {
         let copy = self.language.copy();
         let editing = !archived && chat.edit.as_ref().is_some_and(|edit| edit.id == message.id);
         let deleting = chat.delete_confirmation.as_ref() == Some(&message.id);
-        let header = div()
+        let time = sent.map(|sent| sent.strftime("%H:%M").to_string());
+        let controls = div()
             .flex()
+            .flex_none()
             .items_center()
+            .h(px(22.))
             .gap(px(2.))
-            .min_w(px(0.))
-            .min_h(px(24.))
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .text_size(text_length(13.))
-                    .when(!grouped, |name| name.font_weight(FontWeight::SEMIBOLD))
-                    .when(grouped, |name| name.text_color(rgb(MUTED)))
-                    .truncate()
-                    .child(message.nickname.clone()),
-            )
-            .children(sent.map(|sent| {
-                div()
-                    .flex_none()
-                    .mx(px(6.))
-                    .text_size(text_length(12.))
-                    .text_color(rgb(MUTED))
-                    .child(sent.strftime("%H:%M").to_string())
-            }))
-            .when(staff && !own, |header| {
-                header.child(self.moderation_button(message, cx))
+            .when(staff && !own, |controls| {
+                controls.child(self.moderation_button(message, cx))
             })
             .when(
                 !message.body.is_empty() || ((own || staff) && !chat.sending),
-                |header| {
+                |controls| {
                     let body = message.body.clone();
                     let id = message.id.clone();
                     let owner = cx.weak_entity();
                     let sending = chat.sending;
-                    header.child(
+                    controls.child(
                         message_icon_button(
                             format!("message-actions-{id}"),
                             "icons/ellipsis.svg",
@@ -527,19 +511,43 @@ impl Yapper {
                     )
                 },
             );
-        let header = header.children(self.reaction_button(message, chat, archived, cx));
+        let controls = controls.children(self.reaction_button(message, chat, archived, cx));
+        let header = (!grouped).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .min_w(px(0.))
+                .min_h(px(24.))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .text_size(text_length(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(message.nickname.clone()),
+                )
+                .children(time.clone().map(|time| {
+                    div()
+                        .flex_none()
+                        .mx(px(6.))
+                        .text_size(text_length(12.))
+                        .text_color(rgb(MUTED))
+                        .child(time)
+                }))
+        });
         message_row(
             message,
-            grouped,
+            // The gutter keeps the time of a continued message, which has no header.
+            grouped.then(|| time.unwrap_or_default()),
             &self.preferences,
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(header)
+                .children(header)
                 .when(!editing && !message.body.is_empty(), |content| {
                     content.child(
                         div()
-                            .mt(px(5.))
+                            .when(!grouped, |body| body.mt(px(2.)))
                             .max_w(px(720.))
                             .text_size(text_length(14.))
                             .line_height(text_length(22.))
@@ -560,6 +568,7 @@ impl Yapper {
                 .when(deleting, |content| {
                     content.child(self.delete_panel(message, cx))
                 }),
+            controls,
         )
     }
 
@@ -790,9 +799,10 @@ fn message_body(message: &Message) -> InteractiveText {
 
 fn message_row(
     message: &Message,
-    grouped: bool,
+    continued: Option<String>,
     preferences: &super::Preferences,
     content: Div,
+    controls: Div,
 ) -> Div {
     let initial: String = message
         .nickname
@@ -805,13 +815,21 @@ fn message_row(
         .gap(px(13.))
         .py(px(if preferences.dense_chat {
             2.
-        } else if grouped {
+        } else if continued.is_some() {
             3.
         } else {
             10.
         }))
-        .child(
-            div()
+        .child(match continued {
+            Some(time) => div()
+                .flex_none()
+                .w(px(34.))
+                .text_center()
+                .text_size(text_length(10.))
+                .line_height(text_length(22.))
+                .text_color(rgb(MUTED))
+                .child(time),
+            None => div()
                 .flex_none()
                 .flex()
                 .items_center()
@@ -820,15 +838,13 @@ fn message_row(
                 .rounded_full()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(text_length(13.))
-                .when(!grouped, |avatar| {
-                    avatar
-                        .bg(rgb(if preferences.neutral_avatars {
-                            SELECTED
-                        } else {
-                            super::appearance::avatar_color(&message.author_id)
-                        }))
-                        .child(initial)
-                }),
-        )
+                .bg(rgb(if preferences.neutral_avatars {
+                    SELECTED
+                } else {
+                    super::appearance::avatar_color(&message.author_id)
+                }))
+                .child(initial),
+        })
         .child(content)
+        .child(controls)
 }

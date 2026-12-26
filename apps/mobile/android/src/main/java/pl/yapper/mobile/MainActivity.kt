@@ -83,7 +83,9 @@ import yapper.voiceStaffActions
 import yapper.StaffPage
 import java.time.Instant
 import java.time.ZoneId
+import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
 import java.time.format.FormatStyle
 import java.util.Locale
 
@@ -583,8 +585,16 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         previousLatest = latest
     }
     val actionsAllowed = !state.busy && state.connectionProblem == null
+    val context = LocalContext.current
     val times = remember(model.locale) {
         DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+            .withLocale(Locale.forLanguageTag(model.locale)).withZone(ZoneId.systemDefault())
+    }
+    val shortTimes = remember(model.locale) {
+        val pattern = DateTimeFormatterBuilder.getLocalizedDateTimePattern(
+            null, FormatStyle.SHORT, IsoChronology.INSTANCE, Locale.forLanguageTag(model.locale),
+        )
+        DateTimeFormatter.ofPattern(if ('H' in pattern) "HH:mm" else "h:mm")
             .withLocale(Locale.forLanguageTag(model.locale)).withZone(ZoneId.systemDefault())
     }
     val days = remember(model.locale) {
@@ -598,7 +608,6 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             list.canScrollBackward && (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) >= layout.totalItemsCount - 5
         }.collect { nearOldest -> if (nearOldest) model.client.loadOlder() }
     }
-    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val actionsLabel = copy("actions")
     val copyLabel = copy("copyMessage")
@@ -662,42 +671,21 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (model.denseChat) 1.dp else 5.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             val avatar = message.authorId.lastOrNull()?.digitToIntOrNull(16)?.let { AvatarColors[it % 4] } ?: Selected
-                            if (grouped) Spacer(Modifier.width(34.dp)) else Box(Modifier.size(34.dp).clip(CircleShape).background(if (model.neutralAvatars) Selected else avatar), contentAlignment = Alignment.Center) {
+                            val time = remember(message.createdAt, times) {
+                                runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
+                            }
+                            // The gutter keeps the time, so a continued message needs no line of its own for it.
+                            if (grouped) Text(remember(message.createdAt, shortTimes) {
+                                runCatching { shortTimes.format(Instant.parse(message.createdAt)) }.getOrDefault("")
+                            }, Modifier.width(34.dp).padding(top = 4.dp).semantics { contentDescription = "${message.nickname} $time" },
+                                color = Muted, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                            else Box(Modifier.size(34.dp).clip(CircleShape).background(if (model.neutralAvatars) Selected else avatar), contentAlignment = Alignment.Center) {
                                 Text(message.nickname.take(1).uppercase(), color = Foreground, fontWeight = FontWeight.SemiBold)
                             }
                             Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    if (!grouped) Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
+                                if (!grouped) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                                    if (mayDelete || message.body.isNotEmpty()) Box {
-                                        IconButton(onClick = { actionsOpen = true }, modifier = Modifier.size(44.dp)) {
-                                            Glyph(R.drawable.yapper_ellipsis_vertical, label = copy("actions"), size = 18)
-                                        }
-                                        DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                                            if (message.body.isNotEmpty()) DropdownMenuItem(text = { Text(copyLabel) }, onClick = {
-                                                actionsOpen = false
-                                                copyMessage(message)
-                                            })
-                                            if (own && !channel.archived) DropdownMenuItem(enabled = actionsAllowed,
-                                                leadingIcon = { Glyph(R.drawable.yapper_pencil) }, text = { Text(copy("editMessage")) }, onClick = {
-                                                    actionsOpen = false
-                                                    model.openMessageEdit(message)
-                                                })
-                                            if (mayDelete) DropdownMenuItem(enabled = actionsAllowed,
-                                                leadingIcon = { Glyph(R.drawable.yapper_trash_2, color = Danger) },
-                                                text = { Text(copy("deleteMessage"), color = Danger) }, onClick = {
-                                                    actionsOpen = false
-                                                    delete = message
-                                                })
-                                        }
-                                    }
-                                    if (!channel.archived || message.reactions.isNotEmpty()) IconButton(enabled = channel.archived || state.connectionProblem == null,
-                                        onClick = { reacting = message.id }, modifier = Modifier.size(44.dp)) {
-                                        Glyph(R.drawable.yapper_smile_plus, label = copy(if (channel.archived) "whoReacted" else "addReaction"), size = 16)
-                                    }
-                                    val time = remember(message.createdAt, times) {
-                                        runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
-                                    }
                                     if (time != null) Text(time, modifier = Modifier.semantics { contentDescription = "${message.nickname} $time" }, color = Muted, fontSize = 11.sp, maxLines = 1)
                                     if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 }
@@ -705,11 +693,46 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                     .pointerInput(message) { detectTapGestures(onLongPress = { actionsOpen = true }) }
                                     .semantics { onLongClick(actionsLabel) { actionsOpen = true; true } },
                                     color = Foreground, fontSize = 15.sp)
+                                if (grouped && message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 message.attachments.forEach { file ->
                                     MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })
                                 }
                                 MessageReactions(message, me?.id, readOnly = channel.archived, enabled = state.connectionProblem == null,
-                                    toggle = { model.client.toggleReaction(message, it) }, showPeople = { reacting = message.id })
+                                    toggle = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                        model.client.toggleReaction(message, it)
+                                    }, showPeople = { reacting = message.id })
+                            }
+                            val mayReact = !channel.archived || message.reactions.isNotEmpty()
+                            if (mayDelete || message.body.isNotEmpty() || mayReact) Box {
+                                // The button keeps its full size for a finger without making a one-line message taller.
+                                IconButton(onClick = { actionsOpen = true }, modifier = Modifier.size(24.dp, 22.dp).requiredSize(44.dp)) {
+                                    Glyph(R.drawable.yapper_ellipsis_vertical, label = actionsLabel, size = 18, color = Muted)
+                                }
+                                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                    if (mayReact) DropdownMenuItem(enabled = channel.archived || state.connectionProblem == null,
+                                        leadingIcon = { Glyph(R.drawable.yapper_smile_plus) },
+                                        text = { Text(copy(if (channel.archived) "whoReacted" else "addReaction")) }, onClick = {
+                                            actionsOpen = false
+                                            reacting = message.id
+                                        })
+                                    if (message.body.isNotEmpty()) DropdownMenuItem(
+                                        leadingIcon = { Glyph(R.drawable.yapper_copy) }, text = { Text(copyLabel) }, onClick = {
+                                            actionsOpen = false
+                                            copyMessage(message)
+                                        })
+                                    if (own && !channel.archived) DropdownMenuItem(enabled = actionsAllowed,
+                                        leadingIcon = { Glyph(R.drawable.yapper_pencil) }, text = { Text(copy("editMessage")) }, onClick = {
+                                            actionsOpen = false
+                                            model.openMessageEdit(message)
+                                        })
+                                    if (mayDelete) DropdownMenuItem(enabled = actionsAllowed,
+                                        leadingIcon = { Glyph(R.drawable.yapper_trash_2, color = Danger) },
+                                        text = { Text(copy("deleteMessage"), color = Danger) }, onClick = {
+                                            actionsOpen = false
+                                            delete = message
+                                        })
+                                }
                             }
                         }
                     }

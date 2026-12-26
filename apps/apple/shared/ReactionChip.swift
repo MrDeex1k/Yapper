@@ -32,6 +32,7 @@ struct ReactionChip: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: own)
         .accessibilityLabel("\(reactionName(reaction.emoji, model.language)): \(names)")
         .accessibilityAddTraits(readOnly ? [] : own ? [.isToggle, .isSelected] : .isToggle)
         .help(names)

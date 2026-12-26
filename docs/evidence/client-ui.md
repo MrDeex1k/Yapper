@@ -84,3 +84,18 @@ Screenshots of a seeded community at 1280, 390 and 320 px showed three faults th
 - One new message at the live edge slides in over 190 ms. Hydration, pagination, reconnect and bursts stay still, as does everything under reduced motion.
 
 New browser assertions cover the pointer position, the focus after deletion and the leave button at 320 px. All 42 scenarios passed across Chromium, Firefox and WebKit, and `pnpm check` passed. Not verified: screen readers, physical audio, a physical phone, and motion timing beyond automated runs.
+
+### Native refinement
+
+Apple, Android and GPUI now follow the Web layout for grouped messages: no header line, the time in the avatar gutter and the controls in a right column. On phones one overflow button replaces the two buttons, and its menu starts with the reaction action. Long press opens the same actions.
+
+Running the apps against the seeded community on a Pixel 9 emulator and an iPhone 16e simulator (iOS 18.6) exposed faults that the builds had not shown. All are fixed and were checked again on the same devices:
+
+- The gutter time and the header time used different clock formats on Android in Polish and on iOS in English.
+- The iOS channel drawer sat in the middle of the screen instead of at the leading edge.
+- A swipe that closed the iOS drawer also opened the channel under the finger. A fast swipe and a slow drag now only close it, a short drag springs back, and a tap still opens a channel.
+- On iOS a first reaction to the newest message stayed hidden behind the composer.
+
+Joining, the message menu, adding a reaction and the drawer were exercised and long press were exercised on both phones, with the chat in both languages. Android assembly and lint and both Apple Debug builds passed. For GPUI, Clippy passed with warnings denied, and 55 tests passed with one ignored.
+
+Not verified: the new GPUI and macOS layouts on screen, tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling. New messages do not animate on native clients.
