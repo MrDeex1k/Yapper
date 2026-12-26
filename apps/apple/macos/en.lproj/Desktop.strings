@@ -36,6 +36,8 @@
 "copy" = "Copy";
 "create" = "Create";
 "currentServer" = "Current server";
+"soundOff" = "Sound off";
+"listeningOnly" = "Listening only";
 "deafen" = "Deafen";
 "delete" = "Delete";
 "deleteMessage" = "Delete message";

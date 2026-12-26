@@ -111,11 +111,15 @@ function VoiceSession({
               {voice.status === "connected" ? (
                 <>
                   <span className="voice-connected-label">{t.connected} · </span>
-                  {voice.muted
-                    ? voice.pushToTalk && canSpeak
-                      ? t.pushToTalkKeyboard
-                      : t.micMutedStatus
-                    : t.micOnStatus}
+                  {voice.deafened
+                    ? t.soundOff
+                    : !voice.canPublish
+                      ? t.listeningOnly
+                      : voice.muted
+                        ? voice.pushToTalk && canSpeak
+                          ? t.pushToTalkKeyboard
+                          : t.micMutedStatus
+                        : t.micOnStatus}
                 </>
               ) : (
                 t[voice.status]
@@ -136,6 +140,14 @@ function VoiceSession({
               onClick={() => updateDetails(!detailsOpen)}
             >
               <SlidersHorizontal size={17} aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              className="voice-leave"
+              label={t.leaveVoice}
+              onClick={() => void voice.leave()}
+            >
+              <PhoneOff size={17} />
             </IconButton>
           </TooltipProvider>
         </div>
@@ -227,14 +239,6 @@ function VoiceButtons({
         </IconButton>
       )}
       {!compact && <DeafenButton voice={voice} locale={locale} />}
-      <IconButton
-        variant="ghost"
-        className="voice-leave"
-        label={t.leaveVoice}
-        onClick={() => void voice.leave()}
-      >
-        <PhoneOff size={17} />
-      </IconButton>
     </>
   );
 }

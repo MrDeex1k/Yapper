@@ -917,14 +917,15 @@ impl Yapper {
             CallState::Joining => copy.connecting,
             CallState::Reconnecting => copy.reconnecting,
             CallState::Leaving => copy.disconnecting,
+            CallState::Connected if call.deafened => copy.sound_off,
             CallState::Connected if !call.can_publish => copy.listening_only,
-            CallState::Connected if call.deafened => copy.deafen,
             CallState::Connected if call.microphone_active => copy.microphone_on_status,
             CallState::Connected => copy.microphone_muted_status,
         };
         let summary = div()
             .flex()
-            .flex_1()
+            .when(compact, |row| row.flex_1())
+            .when(!compact, |row| row.w_full())
             .min_w(px(0.))
             .items_center()
             .gap(px(8.))
@@ -961,8 +962,9 @@ impl Yapper {
             .flex_none()
             .w_full()
             .flex()
-            .items_center()
-            .gap(px(if compact { 12. } else { 4. }))
+            .when(compact, |dock| dock.items_center())
+            .when(!compact, |dock| dock.flex_col().items_start())
+            .gap(px(if compact { 12. } else { 8. }))
             .px(px(12.))
             .py(px(9.))
             .bg(rgb(NAVIGATION))

@@ -322,8 +322,13 @@ private fun Workspace(model: MobileModel) {
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(voice.channel.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(copy(if (!voice.connected) "connecting" else if (voice.microphone) "micActive" else "micMuted"),
-                                color = Muted, fontSize = 12.sp, maxLines = 1)
+                            Text(copy(when {
+                                !voice.connected -> "connecting"
+                                voice.deafened -> "soundOff"
+                                !voice.canPublish -> "listeningOnly"
+                                voice.microphone -> "micActive"
+                                else -> "micMuted"
+                            }), color = Muted, fontSize = 12.sp)
                         }
                         IconButton(enabled = voice.connected && voice.canPublish && !voice.deafened, onClick = {
                             if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {

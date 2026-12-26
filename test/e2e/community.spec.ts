@@ -896,6 +896,10 @@ test("joins voice muted, switches microphone modes and leaves", async ({ page, b
     await expect(mute).toBeEnabled({ timeout: 20_000 });
     const pushToTalk = guest.getByRole("checkbox", { name: new RegExp(en.pushToTalk, "i") });
     await expect(pushToTalk).toBeHidden();
+    await expect(guest.locator(".voice-controls button").last()).toHaveAttribute(
+      "aria-label",
+      en.leaveVoice,
+    );
     await guest.getByRole("button", { name: en.voiceDetails }).click();
     // Stage 7 moves the switch inside the Audio settings disclosure.
     const audioSettings = guest.locator("summary").getByText("Audio settings", { exact: true });

@@ -31,3 +31,9 @@ Map roles to Web CSS and Base UI, GPUI appearance, Apple shared colors and Compo
 - Terminal on macOS, Windows and Linux uses adaptive shortcut rows. Recheck narrow layouts and remapped bindings separately.
 
 Next step: correct the call dock and run the [platform scenarios](../plans/client-ui-plan.md#platform-work-and-acceptance). All platform acceptance remains open.
+
+## Phase 1 — call controls
+
+Web now puts disconnect after details. GPUI stacks the sidebar summary above the controls. Graphical clients distinguish disabled sound and listen-only mode from a muted microphone. The terminal already names the active voice state. Added a Web browser regression assertion for the last button.
+
+Local lint, formatting, workspace type checks, 62 Web tests, Web build, three translation checks, Android debug assembly and lint, and macOS debug build passed. Swift parsing passed. Browser execution, iOS build, GPUI compilation and physical audio remain open at this checkpoint. Next: reduce message header controls.

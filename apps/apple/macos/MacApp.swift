@@ -92,7 +92,12 @@ struct MacApp: App {
 }
 
 private extension VoiceState {
-    var status: String { !connected ? "connecting" : microphone ? "micActive" : "micMuted" }
+    var status: String {
+        if !connected { return "connecting" }
+        if deafened { return "soundOff" }
+        if !canPublish { return "listeningOnly" }
+        return microphone ? "micActive" : "micMuted"
+    }
 }
 
 /// Call controls for the main menu and the menu bar icon.

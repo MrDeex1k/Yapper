@@ -211,15 +211,16 @@ struct Workspace: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(voice.channel.name).yapperFont(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(t(!voice.connected ? "connecting" : voice.microphone ? "micActive" : "micMuted"))
-                        .yapperFont(.caption).foregroundStyle(muted).lineLimit(1)
+                    Text(t(!voice.connected ? "connecting" : voice.deafened ? "soundOff" :
+                           !voice.canPublish ? "listeningOnly" : voice.microphone ? "micActive" : "micMuted"))
+                        .yapperFont(.caption).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 SymbolButton(symbol: voice.microphone ? "mic" : "mic.slash",
                              title: t(voice.microphone ? "micOn" : "micOff"),
                              color: voice.microphone ? accent : foreground,
                              enabled: voice.connected && voice.canPublish && !voice.deafened, action: model.toggleMic)
-                SymbolButton(symbol: "headphones", title: t(voice.deafened ? "undeafen" : "deafen"),
+                SymbolButton(symbol: voice.deafened ? "speaker.slash" : "headphones", title: t(voice.deafened ? "undeafen" : "deafen"),
                              color: voice.deafened ? accent : muted, action: model.toggleDeafen)
                 SymbolButton(symbol: "slider.horizontal.3", title: t("audioSettings")) { audioPanel = true }
                 SymbolButton(symbol: "phone.down", title: t("leaveVoice"), color: danger, action: model.leaveVoice)

@@ -36,6 +36,8 @@
 "copy" = "Kopiuj";
 "create" = "Utwórz";
 "currentServer" = "Bieżący serwer";
+"soundOff" = "Dźwięk wyłączony";
+"listeningOnly" = "Tylko odsłuch";
 "deafen" = "Wycisz dźwięk";
 "delete" = "Usuń";
 "deleteMessage" = "Usuń wiadomość";
