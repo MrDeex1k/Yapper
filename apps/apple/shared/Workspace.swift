@@ -11,6 +11,19 @@ func avatarColor(_ id: String) -> Color {
             Color(red: 81/255, green: 62/255, blue: 80/255)][digit % 4]
 }
 
+struct AppearanceSettings: View {
+    @ObservedObject var model: CommunityModel
+    @AppStorage("denseChat") private var dense = false
+    @AppStorage("neutralAvatars") private var neutral = false
+
+    var body: some View {
+        Toggle(model.text("denseChat"), isOn: $dense)
+        Toggle(model.text("neutralAvatars"), isOn: $neutral)
+        Button(model.text("resetAppearance")) { dense = false; neutral = false }
+            .disabled(!dense && !neutral)
+    }
+}
+
 struct SymbolButton: View {
     let symbol: String
     let title: String
@@ -156,6 +169,7 @@ struct Workspace: View {
                     Spacer()
                     LanguageButton()
                     Menu {
+                        Menu(t("appearance")) { AppearanceSettings(model: model) }
                         if ["owner", "moderator"].contains(membership.participant.role) {
                             Button(t("preferences")) { staffPanel = true }
                         }
@@ -262,6 +276,7 @@ struct UnreadMark: View {
 }
 
 struct Chat: View {
+    @AppStorage("neutralAvatars") private var neutral = false
     @EnvironmentObject var model: CommunityModel
     @State private var draft = ""
     @State private var editing: Message?
@@ -433,7 +448,7 @@ struct Chat: View {
         let mayDelete = own || ["owner", "moderator"].contains(participant?.role ?? "")
         return HStack(alignment: .top, spacing: 10) {
             Text(String(message.nickname.prefix(1)).uppercased()).yapperFont(.subheadline.weight(.semibold))
-                .frame(width: 34, height: 34).background(avatarColor(message.authorId), in: .circle).opacity(grouped ? 0 : 1)
+                .frame(width: 34, height: 34).background(neutral ? selectedSurface : avatarColor(message.authorId), in: .circle).opacity(grouped ? 0 : 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -497,6 +512,7 @@ struct Chat: View {
 
 /// The messages of one channel. Its identity is the channel, so every visit starts at the newest message.
 private struct Timeline<Row: View>: View {
+    @AppStorage("denseChat") private var dense = false
     let messages: [Message]
     let hasOlder: Bool
     let loadingOlder: Bool
@@ -511,7 +527,7 @@ private struct Timeline<Row: View>: View {
         GeometryReader { viewport in
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 9) {
+                    LazyVStack(alignment: .leading, spacing: dense ? 2 : 9) {
                         if hasOlder {
                             Button(olderTitle, action: loadOlder).frame(maxWidth: .infinity, minHeight: 44)
                                 .disabled(loadingOlder)

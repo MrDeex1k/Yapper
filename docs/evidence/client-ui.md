@@ -61,3 +61,9 @@ Web, Apple and Android suppress repeated author headers and avatars for adjacent
 Graphical clients map the last hexadecimal digit of a participant UUID modulo four to #394356, #31504b, #574139 and #513e50. Web caps prose at 80ch, uses a send arrow, labels initial history loading and highlights speaking and reaction feedback. Apple caps long text. Android and Web avoid suggesting a post in an empty archive. GPUI now groups copy, edit and delete. The terminal omits inactive microphone and leave hints.
 
 64 Web tests, lint, formatting, types, Web build, three localization checks, both Apple builds, Android debug assembly and lint passed. Rustfmt ran. Linux compilation is in progress. Native interaction, accessibility, motion and usability reviews remain open. Next: optional local display choices.
+
+## Phase 6 — local appearance
+
+Web, Apple, Android and GPUI provide compact spacing, neutral initials and a reset scoped to those choices. Changes apply to the conversation immediately. The terminal keeps its contextual footer and existing F2 bindings.
+
+The local workspace check passed, including 64 Web tests. All 42 browser scenarios passed across Chromium, Firefox and WebKit, including persistence after reload and resetting appearance. Android assembly and lint and both Apple Debug builds passed. Rustfmt passed. The first Linux build stopped because the WebRTC archive requires Clang 21 and Debian supplied 19. Retrying with Ubuntu 26.04. Next: verify Linux and record the outstanding device acceptance.

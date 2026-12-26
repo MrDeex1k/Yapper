@@ -517,6 +517,7 @@ impl Yapper {
         message_row(
             message,
             grouped,
+            &self.preferences,
             div()
                 .flex_1()
                 .min_w(px(0.))
@@ -772,7 +773,12 @@ fn message_body(message: &Message) -> InteractiveText {
     .on_click(links, move |index, _, cx| cx.open_url(&addresses[index]))
 }
 
-fn message_row(message: &Message, grouped: bool, content: Div) -> Div {
+fn message_row(
+    message: &Message,
+    grouped: bool,
+    preferences: &super::Preferences,
+    content: Div,
+) -> Div {
     let initial: String = message
         .nickname
         .chars()
@@ -782,7 +788,13 @@ fn message_row(message: &Message, grouped: bool, content: Div) -> Div {
     div()
         .flex()
         .gap(px(13.))
-        .py(px(if grouped { 3. } else { 10. }))
+        .py(px(if preferences.dense_chat {
+            2.
+        } else if grouped {
+            3.
+        } else {
+            10.
+        }))
         .child(
             div()
                 .flex_none()
@@ -795,7 +807,11 @@ fn message_row(message: &Message, grouped: bool, content: Div) -> Div {
                 .text_size(text_length(13.))
                 .when(!grouped, |avatar| {
                     avatar
-                        .bg(rgb(super::appearance::avatar_color(&message.author_id)))
+                        .bg(rgb(if preferences.neutral_avatars {
+                            SELECTED
+                        } else {
+                            super::appearance::avatar_color(&message.author_id)
+                        }))
                         .child(initial)
                 }),
         )

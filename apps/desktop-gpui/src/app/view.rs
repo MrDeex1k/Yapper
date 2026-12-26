@@ -746,9 +746,11 @@ impl Yapper {
                     .justify_center()
                     .size(px(32.))
                     .rounded_full()
-                    .bg(rgb(super::appearance::avatar_color(
-                        &admission.membership.participant.id,
-                    )))
+                    .bg(rgb(if self.preferences.neutral_avatars {
+                        SELECTED
+                    } else {
+                        super::appearance::avatar_color(&admission.membership.participant.id)
+                    }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(text_length(13.))
                     .child(initial),
@@ -1191,6 +1193,8 @@ impl Yapper {
     fn display_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let copy = self.language.copy();
         let current_size = self.preferences.message_size();
+        let dense = self.preferences.dense_chat;
+        let neutral = self.preferences.neutral_avatars;
         let message_notifications = self.preferences.message_notifications;
         let owner = cx.entity().downgrade();
         let settings = outline_button("display-settings", cx)
@@ -1198,7 +1202,44 @@ impl Yapper {
             .child(icon("icons/sliders-horizontal.svg", 16., TEXT).into_any_element())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let app = owner.clone();
+                let density = owner.clone();
+                let colors = owner.clone();
+                let reset = owner.clone();
                 let menu = menu
+                    .item(PopupMenuItem::new(copy.dense_chat).checked(dense).on_click(
+                        move |_, _, cx| {
+                            let _ = density.update(cx, |app, cx| {
+                                app.preferences.dense_chat = !app.preferences.dense_chat;
+                                app.preferences.save();
+                                app.remeasure_history();
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new(copy.neutral_avatars)
+                            .checked(neutral)
+                            .on_click(move |_, _, cx| {
+                                let _ = colors.update(cx, |app, cx| {
+                                    app.preferences.neutral_avatars =
+                                        !app.preferences.neutral_avatars;
+                                    app.preferences.save();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(copy.reset_appearance).on_click(move |_, _, cx| {
+                            let _ = reset.update(cx, |app, cx| {
+                                app.preferences.neutral_avatars = false;
+                                app.preferences.dense_chat = false;
+                                app.preferences.save();
+                                app.remeasure_history();
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .separator()
                     .item(
                         PopupMenuItem::new(copy.message_notifications)
                             .checked(message_notifications)

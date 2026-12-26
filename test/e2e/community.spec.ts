@@ -960,3 +960,19 @@ test("shows muted participants joining and leaving voice without delay", async (
     await Promise.all(contexts.map((context) => context.close()));
   }
 });
+
+test("persists local chat appearance and restores defaults", async ({ page }) => {
+  await openOwner(page);
+  const trigger = page.getByRole("button", { name: en.appearance, exact: true });
+  const workspace = page.locator(".chat-workspace");
+  await trigger.click();
+  await page.getByRole("checkbox", { name: en.denseChat }).check();
+  await page.getByRole("checkbox", { name: en.neutralAvatars }).check();
+  await page.reload();
+  await expect(workspace).toHaveAttribute("data-dense", "true");
+  await expect(workspace).toHaveAttribute("data-neutral", "true");
+  await trigger.click();
+  await page.getByRole("button", { name: en.resetAppearance }).click();
+  await expect(workspace).toHaveAttribute("data-dense", "false");
+  await expect(workspace).toHaveAttribute("data-neutral", "false");
+});

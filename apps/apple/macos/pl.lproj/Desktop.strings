@@ -38,6 +38,10 @@
 "currentServer" = "Bieżący serwer";
 "soundOff" = "Dźwięk wyłączony";
 "listeningOnly" = "Tylko odsłuch";
+"appearance" = "Wygląd";
+"denseChat" = "Kompaktowe wiadomości";
+"neutralAvatars" = "Neutralne awatary";
+"resetAppearance" = "Przywróć domyślny wygląd";
 "deafen" = "Wycisz dźwięk";
 "delete" = "Usuń";
 "deleteMessage" = "Usuń wiadomość";

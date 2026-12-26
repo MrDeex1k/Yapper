@@ -518,6 +518,27 @@ h1 {
   color: var(--muted);
   font-size: 11px;
 }
+.appearance-menu.catalog-menu {
+  display: grid;
+  padding: 12px;
+  max-width: calc(100vw - 16px);
+}
+.appearance-menu label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  accent-color: var(--accent);
+}
+.chat-workspace[data-neutral="true"] .person-avatar {
+  background: var(--selected);
+}
+.chat-workspace[data-dense="true"] .message-row {
+  padding-block: 4px;
+}
+.chat-workspace[data-dense="true"] .message-content > p {
+  margin-top: 0;
+}
 .person-avatar[data-tone="0"] {
   background: #394356;
 }

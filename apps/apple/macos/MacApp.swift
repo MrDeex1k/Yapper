@@ -150,6 +150,7 @@ private struct DesktopTextSettings: View {
                     Text(verbatim: "\(size) pt").tag(size)
                 }
             }
+            AppearanceSettings(model: model)
             Toggle(model.text("messageNotifications"), isOn: $notifications)
                 .onChange(of: notifications) { _, wanted in
                     guard wanted else { return }
@@ -163,12 +164,13 @@ private struct DesktopTextSettings: View {
             if denied { Text(model.text("notificationsDenied")).yapperFont(.caption).foregroundStyle(danger) }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
+        .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 struct DesktopWorkspace: View {
+    @AppStorage("neutralAvatars") private var neutral = false
     @EnvironmentObject var model: CommunityModel
     let member: Membership
     @State private var columns = NavigationSplitViewVisibility.all
@@ -201,7 +203,7 @@ struct DesktopWorkspace: View {
                 Rectangle().fill(divider).frame(height: 1)
                 HStack {
                     Text(String(member.participant.nickname.prefix(1)).uppercased()).fontWeight(.semibold)
-                        .frame(width: 32, height: 32).background(avatarColor(member.participant.id), in: Circle())
+                        .frame(width: 32, height: 32).background(neutral ? selectedSurface : avatarColor(member.participant.id), in: Circle())
                     VStack(alignment: .leading) {
                         Text(member.participant.nickname).fontWeight(.semibold)
                         Text(t(member.participant.role)).yapperFont(.caption).foregroundStyle(muted)

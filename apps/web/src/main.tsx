@@ -18,6 +18,7 @@ import {
 } from "@tanstack/react-router";
 import { ArrowRight, PanelLeft, Hash, MicOff, Server, Settings, Volume2 } from "lucide-react";
 import { Button, Dialog, Input } from "@yapper/ui";
+import { AppearanceMenu, useAppearance } from "./appearance";
 import { avatarTone } from "./avatar";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CommunityState, CurrentUser } from "@yapper/api";
@@ -399,6 +400,7 @@ function Conversation({
   const [panel, setPanel] = useState<StaffPanel | null>(null);
   const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
+  const [appearance, setAppearance] = useAppearance();
   const compact = useSyncExternalStore(subscribeToCompactLayout, isCompactLayout);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const channelToggle = useRef<HTMLButtonElement>(null);
@@ -461,6 +463,8 @@ function Conversation({
         kicked={conversation.status === "kicked"}
       />
       <WorkspaceProfile
+        appearance={<AppearanceMenu locale={locale} value={appearance} onChange={setAppearance} />}
+        neutral={appearance.neutral}
         user={user}
         locale={locale}
         language={language}
@@ -478,7 +482,7 @@ function Conversation({
     </>
   );
   return (
-    <div className="chat-workspace">
+    <div className="chat-workspace" data-dense={appearance.dense} data-neutral={appearance.neutral}>
       <header className="topbar">
         <Button
           ref={channelToggle}
@@ -829,6 +833,8 @@ function ConversationSidebar({
 }
 
 function WorkspaceProfile({
+  appearance,
+  neutral,
   user,
   locale,
   language,
@@ -837,6 +843,8 @@ function WorkspaceProfile({
   onSignOutEverywhere,
   onError,
 }: {
+  appearance: React.ReactNode;
+  neutral: boolean;
   user: CurrentUser;
   locale: Locale;
   language: React.ReactNode;
@@ -848,7 +856,10 @@ function WorkspaceProfile({
   const t = messages[locale];
   return (
     <div id="workspace-profile" className="self-row">
-      <span className="person-avatar" data-tone={avatarTone(user.participant.id)}>
+      <span
+        className="person-avatar"
+        data-tone={neutral ? undefined : avatarTone(user.participant.id)}
+      >
         {user.participant.nickname.slice(0, 1).toUpperCase()}
       </span>
       <div>
@@ -856,6 +867,7 @@ function WorkspaceProfile({
         <small>{t[user.participant.role]}</small>
       </div>
       <span className="mobile-workspace-language">{language}</span>
+      {appearance}
       {user.account ? (
         <AccountMenu
           locale={locale}

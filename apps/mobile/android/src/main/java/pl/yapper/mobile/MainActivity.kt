@@ -478,6 +478,15 @@ private fun WorkspaceChannels(
                         Glyph(R.drawable.yapper_sliders_horizontal, label = copy("preferences"))
                     }
                     DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+                        DropdownMenuItem(text = { Text(copy("denseChat")) },
+                            trailingIcon = { Checkbox(checked = model.denseChat, onCheckedChange = null) },
+                            onClick = { model.changeAppearance(!model.denseChat, model.neutralAvatars) })
+                        DropdownMenuItem(text = { Text(copy("neutralAvatars")) },
+                            trailingIcon = { Checkbox(checked = model.neutralAvatars, onCheckedChange = null) },
+                            onClick = { model.changeAppearance(model.denseChat, !model.neutralAvatars) })
+                        DropdownMenuItem(text = { Text(copy("resetAppearance")) },
+                            enabled = model.denseChat || model.neutralAvatars, onClick = { model.changeAppearance(false, false) })
+                        HorizontalDivider(color = Line)
                         if (member.participant.role in setOf("owner", "moderator")) {
                             DropdownMenuItem(text = { Text(copy("admissionSettings")) }, onClick = { options = false; openStaffPanel() })
                         }
@@ -650,10 +659,10 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                     Column {
                         if (day != null) Text(day, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).semantics { heading() },
                             color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (model.denseChat) 1.dp else 5.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             val avatar = message.authorId.lastOrNull()?.digitToIntOrNull(16)?.let { AvatarColors[it % 4] } ?: Selected
-                            if (grouped) Spacer(Modifier.width(34.dp)) else Box(Modifier.size(34.dp).clip(CircleShape).background(avatar), contentAlignment = Alignment.Center) {
+                            if (grouped) Spacer(Modifier.width(34.dp)) else Box(Modifier.size(34.dp).clip(CircleShape).background(if (model.neutralAvatars) Selected else avatar), contentAlignment = Alignment.Center) {
                                 Text(message.nickname.take(1).uppercase(), color = Foreground, fontWeight = FontWeight.SemiBold)
                             }
                             Column(Modifier.weight(1f)) {

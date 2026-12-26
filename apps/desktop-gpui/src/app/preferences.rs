@@ -17,6 +17,10 @@ pub(super) struct Preferences {
     #[serde(default)]
     pub(super) message_size: Option<u8>,
     #[serde(default)]
+    pub(super) dense_chat: bool,
+    #[serde(default)]
+    pub(super) neutral_avatars: bool,
+    #[serde(default)]
     pub(super) microphone_on_join: bool,
     /// Off until the user asks for it.
     #[serde(default)]
