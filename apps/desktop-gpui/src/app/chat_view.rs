@@ -7,6 +7,7 @@ use super::{
     },
     chat::{Chat, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
 };
+use crate::copy::Language;
 use crate::server::{Admission, Channel, Message, attachments::MAX_FILES};
 use gpui::prelude::*;
 use gpui::{
@@ -59,6 +60,10 @@ impl Yapper {
                             .when(unread, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(channel.name.clone()),
                     )
+                    .when(channel.archived, |row| {
+                        row.child(div().flex_1())
+                            .child(icon("icons/archive.svg", 14., MUTED).flex_none())
+                    })
                     .when(unread, |row| {
                         row.child(
                             div()
@@ -70,6 +75,9 @@ impl Yapper {
                     })
                     .into_any_element(),
             )
+            .when(channel.archived, |button| {
+                button.tooltip(self.language.copy().archived_chat)
+            })
             .when(unread, |button| button.tooltip(self.language.copy().unread))
             .on_click(
                 cx.listener(move |app, _, window, cx| app.select_text(id.clone(), window, cx)),
@@ -435,7 +443,7 @@ impl Yapper {
         let copy = self.language.copy();
         let editing = !archived && chat.edit.as_ref().is_some_and(|edit| edit.id == message.id);
         let deleting = chat.delete_confirmation.as_ref() == Some(&message.id);
-        let time = sent.map(|sent| sent.strftime("%H:%M").to_string());
+        let time = sent.map(|sent| clock(sent, self.language));
         // The button and a right click open the same menu.
         let actions = {
             let body = message.body.clone();
@@ -543,7 +551,13 @@ impl Yapper {
         message_row(
             message,
             // The gutter keeps the time of a continued message, which has no header.
-            grouped.then(|| time.unwrap_or_default()),
+            // The day period after the space does not fit there.
+            grouped.then(|| {
+                time.as_deref()
+                    .and_then(|time| time.split(' ').next())
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
             &self.preferences,
             div()
                 .flex_1()
@@ -755,6 +769,15 @@ fn message_action_panel(accent: u32) -> Div {
         )
 }
 
+/// The time of a message in the clock format of the chosen language.
+fn clock(sent: &ZonedDateTime, language: Language) -> String {
+    let format = match language {
+        Language::English => "%-I:%M %p",
+        Language::Polish => "%H:%M",
+    };
+    sent.strftime(format).to_string()
+}
+
 fn local_time(sent: Timestamp) -> ZonedDateTime {
     sent.to_zoned_datetime(TimeZone::system())
 }
@@ -854,4 +877,16 @@ fn message_row(
         })
         .child(content)
         .child(controls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_follows_the_language() {
+        let sent = "2026-12-26T13:05:00[UTC]".parse().unwrap();
+        assert_eq!(clock(&sent, Language::English), "1:05 PM");
+        assert_eq!(clock(&sent, Language::Polish), "13:05");
+    }
 }

@@ -260,7 +260,19 @@ impl Yapper {
     }
 
     fn reaction_panel(&self, archived: bool, cx: &mut Context<Self>) -> Div {
-        let panel = div().w(px(PANEL_WIDTH)).flex().flex_col().gap(px(6.));
+        let quick = !archived
+            && self
+                .chat
+                .as_ref()
+                .and_then(|chat| chat.reaction_picker.as_ref())
+                .is_some_and(|picker| picker.choices == Choices::Quick);
+        // The first choices and the button for the rest fill one shorter row.
+        let width = if quick {
+            (QUICK_CHOICES + 1) as f32 * CHOICE_SIZE
+        } else {
+            PANEL_WIDTH
+        };
+        let panel = div().w(px(width)).flex().flex_col().gap(px(6.));
         let (Some(chat), Some(admission)) = (&self.chat, &self.admission) else {
             return panel;
         };
