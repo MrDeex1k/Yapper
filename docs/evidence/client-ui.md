@@ -96,6 +96,6 @@ Running the apps against the seeded community on a Pixel 9 emulator and an iPhon
 - A swipe that closed the iOS drawer also opened the channel under the finger. A fast swipe and a slow drag now only close it, a short drag springs back, and a tap still opens a channel.
 - On iOS a first reaction to the newest message stayed hidden behind the composer.
 
-Joining, the message menu, adding a reaction and the drawer were exercised and long press were exercised on both phones, with the chat in both languages. Android assembly and lint and both Apple Debug builds passed. For GPUI, Clippy passed with warnings denied, and 55 tests passed with one ignored.
+Joining, the message menu, adding a reaction, the drawer and long press were exercised on both phones, with the chat in both languages. Android assembly and lint and both Apple Debug builds passed. For GPUI, Clippy passed with warnings denied, and 55 tests passed with one ignored.
 
 Not verified: the new GPUI and macOS layouts on screen, tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling. New messages do not animate on native clients.
