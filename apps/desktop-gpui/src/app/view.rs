@@ -1318,6 +1318,13 @@ impl Yapper {
                                                 cx,
                                             );
                                         });
+                                        app.staff_search.update(cx, |input, cx| {
+                                            input.set_placeholder(
+                                                language.copy().search_roles,
+                                                window,
+                                                cx,
+                                            );
+                                        });
                                         cx.notify();
                                     });
                                 }),
@@ -1516,6 +1523,7 @@ pub(super) fn field(
                 .child(
                     Input::new(state)
                         .appearance(false)
+                        .min_h_full()
                         .px(px(14.))
                         .context_menu(move |menu, _, cx| {
                             let able = menu_state.read(cx).context_menu_capabilities();

@@ -852,8 +852,11 @@ impl Yapper {
                 let shown = sent.is_some_and(|message| chat.show_sent(message));
                 if let Some(draft) = draft {
                     if is_current {
-                        app.message_input
-                            .update(cx, |input, cx| input.set_value(draft, window, cx));
+                        app.message_input.update(cx, |input, cx| {
+                            input.set_value(draft, window, cx);
+                            let end = input.text().len();
+                            input.set_selected_range(end..end, cx);
+                        });
                     } else {
                         chat.draft = draft;
                     }

@@ -105,14 +105,20 @@ The macOS app was then checked on screen on a MacBook against the same seeded co
 - A right click on message text opened the system's text editing menu. It now opens the message menu, and dragging still selects text.
 - The accessibility label of the time used the system clock format instead of the one on screen. This also applied to iOS, whose build passed after the change but was not run again.
 
-GPUI was checked on screen on Windows at 1200 × 800 and 200% display scaling, at commit e30fafa. Grouped messages, wrapping, reactions, the message menu, compact spacing, neutral initials and their reset looked right, as did the empty channel in Polish and the voice dock layout in English. The Remote Desktop session then disconnected, so the 640 × 600 layout was not reached. The check led to three fixes, which have not been seen on screen:
+GPUI was checked on screen on Windows in three rounds, in Polish and English, at 1200 × 800 and 640 × 600. The last round ran commit 90b2761, and then the three fixes that followed it, in the real Windows window at 200% display scaling. While the Remote Desktop session was disconnected, the same commits were checked as a Linux build with a software renderer at 100%. The checks covered joining, sending, editing and deleting messages, reactions, unread marks, archived and empty channels, the roles view, appearance choices, the channel drawer and the voice dock. These faults were fixed and seen fixed on screen:
 
-- In an archived channel the message menu button moved right on rows without a reaction button.
-- The voice control icons were clipped at the left and right.
-- A right click on a message opened nothing. It now opens the message menu.
+- A right click on a message opened nothing. It now opens the message menu, except on the message being edited, where only the text field has a menu.
+- The message menu button moved right in archived channels, and the voice icons were clipped.
+- English used the 24-hour clock, and the sidebar did not mark archived channels.
+- The quick reaction panel had an empty strip.
+- A workspace error appeared twice and could not be dismissed.
+- Enter submitted only the password field. It now submits every entry field, once.
+- Editing a message, and the draft restored after it, started with the caret before the text.
+- The menu of a text field stayed in English in Polish, as did the roles search placeholder after a language switch.
+- The top and bottom edges of a form field ignored clicks.
 
-After these fixes, formatting and Clippy passed and 55 tests passed with one ignored, on Linux. A Windows build passed with the first two fixes only.
+On Linux and on Windows, formatting and Clippy passed and 56 tests passed with one ignored.
 
-Two differences remain: GPUI always uses the 24-hour clock, and its sidebar does not mark archived channels.
+Known and left unchanged: Escape does not cancel editing or deletion, the audio menu does not mark the current device, an unread archived channel shows the tooltip for new messages, and a right click at the very edge of a form field opens no menu.
 
-Not verified: the three GPUI fixes and the 640 × 600 layout on screen, GPUI voice controls in Polish; opening a link in a message on macOS after the right click change; tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling. New messages do not animate on native clients.
+Not verified: sending, editing, deleting and leaving a call, and Cut, Copy and Paste from the text field menu, were not all repeated in the Windows window; they passed in the Linux build. Also not verified: opening a link in a message on macOS after the right click change; tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling other than GPUI at 100% and 200%. New messages do not animate on native clients.
