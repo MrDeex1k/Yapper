@@ -2,7 +2,9 @@ package yapper
 
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel as EventQueue
 import kotlinx.coroutines.delay
@@ -11,12 +13,14 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -38,6 +42,17 @@ internal class MemoryStore : DeviceStore {
     override fun removeSecret(key: String) { secrets.remove(key) }
     override fun readSetting(key: String) = settings[key]
     override fun saveSetting(key: String, value: String) { settings[key] = value }
+}
+
+/** Knows whether the code that runs now was dispatched by it. */
+private class MarkedDispatcher(private val target: CoroutineDispatcher) : CoroutineDispatcher() {
+    var running = false
+        private set
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) = target.dispatch(context, Runnable {
+        running = true
+        try { block.run() } finally { running = false }
+    })
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -72,6 +87,29 @@ class MobileClientTest {
             runCurrent()
             assertEquals(2, backend.tickets)
             assertNull(client.state.connectionProblem)
+            assertTrue(client.state.connected)
+        } finally {
+            client.dispose()
+        }
+    }
+
+    /** Apple's user interface crashes when the state changes on another thread than its own. */
+    @Test
+    fun eventsChangeTheStateOnlyOnTheDispatcher() = runTest {
+        val screen = MarkedDispatcher(StandardTestDispatcher(testScheduler))
+        val socket = StandardTestDispatcher(testScheduler)
+        val backend = Fixture()
+        backend.onEvents = { notify ->
+            withContext(socket) {
+                notify(Event(1, "ready"))
+                awaitCancellation()
+            }
+        }
+        val client = MobileClient(guest(), false, backend, screen) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            client.observe { state -> if (state.connected) assertTrue(screen.running) }
+            runCurrent()
             assertTrue(client.state.connected)
         } finally {
             client.dispose()
@@ -353,7 +391,7 @@ class MobileClientTest {
                 "/timeline?" in path -> {
                     timelines += path
                     val channel = path.substringBefore("/timeline").substringAfterLast('/')
-                    val message = """{"id":"$channel-message","authorId":"user-1","nickname":"Friend","channelId":"$channel","requestId":"request","sequence":5,"body":"$channel history","createdAt":"2026-01-01T00:00:00Z","revision":5}"""
+                    val message = """{"id":"$channel-message","authorId":"user-1","nickname":"Friend","channelId":"$channel","requestId":"request","sequence":5,"body":"$channel history","createdAt":"2026-01-01T00:00:00Z","revision":5,"bodyRevision":0}"""
                     Reply("""{"messages":[$message],"before":${if (channel == "general") 5 else 0},"revision":5}""")
                 }
                 else -> null
@@ -568,11 +606,50 @@ class MobileClientTest {
             runCurrent()
             assertEquals(listOf("first", "second"), client.state.messages?.map { it.id })
             assertEquals("Zażółć", client.state.messages?.first()?.nickname)
+            assertEquals("Zażółć", client.state.messages?.first()?.reactions?.single { it.emoji == "❤️" }?.who())
             assertEquals(reads, backend.deltas)
             announce("fourth", 4, 3)
             runCurrent()
             assertEquals(reads + 1, backend.deltas)
             assertEquals(listOf("first", "second"), client.state.messages?.map { it.id })
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun aTapChangesTheReactionOnceUntilTheServerAnswers() = runTest {
+        val backend = Fixture()
+        val answer = CompletableDeferred<Unit>()
+        var changes = """{"changes":[]}"""
+        fun message(revision: Int, reactions: String) = """{"id":"m1","authorId":"user-2","nickname":"Other","body":"Hello",""" +
+            """"sequence":1,"revision":$revision,"bodyRevision":0,"reactions":[$reactions]}"""
+        backend.intercept = { path ->
+            if (path.endsWith("/reactions")) answer.await()
+            when {
+                "/timeline?" in path -> Reply("""{"messages":[${message(1, "")}],"before":0,"revision":1}""")
+                "/messages/changes?after=1" in path -> Reply(changes)
+                else -> null
+            }
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        fun sent(active: Boolean) = "/api/v1/channels/general/messages/m1/reactions {\"emoji\":\"👍\",\"active\":$active}"
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            val shown = client.state.messages!!.single()
+            client.toggleReaction(shown, "👍")
+            client.toggleReaction(shown, "👍")
+            runCurrent()
+            assertFalse(client.state.busy, "a reaction does not block other actions")
+            val own = message(2, """{"emoji":"👍","participants":[{"id":"user-1","nickname":"Friend"}]}""")
+            changes = """{"changes":[{"id":"m1","revision":2,"message":$own}]}"""
+            answer.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(sent(true)), backend.reactions)
+            assertEquals("Friend", client.state.messages?.single()?.reactions?.single()?.who())
+            // The view can still hold the message from before the change.
+            client.toggleReaction(shown, "👍")
+            runCurrent()
+            assertEquals(listOf(sent(true), sent(false)), backend.reactions)
         } finally { client.dispose() }
     }
 
@@ -636,7 +713,11 @@ class MobileClientTest {
                 else -> Reply("""{"changes":[]}""")
             }
             private fun message(number: Long) =
-                """{"id":"m$number","authorId":"user-2","nickname":"Other","body":"Hello","sequence":$number,"revision":$number}"""
+                """{"id":"m$number","authorId":"user-2","nickname":"Other","body":"Hello","sequence":$number,"revision":$number,"bodyRevision":0}"""
+            override suspend fun upload(origin: String, path: String, file: String, size: Long, cookie: String,
+                                        bearer: String?, progress: (Long) -> Unit) = error("Unexpected upload")
+            override suspend fun download(origin: String, path: String, file: String, cookie: String, bearer: String?,
+                                          progress: (Long) -> Unit) = error("Unexpected download")
             override suspend fun events(origin: String, ticket: String, event: suspend (Event) -> Unit) {
                 event(Event(1, "ready"))
                 for (next in events) event(next)
@@ -959,7 +1040,7 @@ class MobileClientTest {
         }
 
         private fun message(id: String, body: String, revision: Long) =
-            """{"id":"$id","authorId":"user-1","nickname":"Friend","channelId":"c","requestId":"r","sequence":$revision,"body":"$body","createdAt":"2026-01-01T00:00:00Z","revision":$revision}"""
+            """{"id":"$id","authorId":"user-1","nickname":"Friend","channelId":"c","requestId":"r","sequence":$revision,"body":"$body","createdAt":"2026-01-01T00:00:00Z","revision":$revision,"bodyRevision":0}"""
 
         fun client(scheduler: TestCoroutineScheduler) =
             MobileClient(guest(), false, fixture, StandardTestDispatcher(scheduler)) { scheduler.currentTime }
@@ -978,6 +1059,7 @@ class MobileClientTest {
         var blockFirstDelta: CompletableDeferred<Unit>? = null
         val deltaStarted = CompletableDeferred<Unit>()
         val sends = mutableListOf<String>()
+        val reactions = mutableListOf<String>()
         var onEvents: suspend (suspend (Event) -> Unit) -> Unit = { notify ->
             notify(Event(1, "ready"))
             awaitCancellation()
@@ -1019,9 +1101,17 @@ class MobileClientTest {
                 if (sends.size == 1) error("Response lost after commit")
                 Reply("{}")
             }
+            path.endsWith("/reactions") -> {
+                reactions += "$path $payload"
+                Reply("""{"saved":true}""")
+            }
             else -> error("Unexpected request path $path")
         }
 
+        override suspend fun upload(origin: String, path: String, file: String, size: Long, cookie: String,
+                                    bearer: String?, progress: (Long) -> Unit) = error("Unexpected upload")
+        override suspend fun download(origin: String, path: String, file: String, cookie: String, bearer: String?,
+                                      progress: (Long) -> Unit) = error("Unexpected download")
         override suspend fun events(origin: String, ticket: String, event: suspend (Event) -> Unit) = onEvents(event)
         override fun close() = Unit
     }

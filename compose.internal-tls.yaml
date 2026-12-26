@@ -5,6 +5,13 @@ x-internal-ca: &internal-ca
   target: /run/yapper-tls/ca.crt
   read_only: true
   bind: { create_host_path: false }
+# RustFS negotiates the hybrid group with the server but cannot refuse classical groups.
+x-storage-tls: &storage-tls
+  type: bind
+  source: ${YAPPER_INTERNAL_TLS_DIR:?Required}/rustfs
+  target: /run/yapper-tls/rustfs
+  read_only: true
+  bind: { create_host_path: false }
 x-database-tls: &database-tls
   type: bind
   source: ${YAPPER_INTERNAL_TLS_DIR:?Required}/postgres
@@ -43,6 +50,22 @@ services:
     volumes:
       - *database-tls
       - ./deploy/pg-hba-tls.conf:/etc/postgresql/yapper-pg-hba.conf:ro
+  rustfs:
+    environment:
+      RUSTFS_TLS_PATH: /run/yapper-tls/rustfs
+    volumes: [*storage-tls]
+    healthcheck:
+      test:
+        [
+          CMD,
+          curl,
+          -fsS,
+          -o,
+          /dev/null,
+          --cacert,
+          /run/yapper-tls/rustfs/ca.crt,
+          "https://rustfs:9000/health/ready",
+        ]
   auth-migrate:
     environment: *auth-db-tls
     volumes: [*internal-ca]
@@ -74,6 +97,7 @@ services:
       AUTH_INTERNAL_URL: https://auth:3001
       LIVEKIT_INTERNAL_URL: https://livekit:9443
       SSL_CERT_FILE: /run/yapper-tls/ca.crt
+      S3_ENDPOINT: ${YAPPER_S3_ENDPOINT:-https://rustfs:9000}
     depends_on:
       livekit-tls: { condition: service_started }
     healthcheck:
@@ -115,6 +139,14 @@ services:
       - livekit
     command: ["--bind", "127.0.0.1"]
   livekit-tls:
+    user: "10004:10004"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    tmpfs:
+      - /data:uid=10004,gid=10004,mode=0700,size=4m,noexec,nosuid,nodev
+      - /config:uid=10004,gid=10004,mode=0700,size=1m,noexec,nosuid,nodev
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     logging: { driver: local, options: { max-size: "10m", max-file: "3" } }

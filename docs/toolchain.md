@@ -18,6 +18,7 @@ Approved on 2026-09-29: **pnpm + Turborepo + standard Vite, with Bun as the AUTH
 | Quality            | Bun lint, fmt, and check; Oxfmt; shadcn lint | Separate lint, formatting, types, and UI policy           |
 | Application server | Go                                           | Compilation and dependencies for the application server   |
 | Deployed services  | Docker Compose                               | Runtime lifecycle and networking                          |
+| File store         | RustFS, or an external S3 service            | Contents of the files in messages                         |
 
 Root scripts delegate repository scheduling to Turbo. AUTH scripts explicitly invoke Bun, for example `bun --watch src/index.ts` or `bun src/index.ts`. Browser JavaScript runs in the browser. Cargo builds the Windows and Linux desktop client.
 

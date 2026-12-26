@@ -86,6 +86,9 @@ pub struct Copy {
     pub load_older: &'static str,
     pub unread: &'static str,
     pub copy_message: &'static str,
+    pub add_reaction: &'static str,
+    pub more_reactions: &'static str,
+    pub who_reacted: &'static str,
     pub moderate_participant: &'static str,
     pub edit_message: &'static str,
     pub save_edit: &'static str,
@@ -93,6 +96,19 @@ pub struct Copy {
     pub dismiss_chat_action_error: &'static str,
     pub delete_message: &'static str,
     pub confirm_message_delete: &'static str,
+    pub add_files: &'static str,
+    pub uploading: &'static str,
+    pub retry_upload: &'static str,
+    pub remove_file: &'static str,
+    pub download_file: &'static str,
+    pub cancel_download: &'static str,
+    pub enlarge_image: &'static str,
+    pub confirm_message_delete_files: &'static str,
+    pub file_storage: &'static str,
+    pub file_storage_hint: &'static str,
+    pub file_storage_limit: &'static str,
+    pub file_storage_used: &'static str,
+    pub file_storage_saved: &'static str,
     pub confirm: &'static str,
     pub kick: &'static str,
     pub ban: &'static str,
@@ -201,6 +217,9 @@ const EN: Copy = Copy {
     load_older: "Load older messages",
     unread: "New messages",
     copy_message: "Copy message",
+    add_reaction: "Add a reaction",
+    more_reactions: "More reactions",
+    who_reacted: "Who reacted",
     moderate_participant: "Moderate participant",
     edit_message: "Edit message",
     save_edit: "Save",
@@ -208,6 +227,19 @@ const EN: Copy = Copy {
     dismiss_chat_action_error: "Dismiss",
     delete_message: "Delete message",
     confirm_message_delete: "Permanently delete the contents of this message?",
+    add_files: "Add files",
+    uploading: "Uploading",
+    retry_upload: "Retry upload",
+    remove_file: "Remove file",
+    download_file: "Download",
+    cancel_download: "Cancel download",
+    enlarge_image: "Enlarge image",
+    confirm_message_delete_files: "Permanently delete this message and its files?",
+    file_storage: "Space for files",
+    file_storage_hint: "Files in messages can use this much space on the server. Enter 0 to turn uploads off. Files already sent stay available.",
+    file_storage_limit: "Limit in GB",
+    file_storage_used: "Used",
+    file_storage_saved: "Space for files saved.",
     confirm: "Confirm",
     kick: "Disconnect from server",
     ban: "Ban participant",
@@ -316,6 +348,9 @@ const PL: Copy = Copy {
     load_older: "Wczytaj starsze wiadomości",
     unread: "Nowe wiadomości",
     copy_message: "Kopiuj wiadomość",
+    add_reaction: "Dodaj reakcję",
+    more_reactions: "Więcej reakcji",
+    who_reacted: "Kto zareagował",
     moderate_participant: "Moderuj uczestnika",
     edit_message: "Edytuj wiadomość",
     save_edit: "Zapisz",
@@ -323,6 +358,19 @@ const PL: Copy = Copy {
     dismiss_chat_action_error: "Zamknij",
     delete_message: "Usuń wiadomość",
     confirm_message_delete: "Trwale usunąć treść tej wiadomości?",
+    add_files: "Dodaj pliki",
+    uploading: "Przesyłanie",
+    retry_upload: "Ponów przesyłanie",
+    remove_file: "Usuń plik",
+    download_file: "Pobierz",
+    cancel_download: "Anuluj pobieranie",
+    enlarge_image: "Powiększ obraz",
+    confirm_message_delete_files: "Trwale usunąć tę wiadomość i jej pliki?",
+    file_storage: "Miejsce na pliki",
+    file_storage_hint: "Tyle miejsca na serwerze mogą zająć pliki z wiadomości. Wpisz 0, aby wyłączyć przesyłanie. Wysłane już pliki pozostaną dostępne.",
+    file_storage_limit: "Limit w GB",
+    file_storage_used: "Zajęte",
+    file_storage_saved: "Zapisano miejsce na pliki.",
     confirm: "Potwierdź",
     kick: "Rozłącz z serwerem",
     ban: "Zbanuj uczestnika",
@@ -364,6 +412,23 @@ impl Language {
             Self::English => "EN",
             Self::Polish => "PL",
         }
+    }
+
+    /// Formats a size like every other client: steps of 1024 and one decimal digit.
+    pub fn file_size(self, bytes: u64) -> String {
+        const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+        let mut value = bytes as f64;
+        let mut unit = 0;
+        while value >= 1024. && unit + 1 < UNITS.len() {
+            value /= 1024.;
+            unit += 1;
+        }
+        let number = ((value * 10.).round() / 10.).to_string();
+        let number = match self {
+            Self::English => number,
+            Self::Polish => number.replace('.', ","),
+        };
+        format!("{number} {}", UNITS[unit])
     }
 
     pub fn failure(self, error: Failure) -> &'static str {
@@ -472,6 +537,46 @@ impl Language {
                 "Could not start the microphone.",
                 "Nie można włączyć mikrofonu.",
             ),
+            Failure::TooManyFiles => (
+                "A message can have up to 4 files.",
+                "Wiadomość może mieć do 4 plików.",
+            ),
+            Failure::AttachmentTooLarge => (
+                "This file is larger than 100 MB.",
+                "Ten plik ma ponad 100 MB.",
+            ),
+            Failure::AttachmentUnavailable => (
+                "This file is no longer available. Remove it and add it again.",
+                "Ten plik nie jest już dostępny. Usuń go i dodaj ponownie.",
+            ),
+            Failure::DamagedImage => (
+                "This image is damaged. Try another copy.",
+                "Ten obraz jest uszkodzony. Spróbuj z inną kopią.",
+            ),
+            Failure::StorageFull => (
+                "The server has no room for more files. You can still send messages.",
+                "Na serwerze nie ma miejsca na kolejne pliki. Nadal możesz wysyłać wiadomości.",
+            ),
+            Failure::StorageUnavailable => (
+                "File storage is unavailable. Chat still works.",
+                "Magazyn plików jest niedostępny. Czat nadal działa.",
+            ),
+            Failure::StorageLimit => (
+                "Enter a number of GB, such as 5 or 0.5.",
+                "Wpisz liczbę GB, na przykład 5 lub 0,5.",
+            ),
+            Failure::FilePicker => (
+                "The file window did not open. On Linux, it needs a desktop portal.",
+                "Okno plików się nie otworzyło. W systemie Linux wymaga ono portalu pulpitu.",
+            ),
+            Failure::FileRead => (
+                "Could not read this file. Check that it still exists.",
+                "Nie udało się odczytać tego pliku. Sprawdź, czy nadal istnieje.",
+            ),
+            Failure::FileSave => (
+                "Could not save the file. Check the free space or choose another folder.",
+                "Nie udało się zapisać pliku. Sprawdź wolne miejsce lub wybierz inny folder.",
+            ),
         };
         match self {
             Self::English => en,
@@ -485,6 +590,25 @@ impl From<Language> for yapper_message_text::Language {
         match language {
             Language::English => Self::English,
             Language::Polish => Self::Polish,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_size_uses_the_separator_of_the_language() {
+        for (bytes, english, polish) in [
+            (0, "0 B", "0 B"),
+            (1023, "1023 B", "1023 B"),
+            (1536, "1.5 KB", "1,5 KB"),
+            (100 << 20, "100 MB", "100 MB"),
+            (5 << 30, "5 GB", "5 GB"),
+        ] {
+            assert_eq!(Language::English.file_size(bytes), english);
+            assert_eq!(Language::Polish.file_size(bytes), polish);
         }
     }
 }

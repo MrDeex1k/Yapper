@@ -1,6 +1,6 @@
 # Stage 2 voice controls evidence
 
-Local checks on 2026-11-21 used macOS arm64, Electron 45.4.1, LiveKit JS 2.25.0, LiveKit Server 1.13.11 and PostgreSQL 19 in OrbStack. The same React renderer serves browsers and Electron.
+Local checks on 2026-11-21 used macOS arm64, Electron 45.4.1, LiveKit JS 2.25.0, LiveKit Server and PostgreSQL 19 in OrbStack. The same React renderer serves browsers and Electron.
 
 - The connected room exposes microphone selection and, when supported, audio output selection. The browser exposes device names after the applicable permissions are granted. A browser without output selection uses its system output. On browsers with a device picker, the user can grant permission to another output. The [audio output selection API](https://developer.mozilla.org/en-US/docs/Web/API/Audio_Output_Devices_API) defines the browser and permission boundary.
 - The active speaker list identifies speaking participants and exposes local listening volume per remote participant. The session retains a participant's volume across room switches and changes of the LiveKit connection identity.

@@ -34,7 +34,8 @@ import { useVoice } from "./use-voice";
 import { VoicePanel } from "./voice-panel";
 import { errorText } from "./errors";
 import { MessageHistory } from "./message-history";
-import { MessageComposer, createDrafts } from "./message-composer";
+import { createDrafts } from "./drafts";
+import { MessageComposer } from "./message-composer";
 import { groupedChannels, isStaff, type ModerationNotice, type StaffPanel } from "./staff";
 import {
   AccountMenu,

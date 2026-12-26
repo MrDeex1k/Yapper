@@ -15,9 +15,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -68,14 +71,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import com.twilio.audioswitch.AudioDevice
+import yapper.Attachment
 import yapper.Channel
 import yapper.Membership
 import yapper.Message
 import yapper.MobileState
+import yapper.canSaveEdit
+import yapper.canSend
 import yapper.messageLength
 import yapper.mobileText
-import yapper.validMessage
-import yapper.applyStaff
 import yapper.voiceStaffActions
 import yapper.StaffPage
 import java.time.Instant
@@ -394,7 +398,7 @@ private fun Workspace(model: MobileModel) {
                         val actionsLabel = "${copy("participantActions")} · ${peer.name}"
                         IconButton(enabled = !state.busy, onClick = {
                             voiceStaffTarget = VoiceStaffTarget(audio.channel.id, peer.mediaIdentity, peer.name)
-                        }) { Text("⋯", Modifier.semantics { contentDescription = actionsLabel }) }
+                        }) { Glyph(R.drawable.yapper_ellipsis_vertical, label = actionsLabel) }
                     }
                 }
                 if (!peer.local) {
@@ -504,7 +508,7 @@ private fun WorkspaceChannels(
                             IconButton(enabled = connectionAllowed && !state.busy, onClick = {
                                 model.openStaffPanel()
                                 model.staffPanel?.channel = channel
-                            }) { Text("⋯", Modifier.semantics { contentDescription = channelActionsLabel }) }
+                            }) { Glyph(R.drawable.yapper_ellipsis_vertical, label = channelActionsLabel) }
                         }
                     }
                 }
@@ -533,6 +537,7 @@ private fun ChannelRow(channel: Channel, selected: Boolean, unread: Boolean, ena
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Chat(model: MobileModel, modifier: Modifier) {
     val state = model.state
@@ -541,6 +546,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     val list = key(channel?.id) { rememberLazyListState() }
     val draft = model.draft
     var delete by remember(channel?.id) { mutableStateOf<Message?>(null) }
+    var reacting by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
     val messages = state.messages
     var previousLatest by remember(list) { mutableLongStateOf(0L) }
     SideEffect {
@@ -577,7 +583,15 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         // Newer versions of Android confirm a copy themselves.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
     }
-    val maySend = validMessage(draft) && !state.sending && state.connectionProblem == null
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), model::addFiles)
+    val saver = rememberLauncherForActivityResult(SaveFile(), model::saveFile)
+    fun save(file: Attachment) {
+        model.savedFile = file
+        saver.launch(file)
+    }
+    var enlarged by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
+    val received = remember(model) { FileReceiver(model::addFiles) }
+    val maySend = canSend(draft, state.files) && !state.sending && state.connectionProblem == null
     fun send() = model.sendDraft { list.requestScrollToItem(0) }
     Column(modifier.fillMaxWidth()) {
         if (channel == null || messages == null || messages.isEmpty() && !state.hasOlder) {
@@ -624,16 +638,25 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                     if (mayDelete) IconButton(enabled = actionsAllowed, onClick = { delete = message }, modifier = Modifier.size(44.dp)) {
                                         Glyph(R.drawable.yapper_trash_2, label = copy("deleteMessage"), size = 16)
                                     }
+                                    if (!channel.archived || message.reactions.isNotEmpty()) IconButton(enabled = channel.archived || state.connectionProblem == null,
+                                        onClick = { reacting = message.id }, modifier = Modifier.size(44.dp)) {
+                                        Glyph(R.drawable.yapper_smile_plus, label = copy(if (channel.archived) "whoReacted" else "addReaction"), size = 16)
+                                    }
                                     val time = remember(message.createdAt, times) {
                                         runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
                                     }
                                     if (time != null) Text(time, color = Muted, fontSize = 11.sp, maxLines = 1)
                                     if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 }
-                                Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()
+                                if (message.body.isNotEmpty()) Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()
                                     .pointerInput(message) { detectTapGestures(onLongPress = { copyMessage(message) }) }
                                     .semantics { onLongClick(copyLabel) { copyMessage(message); true } },
                                     color = Foreground, fontSize = 15.sp)
+                                message.attachments.forEach { file ->
+                                    MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })
+                                }
+                                MessageReactions(message, me?.id, readOnly = channel.archived, enabled = state.connectionProblem == null,
+                                    toggle = { model.client.toggleReaction(message, it) }, showPeople = { reacting = message.id })
                             }
                         }
                     }
@@ -654,20 +677,31 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             Text(copy("archivedNotice"), color = Muted, modifier = Modifier.padding(14.dp), fontSize = 13.sp)
         } else if (channel != null) {
             HorizontalDivider(color = Line)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(draft, model::changeDraft, placeholder = { Text(copy("messagePlaceholder")) },
-                    enabled = state.connectionProblem == null, maxLines = 4,
+            if (state.files.isNotEmpty()) DraftFiles(model)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = state.connectionProblem == null, onClick = { picker.launch(arrayOf("*/*")) }) {
+                    Glyph(R.drawable.yapper_paperclip, label = copy("addFiles"))
+                }
+                OutlinedTextField(model.draftField, placeholder = { Text(copy("messagePlaceholder")) },
+                    enabled = state.connectionProblem == null, lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                     // For a connected keyboard. Enter alone starts a new line.
-                    modifier = Modifier.weight(1f).onPreviewKeyEvent {
+                    modifier = Modifier.weight(1f).contentReceiver(received).onPreviewKeyEvent {
                         val shortcut = it.isCtrlPressed && it.key == Key.Enter
                         if (shortcut && it.type == KeyEventType.KeyDown && maySend) send()
                         shortcut
                     },
                     shape = RoundedCornerShape(9.dp), isError = messageLength(draft) > 2000,
                     supportingText = if (messageLength(draft) > 2000) ({ Text(copy("invalid_message")) }) else null)
-                IconButton(enabled = maySend, onClick = ::send) { Glyph(R.drawable.yapper_arrow_right, color = Accent, label = copy("send")) }
+                IconButton(enabled = maySend, onClick = ::send) { Glyph(R.drawable.yapper_arrow_right, color = if (maySend) Accent else Muted, label = copy("send")) }
             }
         }
+    }
+    enlarged?.let { id -> messages.orEmpty().firstNotNullOfOrNull { message -> message.attachments.find { it.id == id } } }?.let { file ->
+        ImageViewer(model, file, save = { save(file) }, close = { enlarged = null })
+    }
+    messages?.find { it.id == reacting }?.let { message ->
+        ReactionSheet(message, me?.id, readOnly = channel?.archived != false, enabled = state.connectionProblem == null,
+            toggle = { model.client.toggleReaction(message, it) }, close = { reacting = null })
     }
     model.messageEdit?.let { edit ->
         AlertDialog(onDismissRequest = model::closeMessageEdit, title = { Text(copy("editMessage")) },
@@ -676,14 +710,14 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                 OutlinedTextField(edit.body, { edit.body = it }, maxLines = 6, isError = invalid,
                     supportingText = if (invalid) ({ Text(copy("invalid_message")) }) else null)
             },
-            confirmButton = { TextButton(enabled = actionsAllowed && validMessage(edit.body), onClick = {
+            confirmButton = { TextButton(enabled = actionsAllowed && canSaveEdit(edit.message, edit.body), onClick = {
                 model.client.edit(edit.message, edit.body) { if (it && model.messageEdit === edit) model.closeMessageEdit() }
             }) { Text(copy("save")) } },
             dismissButton = { TextButton(onClick = model::closeMessageEdit) { Text(copy("cancel")) } })
     }
     delete?.let { message ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text(copy("deleteMessage")) },
-            text = { Text(copy("confirmMessageDelete")) },
+            text = { Text(copy(if (message.attachments.isEmpty()) "confirmMessageDelete" else "confirmMessageDeleteFiles")) },
             confirmButton = { TextButton(enabled = actionsAllowed, onClick = { model.client.delete(message); delete = null }) {
                 Text(copy("deleteMessage"), color = Danger)
             } },
@@ -698,37 +732,37 @@ private data class VoiceStaffTarget(val channel: String, val identity: String, v
 @Composable
 private fun VoiceStaffActions(model: MobileModel, target: VoiceStaffTarget, onDismiss: () -> Unit) {
     var page by remember(target) { mutableStateOf<StaffPage?>(null) }
-    var error by remember(target) { mutableStateOf<String?>(null) }
+    var form by remember(target) { mutableStateOf<StaffActionForm?>(null) }
     LaunchedEffect(target, model.state.busy) {
         if (page == null && !model.state.busy) {
             model.client.voiceStaffActions(target.identity, target.channel, model.locale) { page = it }
         }
     }
+    val open = form
+    if (open != null) {
+        StaffActionDialog(model, open, onCancel = { form = null }, onFinish = { result ->
+            form = null
+            if (result.error == null) onDismiss() else page = StaffPage(emptyList(), result.error)
+        })
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(target.name) },
+        containerColor = Panel,
+        title = { Text(target.name, fontSize = 20.sp) },
         text = {
             Column {
                 val current = page
-                if (current == null) CircularProgressIndicator(Modifier.size(24.dp))
-                else if (current.items.isEmpty()) Text(copy(current.error ?: "noResults"))
-                else current.items.flatMap { it.actions }.forEach { action ->
-                    TextButton(enabled = !model.state.busy, onClick = {
-                        model.client.applyStaff(action, emptyList()) { result ->
-                            if (result.error == "voiceTargetGone") {
-                                page = StaffPage(emptyList(), result.error)
-                                error = null
-                            } else {
-                                error = result.error
-                                if (result.error == null) onDismiss()
-                            }
-                        }
-                    }) { Text(action.label) }
-                    if (action.key == "mod:mute" || action.key == "mod:unmute") Text(copy("forcedMuteScope"))
+                val actions = current?.items.orEmpty().flatMap { it.actions }
+                if (current == null) CircularProgressIndicator(Modifier.size(24.dp), color = Muted)
+                else if (actions.isEmpty()) Text(copy(current.error ?: "noResults"))
+                actions.forEachIndexed { index, action ->
+                    SettingsLinkRow(action.label, index == 0, index == actions.lastIndex, action.destructive, !model.state.busy) {
+                        form = StaffActionForm(action, target.name)
+                    }
                 }
-                error?.let { Text(copy(it), color = Danger) }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(copy("dismiss")) } },
+        confirmButton = { DialogAction(copy("dismiss"), action = onDismiss) },
     )
 }

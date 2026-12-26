@@ -7,12 +7,12 @@ use super::{
     },
     chat::{Chat, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
 };
-use crate::server::{Admission, Channel, Message};
+use crate::server::{Admission, Channel, Message, attachments::MAX_FILES};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Focusable, FontWeight, HighlightStyle,
-    InteractiveText, MouseButton, SharedString, StyledText, UnderlineStyle, Window, div, list, px,
-    rgb, rgba,
+    AnyElement, App, ClipboardItem, Context, Div, ExternalPaths, Focusable, FontWeight,
+    HighlightStyle, InteractiveText, MouseButton, SharedString, StyledText, UnderlineStyle, Window,
+    div, list, px, rgb, rgba,
 };
 use gpui_component::{
     Disableable, WindowExt,
@@ -120,6 +120,12 @@ impl Yapper {
             .min_w(px(0.))
             .flex()
             .flex_col()
+            .when(!channel.archived && chat.edit.is_none(), |view| {
+                view.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(HOVER)))
+                    .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
+                        app.drop_files(paths, cx);
+                    }))
+            })
             .child(
                 div()
                     .id("message-history")
@@ -136,7 +142,10 @@ impl Yapper {
                     .child(
                         list(
                             chat.history.clone(),
-                            cx.processor(move |app, index, window, cx| {
+                            cx.processor(move |app, index: usize, window, cx| {
+                                if let Some(message) = index.checked_sub(HISTORY_HEADER) {
+                                    app.prepare_previews(message, cx);
+                                }
                                 app.history_item(index, gutter, window, cx)
                             }),
                         )
@@ -295,21 +304,39 @@ impl Yapper {
         let submit = outline_button("send-message", cx)
             .label(if editing { copy.save_edit } else { copy.send })
             .when(editing, |button| button.font_weight(FontWeight::SEMIBOLD))
-            .disabled(chat.sending || body.is_empty() || too_long)
+            .disabled(!chat.can_submit(body))
             .on_click(cx.listener(|app, _, window, cx| app.send_chat(window, cx)));
+        let app = cx.weak_entity();
         let field = div()
             .flex()
             .items_end()
-            .gap(px(14.))
+            .gap(px(if editing { 14. } else { 8. }))
             .rounded(px(10.))
             .border_1()
             .border_color(rgb(if focused { ACCENT } else { CONTROL_LINE }))
             .bg(rgb(if editing { NAVIGATION } else { PANEL }))
             .px(px(14.))
             .py(px(8.))
+            .when(!editing, |field| {
+                field.child(
+                    message_icon_button(
+                        "add-files".to_owned(),
+                        "icons/paperclip.svg",
+                        copy.add_files,
+                        ACCENT,
+                        chat.files.len() >= MAX_FILES,
+                        cx,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| app.pick_files(cx))),
+                )
+            })
             .child(
                 div().flex_1().min_w(px(0.)).child(
                     Textarea::new(&self.message_input)
+                        .on_paste(move |item, _, cx| {
+                            app.update(cx, |app, cx| app.paste_files(item, cx))
+                                .unwrap_or(false)
+                        })
                         .aria_label(copy.message_placeholder)
                         .appearance(false)
                         .disabled(editing && chat.sending),
@@ -348,7 +375,10 @@ impl Yapper {
                     .child(submit),
             )
         } else {
-            area.child(field.child(submit))
+            area.when(!chat.files.is_empty(), |area| {
+                area.child(self.draft_files(chat, cx))
+            })
+            .child(field.child(submit))
         };
         area.when(too_long, |area| {
             area.child(status(copy.message_too_long).text_color(rgb(DANGER)))
@@ -403,19 +433,21 @@ impl Yapper {
                     .text_color(rgb(MUTED))
                     .child(sent.strftime("%H:%M").to_string())
             }))
-            .child({
+            .when(!message.body.is_empty(), |header| {
                 let body = message.body.clone();
-                message_icon_button(
-                    format!("message-copy-{}", message.id),
-                    "icons/copy.svg",
-                    copy.copy_message,
-                    ACCENT,
-                    false,
-                    cx,
+                header.child(
+                    message_icon_button(
+                        format!("message-copy-{}", message.id),
+                        "icons/copy.svg",
+                        copy.copy_message,
+                        ACCENT,
+                        false,
+                        cx,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
+                    }),
                 )
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
-                })
             })
             .when(staff && !own, |header| {
                 header.child(self.moderation_button(message, cx))
@@ -456,13 +488,14 @@ impl Yapper {
                     })),
                 )
             });
+        let header = header.children(self.reaction_button(message, chat, archived, cx));
         message_row(
             message,
             div()
                 .flex_1()
                 .min_w(px(0.))
                 .child(header)
-                .when(!editing, |content| {
+                .when(!editing && !message.body.is_empty(), |content| {
                     content.child(
                         div()
                             .mt(px(5.))
@@ -475,20 +508,31 @@ impl Yapper {
                     content
                         .child(message_action_panel(ACCENT).child(self.composer(chat, window, cx)))
                 })
+                .when(!message.attachments.is_empty(), |content| {
+                    content.child(self.message_files(message, cx))
+                })
+                .when(!message.reactions.is_empty(), |content| {
+                    let own_id = &admission.membership.participant.id;
+                    content.child(self.reaction_row(message, own_id, archived, cx))
+                })
                 .when(deleting, |content| {
-                    content.child(self.delete_panel(&message.id, cx))
+                    content.child(self.delete_panel(message, cx))
                 }),
         )
     }
 
-    fn delete_panel(&self, id: &str, cx: &mut Context<Self>) -> Div {
+    fn delete_panel(&self, message: &Message, cx: &mut Context<Self>) -> Div {
         let copy = self.language.copy();
-        let id = id.to_owned();
+        let id = message.id.clone();
         message_action_panel(DANGER)
             .child(
                 div()
                     .text_size(text_length(14.))
-                    .child(copy.confirm_message_delete),
+                    .child(if message.attachments.is_empty() {
+                        copy.confirm_message_delete
+                    } else {
+                        copy.confirm_message_delete_files
+                    }),
             )
             .child(
                 div()
@@ -594,7 +638,7 @@ fn status(text: &'static str) -> Div {
         .child(text)
 }
 
-fn message_icon_button(
+pub(super) fn message_icon_button(
     id: String,
     glyph: &'static str,
     label: &'static str,

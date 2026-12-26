@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -258,7 +259,7 @@ func TestMessageRetryAndHistory(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
-			_, message, err := s.Send(t.Context(), owner.ID, channel, request, "hello")
+			_, message, err := s.Send(t.Context(), owner.ID, channel, request, "hello", nil)
 			if err != nil {
 				t.Error(err)
 			}
@@ -271,14 +272,14 @@ func TestMessageRetryAndHistory(t *testing.T) {
 	if created.Load() != 1 {
 		t.Fatalf("committed copies=%d", created.Load())
 	}
-	if _, _, err = s.Send(t.Context(), owner.ID, channel, request, "different"); !errors.Is(err, ErrConflict) {
+	if _, _, err = s.Send(t.Context(), owner.ID, channel, request, "different", nil); !errors.Is(err, ErrConflict) {
 		t.Fatal("request ID reused with different body", err)
 	}
 	history, err := s.History(t.Context(), channel, 0)
 	if err != nil || len(history) != 1 || history[0].Body != "hello" {
 		t.Fatal("incorrect history", history, err)
 	}
-	next, _, err := s.Send(t.Context(), owner.ID, channel, uuid.New().String(), "next")
+	next, _, err := s.Send(t.Context(), owner.ID, channel, uuid.New().String(), "next", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +310,7 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	for _, channel := range []string{first, second} {
 		wg.Go(func() {
 			<-start
-			message, created, err := s.Send(ctx, owner.ID, channel, request, "hello")
+			message, created, err := s.Send(ctx, owner.ID, channel, request, "hello", nil)
 			results <- result{message, created, err}
 		})
 	}
@@ -332,8 +333,8 @@ func TestConcurrentMessageRetryAcrossChannels(t *testing.T) {
 	if winner.ID == "" || winner.Nickname != owner.Nickname || conflicts != 1 {
 		t.Fatalf("winner=%+v conflicts=%d", winner, conflicts)
 	}
-	retry, created, err := s.Send(ctx, owner.ID, winner.ChannelID, request, "hello")
-	if err != nil || created != nil || retry != winner {
+	retry, created, err := s.Send(ctx, owner.ID, winner.ChannelID, request, "hello", nil)
+	if err != nil || created != nil || !reflect.DeepEqual(retry, winner) {
 		t.Fatalf("retry=%+v created=%v err=%v", retry, created, err)
 	}
 }
@@ -353,7 +354,7 @@ func TestConcurrentSendsFormOneChainOfRevisions(t *testing.T) {
 	for range senders {
 		wg.Go(func() {
 			for range each {
-				_, message, err := s.Send(ctx, owner.ID, channel, uuid.New().String(), "hello")
+				_, message, err := s.Send(ctx, owner.ID, channel, uuid.New().String(), "hello", nil)
 				if err != nil {
 					t.Error(err)
 					return

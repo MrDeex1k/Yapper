@@ -35,10 +35,14 @@ Enter the community's trusted HTTPS origin. The server needs the native bearer s
 
 Debug builds also accept HTTP on loopback for an isolated smoke server. To reach a loopback server from the Android emulator, forward its port with `adb reverse tcp:<port> tcp:<port>` and use the same `127.0.0.1` origin as the server. Voice testing also requires reachable LiveKit ICE ports. Release builds accept trusted HTTPS only. Use a disposable database and guest accounts for development tests.
 
+## Files in messages
+
+Use **Add files** beside the message field for photos and other files. A message holds up to 4 files of up to 100 MB each, with or without text. On iPhone and iPad you can also drop files on the conversation, and a copied image has its own paste button. On Android, images can also come from the keyboard or the clipboard. Images open enlarged, and **Download** asks where to save a file. A send that fails keeps its files and text, so you can try again. The system may stop a long upload when the app goes to the background.
+
 ## Staff actions
 
 Sign in with an owner or moderator account. Open the ellipsis beside a channel in the sidebar or channel drawer to manage that channel. Use the ellipsis beside a participant in the current voice room to mute, lift forced mute, or remove them from that room when your role permits it.
 
-Open the server's settings menu and choose **Community settings** on Android or **Settings** on iOS/iPadOS. **Manage channels** includes the full catalog, including archived channels. Only owners can permanently delete channels and open **Members and roles** to search by nickname or participant UUID and grant or revoke moderator access.
+Open the server's settings menu and choose **Community settings** on Android or **Settings** on iOS/iPadOS. **Manage channels** includes the full catalog, including archived channels. Only owners can permanently delete channels and open **Members and roles** to search by nickname or participant UUID and grant or revoke moderator access. Owners also set the **Space for files** there. A limit of 0 turns uploads off.
 
 See the [mobile plan](../../docs/plans/stage-6-mobile-plan.md), [verification record](../../docs/evidence/stage-6-mobile.md), and [server contract](../../docs/contracts.md).

@@ -4,18 +4,21 @@ plugins {
     id("com.android.kotlin.multiplatform.library")
 }
 
-/** Native tests cannot read files of the repository, so the shared examples become a constant. */
-val eventExamples = tasks.register("generateEventExamples") {
-    val source = layout.projectDirectory.file("../../../packages/api/event-examples.json")
-    val target = layout.buildDirectory.dir("generated/eventExamples")
+/** Native code cannot read files of the repository, so a shared JSON file becomes a constant. */
+fun jsonConstant(task: String, file: String, constant: String) = tasks.register(task) {
+    val source = layout.projectDirectory.file("../../../packages/api/$file")
+    val target = layout.buildDirectory.dir("generated/$task")
     inputs.file(source)
     outputs.dir(target)
     doLast {
         val json = source.asFile.readText().replace("$", "\${'$'}")
-        target.get().file("EventExamples.kt").asFile
-            .writeText("package yapper\n\ninternal const val EVENT_EXAMPLES = \"\"\"$json\"\"\"\n")
+        target.get().file("$constant.kt").asFile
+            .writeText("package yapper\n\ninternal const val $constant = \"\"\"$json\"\"\"\n")
     }
 }
+
+val eventExamples = jsonConstant("generateEventExamples", "event-examples.json", "EVENT_EXAMPLES")
+val reactionChoices = jsonConstant("generateReactionChoices", "reactions.json", "REACTION_CHOICES")
 
 kotlin {
     android {
@@ -33,11 +36,14 @@ kotlin {
     }
 
     sourceSets {
-        commonMain.dependencies {
-            implementation("io.ktor:ktor-client-core:3.6.3")
-            implementation("io.ktor:ktor-client-websockets:3.6.3")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+        commonMain {
+            kotlin.srcDir(reactionChoices)
+            dependencies {
+                implementation("io.ktor:ktor-client-core:3.6.3")
+                implementation("io.ktor:ktor-client-websockets:3.6.3")
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+                implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+            }
         }
         androidMain.dependencies { implementation("io.ktor:ktor-client-okhttp:3.6.3") }
         iosMain.dependencies { implementation("io.ktor:ktor-client-darwin:3.6.3") }

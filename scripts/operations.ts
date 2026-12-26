@@ -1,8 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { X509Certificate, createHash, createPrivateKey } from "node:crypto";
+import { X509Certificate, createPrivateKey } from "node:crypto";
 import {
   closeSync,
-  createReadStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,10 +16,23 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setImmediate } from "node:timers/promises";
 import { connect } from "node:tls";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import {
+  attachmentDirectory,
+  attachmentList,
+  checksum,
+  missingFromExport,
+  parseFiles,
+  pipePrograms,
+  shareFiles,
+  verifyFiles,
+  type ArchivedFile,
+  type Step,
+} from "./attachment-archive.ts";
 import { installTurnPair } from "./turn-pair.ts";
 import { nextAlert, parseState, type CheckState, type Problem } from "./check-state.ts";
 
@@ -34,10 +46,13 @@ const { values, positionals } = parseArgs({
     turn: { type: "boolean" },
     pqc: { type: "boolean" },
     "internal-tls": { type: "boolean" },
+    "external-s3": { type: "boolean" },
+    bucket: { type: "string" },
     recipient: { type: "string" },
     identity: { type: "string" },
     "leave-stopped": { type: "boolean" },
     online: { type: "boolean" },
+    "allow-missing": { type: "boolean" },
     to: { type: "string" },
     keep: { type: "string", default: "14" },
     "max-backup-age": { type: "string", default: "26" },
@@ -50,13 +65,14 @@ const profiles = [
   ...(values.smoke ? ["smoke"] : []),
   ...(values.pqc ? ["pqc"] : []),
   ...(values["internal-tls"] ? ["internal-tls"] : []),
+  // It removes a service that the other files extend, so it comes last.
+  ...(values["external-s3"] ? ["external-s3"] : []),
 ];
 const profile = profiles.join("+") || "base";
 const files = ["compose.yaml", ...profiles.map((name) => "compose." + name + ".yaml")];
-const databases = [
-  { name: "yapper_auth", password: "AUTH_DB_PASSWORD" },
-  { name: "yapper_app", password: "APP_DB_PASSWORD" },
-];
+const authDatabase = { name: "yapper_auth", password: "AUTH_DB_PASSWORD" };
+const appDatabase = { name: "yapper_app", password: "APP_DB_PASSWORD" };
+const databases = [authDatabase, appDatabase];
 const turnFiles = values.turn ? ["fullchain.pem", "privkey.pem"] : [];
 const archiveFiles = [
   ".env",
@@ -64,7 +80,9 @@ const archiveFiles = [
   ...files,
   ...turnFiles,
   ...databases.map(({ name }) => name + ".dump"),
+  attachmentList,
 ];
+const encryptedAttachments = "attachments.tar.age";
 const manifestName = "manifest.json";
 const maintenance = [
   "ingress",
@@ -117,13 +135,10 @@ const services = () =>
     .trim()
     .split(/\s+/);
 
-async function checksum(path: string, signal?: AbortSignal) {
-  const hash = createHash("sha256");
-  for await (const bytes of createReadStream(path, { flags: "r", signal })) hash.update(bytes);
-  return hash.digest("hex");
-}
-
 type Manifest = {
+  online?: boolean;
+  /** The operator accepted that this coordinated backup lacks files. */
+  allowMissing?: boolean;
   format: number;
   project: string;
   profile: string;
@@ -271,7 +286,7 @@ function sourceConfiguration() {
 async function verify(directory: string, signal?: AbortSignal) {
   const manifest = JSON.parse(readFileSync(join(directory, manifestName), "utf8")) as Manifest;
   if (
-    manifest.format !== 1 ||
+    manifest.format !== 2 ||
     manifest.profile !== profile ||
     !/^[0-9a-f]{40}$/.test(manifest.revision) ||
     !Number.isFinite(Date.parse(manifest.createdAt))
@@ -283,7 +298,10 @@ async function verify(directory: string, signal?: AbortSignal) {
       throw new Error("Archive checksum mismatch for " + name);
     }
   }
-  return manifest;
+  const attachments = await verifyFiles(directory, signal);
+  if (attachments.absent && manifest.online === false && !manifest.allowMissing)
+    throw new Error("Coordinated backup has missing attachments");
+  return { ...manifest, attachments };
 }
 
 const MAX_AGE_STDERR_BYTES = 4096;
@@ -391,6 +409,19 @@ async function unseal(directory: string, destination: string, identity: string) 
           signal,
         );
       }
+      mkdirSync(join(destination, attachmentDirectory), { mode: 0o700 });
+      const [age, tar] = await pipePrograms(
+        {
+          command: "age",
+          args: ["--decrypt", "--identity", identity, join(directory, encryptedAttachments)],
+        },
+        extractFiles(destination),
+        root,
+        signal,
+      );
+      if (age.status !== 0)
+        throw new Error(classifyAgeFailure("decrypt", age.stderr, encryptedAttachments));
+      if (tar.status !== 0) throw new Error("The attachments could not be unpacked");
       await verify(destination, signal);
       signal.throwIfAborted();
       complete = true;
@@ -423,13 +454,21 @@ function transferDatabase(
   directory: string,
   database: (typeof databases)[number],
   mode: "dump" | "list" | "restore",
+  snapshot?: string,
 ) {
   const path = join(directory, database.name + ".dump");
   const output = mode === "dump";
   const fd = output ? openSync(path, "wx", 0o600) : openSync(path, "r");
   const [program, ...args] =
     mode === "dump"
-      ? ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", database.name]
+      ? [
+          "pg_dump",
+          "--format=custom",
+          "--no-owner",
+          "--no-privileges",
+          ...(snapshot ? ["--snapshot", snapshot] : []),
+          database.name,
+        ]
       : mode === "list"
         ? ["pg_restore", "--list"]
         : [
@@ -450,6 +489,139 @@ function transferDatabase(
     if (result.status !== 0) throw new Error(mode + " failed for " + database.name);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Keep the exporting transaction open until pg_dump has used its snapshot. */
+async function dumpApplication(directory: string, signal: AbortSignal) {
+  const command = databaseCommand(appDatabase, "psql", [
+    "-XqAt",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-d",
+    appDatabase.name,
+  ]);
+  const session = spawn("docker", command, {
+    cwd: root,
+    env: deploymentEnvironment(),
+    stdio: ["pipe", "pipe", "ignore"],
+    signal,
+  });
+  const closed = new Promise<number | null>((resolve) => {
+    session.once("error", () => resolve(null));
+    session.once("close", resolve);
+  });
+  session.stdin.on("error", () => {});
+  const lines = createInterface({ input: session.stdout });
+  let snapshot = "";
+  const files: ArchivedFile[] = [];
+  try {
+    session.stdin.write(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+      SELECT pg_export_snapshot();
+      SELECT json_build_object('id',id,'size',size,'sha256',encode(sha256,'hex'))
+        FROM attachments WHERE uploaded_at IS NOT NULL AND deleted_at IS NULL ORDER BY id;
+      SELECT 'ready';
+`);
+    for await (const line of lines) {
+      if (!snapshot) {
+        if (!/^[0-9a-f-]+$/i.test(line)) throw new Error("Invalid database snapshot");
+        snapshot = line;
+      } else if (line === "ready") {
+        signal.throwIfAborted();
+        transferDatabase(directory, appDatabase, "dump", snapshot);
+        session.stdin.end("COMMIT;\n");
+        if ((await closed) !== 0) throw new Error("Database snapshot session failed");
+        return files;
+      } else {
+        files.push(...parseFiles("[" + line + "]"));
+      }
+    }
+    throw new Error("Could not read the attachment snapshot");
+  } finally {
+    lines.close();
+    if (!session.stdin.writableEnded) session.stdin.end();
+    session.stdout.resume();
+    await closed;
+  }
+}
+
+const extractFiles = (directory: string): Step => ({
+  command: "tar",
+  args: ["-x", "-o", "-f", "-", "-C", join(directory, attachmentDirectory)],
+});
+
+/** Runs an attachment command of the server in a container of its own. */
+function attachmentCommand(command: "list" | "export" | "import", image?: string): Step {
+  return {
+    command: "docker",
+    args: compose(
+      "-f",
+      join(root, "deploy/compose.attachments.yaml"),
+      "--progress",
+      "quiet",
+      "run",
+      "--rm",
+      "--no-deps",
+      "-T",
+      ...(values.bucket ? ["-e", "S3_BUCKET=" + values.bucket] : []),
+      "server",
+      "attachments",
+      command,
+    ),
+    env: { ...deploymentEnvironment(), ...(image ? { YAPPER_SERVER_IMAGE: image } : {}) },
+  };
+}
+
+// Compose can print configuration values, so only the server's own message is shown.
+function attachmentFailure(command: string, stderr: string) {
+  const reason = /ERROR server stopped error=(.*)/.exec(stderr)?.[1];
+  return new Error("Attachment " + command + " failed" + (reason ? ": " + reason : ""));
+}
+
+/** Copies the files that the dumped database refers to while the file store runs. */
+async function backupAttachments(
+  directory: string,
+  destination: string,
+  files: ArchivedFile[],
+  acceptMissing: boolean,
+  recipient: string | undefined,
+  signal: AbortSignal,
+) {
+  // A new release may have been built under the same image name already.
+  const container = docker(...compose("ps", "--quiet", "--all", "server")).trim();
+  if (!container) throw new Error("The server service has no container");
+  const image = docker("inspect", "--format", "{{.Image}}", container).trim();
+  writeFileSync(join(directory, attachmentList), JSON.stringify(files) + "\n", { mode: 0o600 });
+  const wanted: ArchivedFile[] = recipient
+    ? files
+    : await shareFiles(directory, project, files, signal);
+  if (!recipient && wanted.length === 0) return;
+  const source = { ...attachmentCommand("export", image), input: JSON.stringify(wanted) };
+  const fd = recipient ? openSync(join(destination, encryptedAttachments), "wx", 0o600) : undefined;
+  try {
+    const [server, target] = await pipePrograms(
+      source,
+      recipient
+        ? { command: "age", args: ["--encrypt", "--recipient", recipient], output: fd }
+        : extractFiles(directory),
+      root,
+      signal,
+    );
+    if (recipient && target.status !== 0)
+      throw new Error(classifyAgeFailure("encrypt", target.stderr, encryptedAttachments));
+    if (target.status !== 0) throw new Error("The attachments could not be written");
+    if (server.status !== 0) throw attachmentFailure("export", server.stderr);
+    const absent = missingFromExport(server.stderr);
+    if (absent && !acceptMissing)
+      throw new Error(
+        "The file store lacks " +
+          absent +
+          "\nRestore the objects, delete their messages, or accept the gaps with --allow-missing." +
+          "\nSee Missing attachments in docs/operations.md.",
+      );
+    if (absent) console.warn("The backup records that the file store lacks " + absent);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -484,6 +656,8 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
   const paused =
     mode === "online" ? [] : maintenance.filter((service) => running.includes(service));
   if (!running.includes("postgres")) throw new Error("PostgreSQL is not running");
+  if (!values["external-s3"] && !running.includes("rustfs"))
+    throw new Error("The file store is not running");
   const environment = readFileSync(envFile);
   const config = sourceConfiguration();
   if (!environment.equals(readFileSync(envFile)))
@@ -499,7 +673,9 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       await setImmediate(undefined, { signal });
       checkMigrations();
       const manifest: Manifest = {
-        format: 1,
+        online: mode === "online",
+        ...(values["allow-missing"] && { allowMissing: true }),
+        format: 2,
         project,
         profile,
         createdAt: new Date().toISOString(),
@@ -539,11 +715,21 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       }
       // The application refers to accounts, so its dump comes first. An account created between
       // the two dumps is then only unused, never missing.
-      for (const db of databases.toReversed()) {
-        transferDatabase(directory, db, "dump");
-        transferDatabase(directory, db, "list");
-        await setImmediate(undefined, { signal });
-      }
+      const attachments = await dumpApplication(directory, signal);
+      transferDatabase(directory, appDatabase, "list");
+      await setImmediate(undefined, { signal });
+      transferDatabase(directory, authDatabase, "dump");
+      transferDatabase(directory, authDatabase, "list");
+      await setImmediate(undefined, { signal });
+      // While the application is stopped, nobody can delete a file that the dump refers to.
+      await backupAttachments(
+        directory,
+        destination,
+        attachments,
+        mode === "online" || values["allow-missing"] === true,
+        recipient,
+        signal,
+      );
       if (needsResume && mode === "resume") {
         docker(...compose("start", ...paused));
         needsResume = false;
@@ -551,6 +737,13 @@ async function backup(destination: string, recipient?: string, mode: BackupMode 
       for (const name of archiveFiles) {
         manifest.files[name] = await checksum(join(directory, name), signal);
       }
+      if (
+        !recipient &&
+        (await verifyFiles(directory, signal)).absent &&
+        !manifest.online &&
+        !manifest.allowMissing
+      )
+        throw new Error("Coordinated backup has missing attachments");
       writeFileSync(join(directory, manifestName), JSON.stringify(manifest, null, 2) + "\n", {
         mode: 0o600,
       });
@@ -604,9 +797,29 @@ async function restore(directory: string) {
   ) {
     throw new Error("Restore project already has containers or volumes");
   }
-  docker(...compose("up", "-d", "--wait", "postgres"));
+  docker(
+    ...compose("up", "-d", "--wait", "postgres", ...(values["external-s3"] ? [] : ["rustfs"])),
+  );
   for (const database of databases) transferDatabase(directory, database, "list");
   for (const database of databases) transferDatabase(directory, database, "restore");
+  {
+    const [tar, server] = await pipePrograms(
+      {
+        command: "tar",
+        args: ["-c", "-f", "-", "-C", join(directory, attachmentDirectory), "."],
+        env: { ...process.env, COPYFILE_DISABLE: "1" },
+      },
+      attachmentCommand("import"),
+      root,
+    );
+    if (server.status !== 0) throw attachmentFailure("import", server.stderr);
+    if (tar.status !== 0) throw new Error("The attachments could not be read");
+    const counts = /attachments imported count=(\d+) missing=(\d+)/.exec(server.stderr);
+    if (!counts) throw new Error("Attachment import did not report its result");
+    console.info("Imported " + counts[1] + " attachments. Missing " + counts[2] + ".");
+    if (Number(counts[2]) !== manifest.attachments.absent)
+      throw new Error("Missing attachments differ from the verified archive");
+  }
   console.info(
     "Restored both databases. Start the verified image revision with the archived environment.",
   );
@@ -905,8 +1118,13 @@ function serviceProblems(): Problem[] {
       ? [{ key: "service:" + service, message: "The " + service + " service is unhealthy" }]
       : [];
   });
+  if (checks?.application?.storage === false)
+    problems.push({
+      key: "storage",
+      message: "The file store is unavailable. Attachments do not work",
+    });
   // Running containers can still fail to reach each other.
-  if (problems.length === 0 && checks?.application?.ready !== true) {
+  if (problems.every(({ key }) => key === "storage") && checks?.application?.ready !== true) {
     const failed = ["database", "auth", "media"].filter(
       (name) => checks?.application?.[name] === false,
     );
@@ -943,7 +1161,10 @@ async function certificateProblems(): Promise<Problem[]> {
         else file("TURN", join(source, "fullchain.pem"));
       }
       if (target === "/run/yapper-tls/" + service.replace(/-tls$/, ""))
-        file("internal " + service, join(source, "tls.crt"));
+        file(
+          "internal " + service,
+          join(source, service === "rustfs" ? "rustfs_cert.pem" : "tls.crt"),
+        );
       if (target === "/run/yapper-tls/ca.crt" && service === "server") file("internal CA", source);
     }
   }
@@ -1008,7 +1229,7 @@ async function check(backups: string | undefined, maxAgeHours: number) {
   };
   const lock = statSync(operatorLock, { throwIfNoEntry: false });
   // Maintenance stops services on purpose. A lock left behind is a problem of its own.
-  const skipped = lock ? ["service", "readiness", "certificate"] : [];
+  const skipped = lock ? ["service", "storage", "readiness", "certificate"] : [];
   if (!lock) await inspect("service", serviceProblems);
   else if (Date.now() - lock.mtimeMs > 60 * 60 * 1000)
     problems.push({
@@ -1107,7 +1328,7 @@ function collectDiagnostics() {
         const protocol = process.env.AUTH_TLS_CERT_FILE ? "https:" : "http:";
         const [application, auth, media] = await Promise.all([
           read(protocol + "//server:8080/internal/diagnostics", {
-            ready: "boolean", database: "boolean", auth: "boolean", media: "boolean", eventStreams: "number", activeGrants: "number",
+            ready: "boolean", database: "boolean", auth: "boolean", media: "boolean", storage: "boolean", eventStreams: "number", activeGrants: "number",
             poolAcquires: "number", poolWaitedAcquires: "number", poolCanceledAcquires: "number", poolAcquireWaitMs: "number",
             databaseBytes: "number", uptimeSeconds: "number", requests: "number", rejectedRequests: "number",
             limitedRequests: "number", failedRequests: "number", requestMs: "number",
@@ -1154,9 +1375,22 @@ try {
   ) {
     throw new Error("Use --recipient with a backup and supply a hybrid age recipient");
   }
+  if (
+    values["allow-missing"] &&
+    (!["backup", "scheduled-backup", "update"].includes(command ?? "") || values.online)
+  ) {
+    throw new Error("Use --allow-missing with a coordinated backup or an update");
+  }
   if (values.identity !== undefined && command !== "unseal-backup") {
     throw new Error("Use --identity with unseal-backup");
   }
+  if (
+    values.bucket !== undefined &&
+    (command !== "restore" ||
+      !values["external-s3"] ||
+      !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(values.bucket))
+  )
+    throw new Error("Use --bucket with restore and --external-s3 and name an S3 bucket");
   if ((values.to !== undefined) !== (command === "update"))
     throw new Error("Use --to with update and name the new source revision");
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error("Invalid Compose project name");

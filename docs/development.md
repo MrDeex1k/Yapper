@@ -144,7 +144,7 @@ pnpm test:e2e
 docker compose -p yapper-browser-test -f compose.yaml -f test/e2e/compose.yaml down --volumes
 ```
 
-The suite initializes the disposable installation using its setup token. Use `pnpm test:e2e --project=chromium` to run only Chromium. The suite covers invitations, channel management and form recovery, live chat and reload, and a muted voice join. Real-device audio, mobile browsers, and the other clients have separate acceptance checks. Keep the original tools named in historical evidence.
+The suite initializes the disposable installation using its setup token. Use `pnpm test:e2e --project=chromium` to run only Chromium. The suite covers invitations, channel management and form recovery, live chat and reload, sending, previewing, downloading and deleting files, the space limit for files, adding and withdrawing reactions, and a muted voice join. Real-device audio, mobile browsers, and the other clients have separate acceptance checks. Keep the original tools named in historical evidence.
 
 If the bundled Firefox on macOS 27 fails with `Could not find profile folder`, run its project on Linux. This is a [known issue with the bundled browser](https://github.com/microsoft/playwright/issues/42768).
 
@@ -152,7 +152,7 @@ With OrbStack running the fixture, run the Firefox project from the matching Lin
 
 ```sh
 docker --context orbstack run --rm --network host -v "$PWD:/workspace" -w /workspace \
-  mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
+  mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579 \
   node --env-file=.env test/e2e/run.ts --project=firefox
 ```
 

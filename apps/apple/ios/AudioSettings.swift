@@ -72,7 +72,7 @@ struct AudioSettings: View {
                 Button(t("closeAudioSettings")) { dismiss() }
             } }
         }
-        .sheet(item: $voiceStaffTarget) { StaffSettings(voiceTarget: $0) }
+        .sheet(item: $voiceStaffTarget) { StaffTargetSheet(target: .voice($0)) }
         .presentationDetents([.medium, .large])
         .onAppear(perform: refreshRoutes)
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in

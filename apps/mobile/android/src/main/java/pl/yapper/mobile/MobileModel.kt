@@ -3,18 +3,23 @@ package pl.yapper.mobile
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.content.ContentResolver
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -27,16 +32,22 @@ import io.livekit.android.events.collect
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.RemoteAudioTrack
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import yapper.Attachment
 import yapper.Channel
 import yapper.DeviceStore
+import yapper.MAX_FILES
+import yapper.MAX_FILE_BYTES
 import yapper.Message
 import yapper.MobileClient
 import yapper.MobileState
 import yapper.MicrophoneIntent
 import yapper.VoiceGrant
 import yapper.VoicePeer
+import java.io.File
 import java.security.KeyStore
 import java.util.Locale
 import javax.crypto.Cipher
@@ -93,7 +104,7 @@ private const val DRAFT_BODY = "draftBody"
 
 class MobileModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     private val store = Storage(app)
-    val client = MobileClient(store, BuildConfig.DEBUG)
+    val client = MobileClient(store, BuildConfig.DEBUG, app.cacheDir.path)
     var state by mutableStateOf(client.state)
         private set
     var locale by mutableStateOf(store.readSetting("locale") ?: Locale.getDefault().language.takeIf { it == "pl" } ?: "en")
@@ -106,8 +117,9 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         microphoneOnJoin = enabled
         store.saveSetting("microphone-on-join", enabled.toString())
     }
-    var draft by mutableStateOf("")
-        private set
+    /** The draft of the open channel. */
+    val draftField = TextFieldState()
+    val draft get() = draftField.text.toString()
     internal var staffPanel by mutableStateOf<StaffPanelState?>(null)
         private set
     internal var accountDialog by mutableStateOf<AccountDialog?>(null)
@@ -170,6 +182,7 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         network = connectivity.activeNetwork
         connectivity.registerDefaultNetworkCallback(networkObserver, Handler(Looper.getMainLooper()))
         client.resume()
+        viewModelScope.launch { snapshotFlow { draft }.collect(::keepChange) }
     }
 
     /** Android can end the process in the background. The draft on screen survives that. */
@@ -185,7 +198,9 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
 
     private fun showDraft() {
         val channel = state.channel?.id
-        draft = channel?.let(client::draft).orEmpty()
+        val body = channel?.let(client::draft).orEmpty()
+        // Setting the same text again would move the cursor.
+        if (body != draft) draftField.setTextAndPlaceCursorAtEnd(body)
         if (channel != null) keepDraft(channel)
     }
 
@@ -195,10 +210,9 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         saved[DRAFT_BODY] = draft
     }
 
-    fun changeDraft(body: String) {
+    private fun keepChange(body: String) {
         val channel = state.channel?.id ?: return
         client.saveDraft(channel, body)
-        draft = body
         keepDraft(channel)
     }
 
@@ -206,6 +220,53 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         client.send(draft) {
             showDraft()
             sent()
+        }
+    }
+
+    fun addFiles(sources: List<Uri>) {
+        val channel = state.channel?.id ?: return
+        val resolver = getApplication<Application>().contentResolver
+        // Another app chooses these addresses. Only `content:` ones cannot point into the private files of Yapper.
+        val readable = sources.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
+        viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) { readable.take(MAX_FILES + 1).map(resolver::describe) }
+            if (state.channel?.id != channel) return@launch
+            client.addFiles(files).forEachIndexed { index, key ->
+                if (files[index].size <= MAX_FILE_BYTES) launch { copyFile(key, readable[index]) }
+            }
+        }
+    }
+
+    private suspend fun copyFile(key: String, source: Uri) {
+        val resolver = getApplication<Application>().contentResolver
+        val path = client.newLocalFile()
+        if (withContext(Dispatchers.IO) { resolver.copyInto(File(path), source) }) client.provideFile(key, path)
+        else client.failFile(key)
+    }
+
+    /** The person chooses a place for the file before it is downloaded. */
+    internal var savedFile: Attachment? = null
+
+    internal fun saveFile(target: Uri?) {
+        val file = savedFile
+        savedFile = null
+        val resolver = getApplication<Application>().contentResolver
+        if (target == null) return
+        // Android can end the process while the person chooses a place.
+        if (file == null) {
+            viewModelScope.launch(Dispatchers.IO) { resolver.deleteDocument(target) }
+            return
+        }
+        client.download(file) { path ->
+            viewModelScope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    (path != null && resolver.copyFrom(File(path), target)).also { if (!it) resolver.deleteDocument(target) }
+                }
+                if (path != null) {
+                    client.removeDownload(path)
+                    if (!saved) client.reportError("fileNotSaved")
+                }
+            }
         }
     }
 

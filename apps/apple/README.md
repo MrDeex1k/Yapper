@@ -27,6 +27,8 @@ The Dock icon counts the channels with new messages. Notifications are off by de
 
 Yapper opens the last server again at launch. It keeps the unsent text of each channel until you quit, and it reconnects when the network returns or the Mac wakes. After a connection gap of up to 10 seconds, a microphone that was on returns by itself. After a longer gap, or in push-to-talk, it stays muted.
 
+To send files, use **Add files** beside the message field, drop them on the conversation, or paste them. A message holds up to 4 files of up to 100 MB each, with or without text. Images open enlarged in the conversation. **Download** asks where to save a file. The sandbox lets Yapper read and write only the files you choose.
+
 Message text size is selectable in **Settings** and persists across launches. Local Debug and ad-hoc Release builds have been exercised on Apple Silicon. Clean-machine installation, notarization, and physical two-way audio remain open. See the [Stage 7 verification record](../../docs/evidence/stage-7-macos.md).
 
 ## Distribution build
@@ -47,15 +49,17 @@ Use the ellipsis beside a channel in the sidebar for channel actions. In the act
 
 From the gear beside your name, open **Settings** for the full catalog in **Manage channels**, including archived channels. Owners can permanently delete channels and use **Members and roles** to find registered users by nickname or participant UUID and grant or revoke moderator access. Owners can also set a new password for a moderator there; that signs the moderator out everywhere.
 
+Owners set the **Space for files** in **Settings**. A limit of 0 turns uploads off.
+
 The same gear menu lets staff change their own password or sign out everywhere.
 
 ## Local chat smoke test
 
-Use an existing disposable, open-admission loopback server with a writable default text channel. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, and opening the last server again. It also checks origin normalization and message limits.
+Use an existing disposable, open-admission loopback server with a writable default text channel and file storage. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, opening the last server again, and sending, downloading, and deleting files. It also checks origin normalization and message limits.
 
 ```sh
 mkdir -p .tmp
-swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread}.swift \
+swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread,Attachments,LocalFiles,FileDrafts,FileTransfer,Staff}.swift \
   apps/apple/tests/CommunitySmoke.swift -o .tmp/mac-community-smoke
 .tmp/mac-community-smoke http://127.0.0.1:8090
 ```

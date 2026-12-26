@@ -214,7 +214,7 @@ struct DesktopWorkspace: View {
                             Button(t("signOutEverywhere")) { signOutEverywhere = true }
                         }
                     } label: { Label(t("preferences"), systemImage: "gearshape").labelStyle(.iconOnly) }
-                    .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                    .menuIndicator(.hidden).menuStyle(.borderlessButton).tint(muted).fixedSize()
                     .disabled(state.busy).accessibilityLabel(t("preferences")).help(t("preferences"))
                 }
                 // As tall as the one-line composer, so that both dividers form one line.
@@ -259,7 +259,7 @@ struct DesktopWorkspace: View {
                             }.padding(.horizontal, 9).frame(height: 26)
                             .contentShape(Capsule())
                         }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(foreground)
                         .frame(minWidth: 46)
                         .contentShape(Capsule())
                         .glassEffect(.regular.interactive(), in: Capsule())
@@ -270,10 +270,10 @@ struct DesktopWorkspace: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
-        .sheet(item: $voiceStaffTarget) { StaffSettings(voiceTarget: $0).yapperFont(.body).frame(minWidth: 490, minHeight: 420) }
-        .sheet(isPresented: $staff) { StaffSettings().yapperFont(.body).frame(minWidth: 490, minHeight: 420) }
+        .sheet(item: $voiceStaffTarget) { StaffTargetSheet(target: .voice($0)) }
+        .sheet(isPresented: $staff) { StaffSettings() }
         .accountDialogs(passwordForm: $passwordForm, signOutEverywhere: $signOutEverywhere)
-        .sheet(isPresented: $audio) { DesktopAudioSettings(pushToTalk: $pushToTalk).yapperFont(.body).frame(minWidth: 410, minHeight: 290) }
+        .sheet(isPresented: $audio) { DesktopAudioSettings(pushToTalk: $pushToTalk) }
         .background(PushToTalkKey(enabled: pushToTalk && state.voice?.connected == true && state.voice?.canPublish == true
                                   && state.voice?.deafened == false && !composerFocused && !audio && !staff && !passwordForm && voiceStaffTarget == nil,
                                   setHeld: model.setPushToTalkHeld))
@@ -444,41 +444,45 @@ private struct DesktopAudioSettings: View {
     @AppStorage(GlobalKey.setting) private var globalKey = GlobalKey.off
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(model.text("audioSettings")).yapperFont(.title2.bold())
-            Toggle(model.text("microphoneOnJoin"), isOn: $model.microphoneOnJoin)
-                .disabled(pushToTalk)
-            if model.state.voice?.canPublish == true {
-                Toggle(model.text("pushToTalk"), isOn: $pushToTalk)
-                    .toggleStyle(.switch)
+        SettingsForm(title: model.text("audioSettings"), cancel: model.text("close"), onCancel: { dismiss() }) {
+            Section {
+                Toggle(model.text("microphoneOnJoin"), isOn: $model.microphoneOnJoin)
+                    .disabled(pushToTalk)
+                if model.state.voice?.canPublish == true {
+                    Toggle(isOn: $pushToTalk) {
+                        Text(model.text("pushToTalk"))
+                        Text(model.text("holdSpace"))
+                    }
                     .onChange(of: pushToTalk) { model.setPushToTalkHeld(false) }
-                Text(model.text("holdSpace")).yapperFont(.caption).foregroundStyle(muted)
-                if pushToTalk {
-                    Picker(model.text("globalKey"), selection: $globalKey) {
-                        ForEach(GlobalKey.allCases) { key in
-                            Text(key.label(space: model.text("spaceKey")) ?? model.text("globalKeyOff")).tag(key)
+                    if pushToTalk {
+                        Picker(model.text("globalKey"), selection: $globalKey) {
+                            ForEach(GlobalKey.allCases) { key in
+                                Text(key.label(space: model.text("spaceKey")) ?? model.text("globalKeyOff")).tag(key)
+                            }
+                        }
+                        if globalPushToTalk.unavailable {
+                            Text(model.text("globalKeyUnavailable")).yapperFont(.caption).foregroundStyle(danger)
                         }
                     }
-                    if globalPushToTalk.unavailable {
-                        Text(model.text("globalKeyUnavailable")).yapperFont(.caption).foregroundStyle(danger)
+                }
+            }
+            Section {
+                devicePicker("inputDevice", devices: routes.inputs,
+                             selection: Binding(get: { routes.inputID }, set: routes.selectInput))
+                devicePicker("outputDevice", devices: routes.outputs,
+                             selection: Binding(get: { routes.outputID }, set: routes.selectOutput))
+            }
+            let peers = model.state.voice?.peers.filter { !$0.local } ?? []
+            if !peers.isEmpty {
+                Section(model.text("volume")) {
+                    ForEach(peers, id: \.id) { peer in
+                        Slider(value: Binding(get: { model.volume(peer.id) }, set: { model.changeVolume(peer.id, $0) }),
+                               in: 0...1) { Text(peer.name) }.accessibilityLabel(model.text("volume") + " · " + peer.name)
                     }
                 }
-                Divider()
             }
-            devicePicker("inputDevice", devices: routes.inputs,
-                         selection: Binding(get: { routes.inputID }, set: routes.selectInput))
-            devicePicker("outputDevice", devices: routes.outputs,
-                         selection: Binding(get: { routes.outputID }, set: routes.selectOutput))
-            Divider()
-            ScrollView {
-                ForEach(model.state.voice?.peers.filter { !$0.local } ?? [], id: \.id) { peer in
-                    Slider(value: Binding(get: { model.volume(peer.id) }, set: { model.changeVolume(peer.id, $0) }),
-                           in: 0...1) { Text(peer.name) }.accessibilityLabel(model.text("volume") + " · " + peer.name)
-                }
-            }
-            HStack { Spacer(); Button(model.text("dismiss")) { dismiss() }.keyboardShortcut(.cancelAction) }
-        }.padding(20)
-            .onAppear(perform: routes.observeDevices)
+        }
+        .onAppear(perform: routes.observeDevices)
     }
 
     private func devicePicker(_ title: String, devices: [AudioDevice], selection: Binding<String?>) -> some View {

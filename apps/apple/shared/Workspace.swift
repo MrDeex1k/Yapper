@@ -3,7 +3,7 @@ import SwiftUI
 import YapperShared
 #endif
 
-private struct SymbolButton: View {
+struct SymbolButton: View {
     let symbol: String
     let title: String
     var color = muted
@@ -245,11 +245,15 @@ struct Chat: View {
     @State private var confirming: Message?
     @State private var sentCount = 0
     @State private var editBody = ""
+    @State private var enlarged: Attachment?
+    /// The message whose reaction panel is open.
+    @State private var reacting: String?
     var composerFocused: FocusState<Bool>.Binding
 
     private var state: CommunityState { model.state }
     private var actionsAllowed: Bool { !state.busy && state.connectionProblem == nil }
     private var mayCompose: Bool { !state.sending && state.connectionProblem == nil }
+    private var mayAddFiles: Bool { mayCompose && state.channel?.archived == false }
     private func t(_ key: String) -> String { model.text(key) }
 
     var body: some View {
@@ -278,7 +282,9 @@ struct Chat: View {
                 Text(t("archivedNotice")).yapperFont(.caption).foregroundStyle(muted).padding(14)
             } else if state.channel != nil {
                 Rectangle().fill(divider).frame(height: 1)
+                if !state.files.isEmpty { DraftFiles() }
                 HStack(spacing: 4) {
+                    AddFilesButton(enabled: mayAddFiles)
                     TextField(t("messagePlaceholder"), text: Binding(get: { draft }, set: updateDraft),
                               prompt: Text(t("messagePlaceholder")).foregroundStyle(muted), axis: .vertical)
                         #if os(macOS)
@@ -291,16 +297,24 @@ struct Chat: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(composerFocused.wrappedValue ? accent : controlLine))
                         .disabled(state.connectionProblem != nil)
                     SymbolButton(symbol: "arrow.right", title: t("send"), color: accent,
-                                 enabled: validChatMessage(draft) && mayCompose, action: sendDraft)
+                                 enabled: canSend(draft, state.files) && mayCompose, action: sendDraft)
                         .keyboardShortcut(.return, modifiers: .command)
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(DropFiles(enabled: mayAddFiles))
+        .modifier(SaveDownloads(active: enlarged == nil))
+        #if os(iOS)
+        .fullScreenCover(item: $enlarged) { ImageViewer(file: $0) }
+        #else
+        .sheet(item: $enlarged) { ImageViewer(file: $0) }
+        #endif
         .onChange(of: state.channel?.id, initial: true) {
             draft = state.channel.map { model.client.draft(channelId: $0.id) } ?? ""
             editing = nil
             confirming = nil
+            reacting = nil
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             NavigationStack {
@@ -314,7 +328,7 @@ struct Chat: View {
                     } else if let error = state.error {
                         Text(t(error)).foregroundStyle(danger)
                     }
-                    Primary(title: t("save"), enabled: actionsAllowed && validChatMessage(editBody)) {
+                    Primary(title: t("save"), enabled: actionsAllowed && editing.map { canSaveEdit($0, editBody) } == true) {
                         guard let editing else { return }
                         model.client.edit(message: editing, body: editBody) { saved in
                             if appleBool(saved) { self.editing = nil }
@@ -334,7 +348,9 @@ struct Chat: View {
             Button(t("deleteMessage"), role: .destructive) { model.client.delete(message: target) }
                 .disabled(!actionsAllowed)
             Button(t("cancel"), role: .cancel) {}
-        } message: { _ in Text(t("confirmMessageDelete")) }
+        } message: { target in
+            Text(t(target.attachments.isEmpty ? "confirmMessageDelete" : "confirmMessageDeleteFiles"))
+        }
     }
 
     private func updateDraft(_ body: String) {
@@ -343,7 +359,7 @@ struct Chat: View {
     }
 
     private func sendDraft() {
-        guard mayCompose, validChatMessage(draft), let channel = state.channel?.id else { return }
+        guard mayCompose, canSend(draft, state.files), let channel = state.channel?.id else { return }
         let sent = draft
         model.client.send(body: sent) { success in
             let succeeded = appleBool(success)
@@ -375,8 +391,8 @@ struct Chat: View {
 
     /// Starts each day with its date. Dates and times use the reader's time zone.
     @ViewBuilder private func messageRow(_ message: Message, after previous: Message?, channel: Channel) -> some View {
-        let sent = messageDate(message.createdAt)
-        if let sent, previous.flatMap({ messageDate($0.createdAt) }).map({ Calendar.current.isDate($0, inSameDayAs: sent) }) != true {
+        let sent = serverDate(message.createdAt)
+        if let sent, previous.flatMap({ serverDate($0.createdAt) }).map({ Calendar.current.isDate($0, inSameDayAs: sent) }) != true {
             Text(sent.formatted(Date.FormatStyle(date: .complete, time: .omitted, locale: Locale(identifier: model.language))))
                 .yapperFont(.caption).foregroundStyle(muted).frame(maxWidth: .infinity).padding(.vertical, 6)
                 .accessibilityAddTraits(.isHeader)
@@ -405,20 +421,25 @@ struct Chat: View {
                     if mayDelete {
                         SymbolButton(symbol: "trash", title: t("deleteMessage"), enabled: actionsAllowed) { confirming = message }
                     }
+                    if !channel.archived || !message.reactions.isEmpty {
+                        // In the dark appearance the system fills "face.smiling" and draws this one as an outline.
+                        SymbolButton(symbol: "face.smiling.inverse", title: t(channel.archived ? "whoReacted" : "addReaction"),
+                                     enabled: channel.archived || state.connectionProblem == nil) { reacting = message.id }
+                            .popover(isPresented: Binding(get: { reacting == message.id }, set: { if !$0 { reacting = nil } })) {
+                                ReactionPanel(message: message, readOnly: channel.archived)
+                            }
+                    }
                     if let sent {
                         Text(sent.formatted(.dateTime.hour().minute().locale(Locale(identifier: model.language))))
                             .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1)
                     }
                     if message.editedAt != nil { Text(t("messageEdited")).yapperFont(.caption2).foregroundStyle(muted) }
                 }
-                Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled)
+                if !message.body.isEmpty { Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled) }
+                ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
+                MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func messageDate(_ timestamp: String) -> Date? {
-        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
-            ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
     }
 }
 
@@ -448,10 +469,10 @@ private struct Timeline<Row: View>: View {
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                             VStack(alignment: .leading, spacing: 9) { row(message, index > 0 ? messages[index - 1] : nil) }
                         }
-                        Color.clear.frame(height: 1).id("latest")
+                        Color.clear.frame(height: 11).id("latest")
                             .onAppear { isAtBottom = true }
                             .onDisappear { isAtBottom = false }
-                    }.padding(.horizontal, 14).padding(.vertical, 10)
+                    }.padding(.horizontal, 14).padding(.top, 10)
                         .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottomLeading)
                 }
                 // At the bottom, the newest message stays visible when the keyboard or the channel list takes space.
@@ -466,10 +487,10 @@ private struct Timeline<Row: View>: View {
                 }
                 .onChange(of: sentCount) { reader.scrollTo("latest", anchor: .bottom) }
                 .onChange(of: viewport.size.height) {
-                    // Before iOS 18, the default anchor ignores a change of the viewport itself,
-                    // and a scroll during the keyboard animation ends in the wrong place.
-                    if #available(iOS 18, *) { return }
+                    // The default anchor stops following the end after the first scroll to it.
                     guard isAtBottom else { return }
+                    reader.scrollTo("latest", anchor: .bottom)
+                    // A scroll during the keyboard animation ends in the wrong place, so it is repeated after it.
                     Task {
                         try? await Task.sleep(for: .milliseconds(400))
                         reader.scrollTo("latest", anchor: .bottom)

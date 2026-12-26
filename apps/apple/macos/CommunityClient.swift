@@ -43,6 +43,13 @@ final class CommunityClient {
     private var histories: [History] = []
     private var history: History?
     private var drafts: [String: String] = [:]
+    private let local: LocalFiles
+    private let fileDrafts: FileDrafts
+    private var downloads: [String: Task<Void, Never>] = [:]
+    private var images: [String: Task<String?, Never>] = [:]
+    /// The message and the emoji of each reaction that is on its way.
+    private var changingReactions: Set<[String]> = []
+    private let imageLimit = TurnLimit(4)
     private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
     private var report: Task<Void, Never>?
     private var verification: Task<Void, Never>?
@@ -55,9 +62,12 @@ final class CommunityClient {
     private var observer: ((CommunityState) -> Void)?
     private(set) var state = CommunityState() { didSet { observer?(state) } }
 
-    init(store: CredentialStore, debugLoopback: Bool) {
+    init(store: CredentialStore, debugLoopback: Bool, cacheDirectory: String) {
         self.store = store
         self.debugLoopback = debugLoopback
+        local = LocalFiles(cache: cacheDirectory)
+        fileDrafts = FileDrafts(local: local)
+        fileDrafts.changed = { [weak self] in self?.showFiles() }
         if let value = store.readSetting(key: "servers"),
            let saved = try? JSONDecoder().decode([SavedServer].self, from: Data(value.utf8)) { state.savedServers = saved }
     }
@@ -82,7 +92,7 @@ final class CommunityClient {
         }
     }
 
-    private static func isCancellation(_ error: Error) -> Bool {
+    static func isCancellation(_ error: Error) -> Bool {
         error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
@@ -90,7 +100,7 @@ final class CommunityClient {
         (error as? ServiceError).map { [401, 403].contains($0.status) } ?? false
     }
 
-    private static func code(_ error: Error) -> String { (error as? ServiceError)?.code ?? "network_error" }
+    static func code(_ error: Error) -> String { (error as? ServiceError)?.code ?? "network_error" }
 
     private func cookieName(_ origin: String, staff: Bool) -> String {
         if staff { return (origin.hasPrefix("https:") ? "__Secure-" : "") + "better-auth.session_token" }
@@ -196,9 +206,12 @@ final class CommunityClient {
     @discardableResult
     func request(_ path: String, body: [String: Any]? = nil, method: String? = nil, using explicit: Session? = nil) async throws -> Data {
         guard let owner = explicit ?? session else { throw ServiceError("access_denied", status: 401) }
-        func send(_ bearer: String?) async throws -> Data {
+        return try await authorized(path, using: owner) { [self] bearer in
             try await transport.exchange(owner.origin, path, body: body, method: method, cookie: owner.cookie, bearer: bearer).0
         }
+    }
+
+    private func authorized<Value>(_ path: String, using owner: Session, _ send: (String?) async throws -> Value) async throws -> Value {
         guard owner.staff && path.hasPrefix("/api/v1/") else { return try await send(nil) }
         if let cached = cachedToken(owner) {
             do { return try await send(cached) }
@@ -509,6 +522,7 @@ final class CommunityClient {
         next.messages = history?.messages
         next.hasOlder = (history?.before ?? 0) != 0
         next.loadingOlder = false
+        next.files = files(of: channel)
         state = next
         syncChat()
     }
@@ -629,21 +643,129 @@ final class CommunityClient {
 
     func saveDraft(channelId: String, body: String) { drafts[draftKey(channelId)] = body.isEmpty ? nil : body }
 
+    private func files(of channel: Channel?) -> [DraftFile] { channel.map { fileDrafts.files(draftKey($0.id)) } ?? [] }
+
+    private func showFiles() { state.files = files(of: state.channel) }
+
+    private func contentPath(_ id: String) -> String { "/api/v1/attachments/\(pathSegment(id))/content" }
+
+    private func uploads(_ owner: Session) -> Uploads {
+        Uploads(reserve: { [self] name, size in
+            struct Reserved: Decodable { let id: String }
+            return try await JSONDecoder().decode(Reserved.self, from: request("/api/v1/attachments", body: ["name": name, "size": size], using: owner)).id
+        }, send: { [self] id, path, size, progress in
+            let target = contentPath(id)
+            try await authorized(target, using: owner) { [self] bearer in
+                try await self.transport.upload(owner.origin, target, file: path, size: size, cookie: owner.cookie, bearer: bearer, progress: progress)
+            }
+        }, discard: { [self] id in
+            Task { try? await request("/api/v1/attachments/\(pathSegment(id))/delete", body: [:], using: owner) }
+        })
+    }
+
+    /// Adds the files that fit to the open channel's message and returns their keys in the same order.
+    /// The app then copies each one to a `newLocalFile` and calls `provideFile` or `failFile`.
+    func addFiles(chosen: [PickedFile]) -> [String] {
+        guard let channel = state.channel, !channel.archived, state.connectionProblem == nil else { return [] }
+        let added = fileDrafts.add(draftKey(channel.id), chosen)
+        if added.count < chosen.count { state.error = "tooManyFiles" }
+        return added.map(\.key)
+    }
+
+    func newLocalFile() -> String { local.create() }
+
+    func provideFile(key: String, path: String) {
+        guard let owner = session else { local.remove(path); return }
+        fileDrafts.provide(key, path, uploads(owner))
+    }
+
+    func failFile(key: String) { fileDrafts.fail(key) }
+    func retryFile(key: String) { if let owner = session { fileDrafts.retry(key, uploads(owner)) } }
+    func removeFile(key: String) { if let owner = session { fileDrafts.remove(key, uploads(owner)) } }
+
+    private func fetch(_ attachment: Attachment, to path: String, using owner: Session,
+                       progress: @escaping @MainActor (Int64) -> Void) async throws {
+        let source = contentPath(attachment.id)
+        try await authorized(source, using: owner) { [self] bearer in
+            try await transport.download(owner.origin, source, to: path, size: attachment.size, cookie: owner.cookie, bearer: bearer, progress: progress)
+        }
+        guard local.size(path) == attachment.size else { throw ServiceError("network_error") }
+    }
+
+    /// Saves the file under its own name in a temporary place and returns its path, or nil after a failure.
+    /// The app moves it to where the person wants it and then calls `removeDownload`.
+    func download(attachment: Attachment, completion: @escaping (String?) -> Void) {
+        guard let owner = session else { completion(nil); return }
+        let id = attachment.id
+        guard downloads[id] == nil else { return }
+        state.downloads[id] = 0
+        state.error = nil
+        downloads[id] = Task {
+            let path = local.createNamed(attachment.name)
+            do {
+                try await fetch(attachment, to: path, using: owner) { received in
+                    guard let shown = self.state.downloads[id], received > shown else { return }
+                    self.state.downloads[id] = received
+                }
+                try Task.checkCancellation()
+                downloads[id] = nil
+                state.downloads[id] = nil
+                completion(path)
+            } catch {
+                local.removeNamed(path)
+                // After a reset, the same file can already be on its way for a new session.
+                if session?.id == owner.id {
+                    downloads[id] = nil
+                    state.downloads[id] = nil
+                    if !Task.isCancelled { state.error = Self.code(error) }
+                }
+                completion(nil)
+            }
+        }
+    }
+
+    func cancelDownload(id: String) { downloads[id]?.cancel() }
+    func removeDownload(path: String) { local.removeNamed(path) }
+    func reportError(key: String) { state.error = key }
+
+    /// The local copy of an image, or nil if it cannot be loaded now.
+    func image(attachment: Attachment) async throws -> String? {
+        let id = attachment.id
+        if let path = local.image(id) { return path }
+        if let running = images[id] { return await running.value }
+        guard let owner = session else { return nil }
+        let load = Task { [self] () -> String? in
+            let path = local.create()
+            defer { local.remove(path) }
+            let kept = try? await imageLimit.run {
+                try await fetch(attachment, to: path, using: owner) { _ in }
+                try Task.checkCancellation()
+                return try local.keepImage(id, path)
+            }
+            if session?.id == owner.id { images[id] = nil }
+            return kept
+        }
+        images[id] = load
+        return await load.value
+    }
+
     /// Clears the channel's draft on success, unless it changed while the message was on its way.
     func send(body: String, completion: @escaping (Bool) -> Void) {
         guard !state.sending, let target = history, let channel = state.channel, channel.id == target.channelId,
-              let member = state.membership?.participant, !channel.archived, validChatMessage(body), state.connectionProblem == nil else { return }
+              let member = state.membership?.participant, !channel.archived, canSend(body, state.files), state.connectionProblem == nil else { return }
         let draft = draftKey(channel.id)
+        let files = state.files.compactMap(\.id)
         let key = "pending:\(state.origin):\(member.id):\(channel.id)"
         perform(\.sending) { [self] in
             let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            let digest = Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
+            let digest = Data(SHA256.hash(data: Data(([text] + files).joined(separator: "\0").utf8))).base64EncodedString()
             let pending = store.readSetting(key: key)?.components(separatedBy: "|") ?? []
             let id = pending.count == 2 && pending[0] == digest ? pending[1].lowercased() : UUID().uuidString.lowercased()
             store.saveSetting(key: key, value: digest + "|" + id)
-            let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages", body: ["body": text, "requestId": id])
+            let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages", body: ["body": text, "requestId": id, "attachments": files])
             store.saveSetting(key: key, value: "")
             if drafts[draft]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[draft] = nil }
+            fileDrafts.sent(draft, files)
             let sent = try? JSONDecoder().decode(Message.self, from: reply)
             if let sent {
                 target.add(sent)
@@ -656,10 +778,10 @@ final class CommunityClient {
     }
 
     func edit(message: Message, body: String, completion: @escaping (Bool) -> Void) {
-        guard let channel = state.channel, !channel.archived, validChatMessage(body), state.connectionProblem == nil else { return }
+        guard let channel = state.channel, !channel.archived, canSaveEdit(message, body), state.connectionProblem == nil else { return }
         action { [self] in
             try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/edit",
-                              body: ["body": body.trimmingCharacters(in: .whitespacesAndNewlines), "revision": message.revision])
+                              body: ["body": body.trimmingCharacters(in: .whitespacesAndNewlines), "bodyRevision": message.bodyRevision])
             completion(true)
             syncChat()
         }
@@ -669,6 +791,25 @@ final class CommunityClient {
         guard let channel = state.channel, state.connectionProblem == nil else { return }
         action { [self] in
             try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/delete", body: [:])
+            syncChat()
+        }
+    }
+
+    /// Adds or withdraws the person's reaction. A repeated click waits for the first one.
+    func toggleReaction(message: Message, emoji: String) {
+        guard let channel = state.channel, !channel.archived, let member = state.membership?.participant,
+              state.connectionProblem == nil, changingReactions.insert([message.id, emoji]).inserted else { return }
+        let current = state.messages?.first { $0.id == message.id } ?? message
+        let active = !current.reactions.contains { $0.emoji == emoji && $0.includes(participantId: member.id) }
+        state.error = nil
+        Task {
+            do {
+                try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/reactions",
+                                  body: ["emoji": emoji, "active": active])
+            } catch where Self.isCancellation(error) {
+            } catch { state.error = Self.code(error) }
+            changingReactions.remove([message.id, emoji])
+            // A failure can mean that the shown message is out of date.
             syncChat()
         }
     }
@@ -801,6 +942,12 @@ final class CommunityClient {
         report = nil
         stopVerification()
         unread = Unread()
+        fileDrafts.clear()
+        downloads.values.forEach { $0.cancel() }
+        downloads = [:]
+        images.values.forEach { $0.cancel() }
+        images = [:]
+        local.clear()
         state = CommunityState(savedServers: state.savedServers, busy: state.busy)
     }
 }

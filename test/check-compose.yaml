@@ -1,7 +1,9 @@
-# Disposable PostgreSQL and LiveKit for `pnpm check:full`. Use only with compose.dev.yaml.
+# Disposable PostgreSQL, LiveKit, and RustFS for `pnpm check:full`. Use only with compose.dev.yaml.
 # Random loopback ports keep it apart from a running development stack.
 services:
   postgres:
     ports: !override ["127.0.0.1::5432"]
   livekit:
     ports: !override ["127.0.0.1::7880"]
+  rustfs:
+    ports: !override ["127.0.0.1::9000"]

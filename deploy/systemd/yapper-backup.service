@@ -8,6 +8,6 @@ Type=oneshot
 User=yapper
 WorkingDirectory=/opt/yapper
 UMask=0077
-# Large databases can take longer than the default start timeout.
+# Large databases and attachments can take longer than the default start timeout.
 TimeoutStartSec=1h
 ExecStart=/usr/bin/node scripts/operations.ts scheduled-backup --online --project yapper --env-file .env --keep 14 /var/backups/yapper

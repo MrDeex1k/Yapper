@@ -11,7 +11,8 @@ import (
 )
 
 const messageFields = `m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,
-	m.request_id::text,m.body,m.created_at,m.edited_at,m.revision,m.original_body_hash`
+	m.request_id::text,m.body,m.created_at,m.edited_at,m.revision,m.body_revision,m.original_body_hash,` +
+	messageAttachments + "," + messageReactions
 const messageRows = ` FROM messages m JOIN participants p ON p.id=m.author_id `
 
 // A deleted channel is gone for readers before its messages are purged.
@@ -48,7 +49,8 @@ func readMessage(row pgx.Row, extra ...any) (messageRecord, error) {
 	var body *string
 	fields := []any{
 		&r.ID, &r.Sequence, &r.ChannelID, &r.AuthorID, &r.Nickname, &r.RequestID, &body,
-		&r.CreatedAt, &r.EditedAt, &r.Revision, &r.originalHash,
+		&r.CreatedAt, &r.EditedAt, &r.Revision, &r.BodyRevision, &r.originalHash,
+		&r.Attachments, &r.Reactions,
 	}
 	err := row.Scan(append(fields, extra...)...)
 	r.deleted = body == nil
@@ -103,10 +105,11 @@ func channelDenial(ctx context.Context, db rowQuerier, channel, kind string) err
 	return ErrDenied
 }
 
-// Send stores a message, or returns the one that an earlier attempt with the same request stored.
-// The second result is set only for a new message, which the caller has to announce.
-func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string) (Message, *CreatedMessage, error) {
-	// The batch is one implicit transaction. Its first statement waits for the channel, so the
+// Send stores a message with files that its author uploaded, or returns the one that an earlier
+// attempt with the same request stored. The second result is set only for a new message, which
+// the caller has to announce.
+func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string, files []string) (Message, *CreatedMessage, error) {
+	// The batch is one implicit transaction unless files extend it. Its first statement waits for the channel, so the
 	// snapshot of the second one contains every earlier change of that channel.
 	batch := &pgx.Batch{}
 	batch.Queue(`WITH actor AS (
@@ -137,7 +140,18 @@ func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string
 		r, err = readMessage(row, &fresh)
 		return err
 	})
-	err := s.Pool.SendBatch(ctx, batch).Close()
+	var err error
+	if len(files) == 0 {
+		err = s.Pool.SendBatch(ctx, batch).Close()
+	} else {
+		err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			err := tx.SendBatch(ctx, batch).Close()
+			if err == nil && fresh {
+				r.Attachments, err = claimAttachments(ctx, tx, actor, r.ID, files)
+			}
+			return err
+		})
+	}
 	if err == nil && fresh {
 		return r.Message, &CreatedMessage{Message: r.Message, PreviousRevision: previous}, nil
 	}
@@ -157,7 +171,8 @@ func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string
 	if hash == nil {
 		hash = digest(r.Body)
 	}
-	if !bytes.Equal(hash, digest(body)) {
+	sameFiles := slices.EqualFunc(r.Attachments, files, func(a Attachment, id string) bool { return a.ID == id })
+	if !sameFiles || !bytes.Equal(hash, digest(body)) {
 		return Message{}, nil, ErrConflict
 	}
 	return r.Message, nil, nil
@@ -225,7 +240,7 @@ func editTarget(ctx context.Context, tx pgx.Tx, channel, id string) (messageReco
 	return m, err
 }
 
-func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string, revision int64) (bool, error) {
+func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string, bodyRevision int64) (bool, error) {
 	var changed bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := chatActor(ctx, tx, actor); err != nil {
@@ -251,18 +266,31 @@ func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string
 		if m.Body == body {
 			return nil
 		}
-		if m.Revision != revision {
+		if body == "" && len(m.Attachments) == 0 {
+			return ErrEmptyMessage
+		}
+		if m.BodyRevision != bodyRevision {
 			return ErrConflict
 		}
 		_, err = tx.Exec(ctx, `UPDATE messages SET body=$2,original_body_hash=COALESCE(original_body_hash,$3),
-			edited_at=clock_timestamp(),revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.Body))
+			edited_at=clock_timestamp(),body_revision=body_revision+1,revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.Body))
 		changed = err == nil
 		return err
 	})
 	return changed, err
 }
 
-const redactMessage = "UPDATE messages SET body=NULL, original_body_hash=NULL, edited_at=NULL, revision=nextval('message_revisions')"
+// redactMessages erases the content of the selected messages, drops their reactions, and gives
+// up their files.
+func redactMessages(ctx context.Context, tx pgx.Tx, where string, args ...any) error {
+	_, err := tx.Exec(ctx, `WITH redacted AS (
+		UPDATE messages SET body=NULL,original_body_hash=NULL,edited_at=NULL,revision=nextval('message_revisions')
+		WHERE `+where+` RETURNING id
+	), reacted AS (
+		DELETE FROM reactions r USING redacted WHERE r.message_id=redacted.id
+	) UPDATE attachments a SET message_id=NULL,deleted_at=now() FROM redacted WHERE a.message_id=redacted.id`, args...)
+	return err
+}
 
 func (s *Store) DeleteMessage(ctx context.Context, actor, channel, id string) (bool, error) {
 	var changed bool
@@ -284,7 +312,7 @@ func (s *Store) DeleteMessage(ctx context.Context, actor, channel, id string) (b
 		if m.deleted {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, redactMessage+" WHERE id=$1", id); err != nil {
+		if err := redactMessages(ctx, tx, "id=$1", id); err != nil {
 			return err
 		}
 		if m.AuthorID != actor {

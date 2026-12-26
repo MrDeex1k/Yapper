@@ -7,6 +7,9 @@ const child = spawn("go", ["test", "-race", "-count=1", "./..."], {
     ...process.env,
     TEST_DATABASE_URL: process.env.DATABASE_URL,
     TEST_LIVEKIT_URL: process.env.LIVEKIT_INTERNAL_URL,
+    TEST_S3_URL: process.env.S3_ENDPOINT,
+    TEST_S3_ACCESS_KEY: process.env.S3_ACCESS_KEY,
+    TEST_S3_SECRET_KEY: process.env.S3_SECRET_KEY,
   },
 });
 child.on("error", (error) => {

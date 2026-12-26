@@ -55,7 +55,12 @@ impl Yapper {
                     ));
                 }
                 if owner {
-                    let app = app.clone();
+                    let (app, storage) = (app.clone(), app.clone());
+                    menu = menu.item(PopupMenuItem::new(copy.file_storage).on_click(
+                        move |_, window, cx| {
+                            let _ = storage.update(cx, |app, cx| app.open_file_storage(window, cx));
+                        },
+                    ));
                     menu = menu.item(PopupMenuItem::new(copy.members_and_roles).on_click(
                         move |_, _, cx| {
                             let _ = app.update(cx, |app, cx| {

@@ -7,8 +7,8 @@ struct Installation: Decodable {
 }
 
 struct Member: Decodable { let id, nickname, role: String }
-struct Category: Decodable { let id, name: String }
-struct Channel: Decodable {
+struct Category: Decodable, Equatable { let id, name: String }
+struct Channel: Decodable, Equatable {
     let id, name, kind, categoryId: String
     let archived: Bool
 }
@@ -22,8 +22,11 @@ struct Membership: Decodable {
 }
 struct Message: Decodable {
     let id, authorId, nickname, body, createdAt: String
-    let sequence, revision: Int64
+    /// The revision changes with everything that others see, and the body revision only with the text.
+    let sequence, revision, bodyRevision: Int64
     let editedAt: String?
+    let attachments: [Attachment]
+    let reactions: [Reaction]
 }
 struct SavedServer: Codable { let name, origin: String }
 struct VoiceGrant: Decodable {
@@ -58,6 +61,10 @@ struct CommunityState {
     var sending = false
     var loadingOlder = false
     var joiningVoice = false
+    /// Files of the message being written in the open channel.
+    var files: [DraftFile] = []
+    /// Received bytes of the running downloads by file.
+    var downloads: [String: Int64] = [:]
     var error: String?
 }
 

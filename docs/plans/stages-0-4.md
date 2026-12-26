@@ -35,7 +35,7 @@ Deliverables:
 - A development Electron shell using the shared React client, with a tested credentials/origin boundary. This shell was the desktop reference for Stage 1.
 - Basic server-side authorization, a working forced disconnect, and a media-token replay test.
 - Reconnection that reconciles text history and makes voice state explicit.
-- Refresh npm and Go dependencies and pinned images, use fresh PostgreSQL 19 volumes, and adopt `bun fmt` for repository formatting. Stage 1 [kept Oxlint for linting](../evidence/dependency-refresh-2026-11-21.md#bun-tooling-follow-up); [`bun lint` replaced it](../evidence/dependency-refresh-2026-12-22.md#bun-lint-and-check) on 2026-12-22.
+- Refresh npm and Go dependencies and pinned images, use fresh PostgreSQL 19 volumes, and adopt `bun fmt` for repository formatting. Use [`bun lint`](../evidence/dependency-refresh-2026-12-22.md#bun-lint-and-check) for linting.
 
 **Completion gate:** from a clean installation, the owner configures the server and two distinct clients join, exchange text, and speak. A guest cannot call administrative APIs. A banned/removed participant cannot continue publishing or immediately regain access using a cached grant. A brief network interruption can be recovered without duplicate messages or duplicate voice sessions. Record evidence and limitations.
 

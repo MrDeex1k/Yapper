@@ -1,0 +1,8 @@
+# Keeps attachments in another S3 service, for example Amazon S3, instead of RustFS.
+services:
+  rustfs: !reset null
+  server:
+    environment:
+      S3_ENDPOINT: ${YAPPER_S3_ENDPOINT:?Required}
+volumes:
+  rustfs-data: !reset null

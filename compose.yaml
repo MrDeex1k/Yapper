@@ -10,7 +10,6 @@ x-auth-environment: &auth-environment
   AUTH_BASE_URL: https://${YAPPER_DOMAIN:?Required}
   AUTH_ISSUER: https://${YAPPER_DOMAIN:?Required}
   AUTH_SECRET: ${AUTH_SECRET:?Required}
-  AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:?Required}
   AUTH_HOST: 0.0.0.0
   AUTH_PORT: 3001
 x-server-environment: &server-environment
@@ -22,15 +21,17 @@ x-server-environment: &server-environment
   AUTH_JWKS_URL: http://auth:3001/api/auth/jwks
   AUTH_INTERNAL_URL: http://auth:3001
   AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:?Required}
-  YAPPER_GUEST_JOINS_PER_MINUTE: ${YAPPER_GUEST_JOINS_PER_MINUTE:-180}
-  YAPPER_MESSAGES_PER_MINUTE: ${YAPPER_MESSAGES_PER_MINUTE:-120}
-  SETUP_TOKEN: ${SETUP_TOKEN:?Required}
-  SETUP_TOKEN_EXPIRES_AT: ${SETUP_TOKEN_EXPIRES_AT:?Required}
-  LIVEKIT_INTERNAL_URL: http://livekit:7880
-  LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?Required}
-  LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Required}
+x-restricted: &restricted
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 services:
   postgres:
+    <<: *restricted
+    user: "70:70"
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70,mode=0770,size=1m,noexec,nosuid,nodev
+      - /tmp:uid=70,gid=70,mode=0700,size=16m,noexec,nosuid,nodev
     logging: *local-logging
     mem_limit: ${YAPPER_POSTGRES_MEMORY:-1g}
     image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
@@ -49,21 +50,54 @@ services:
       retries: 12
       start_period: 60s
       start_interval: 500ms
+  # Holds attachments. compose.external-s3.yaml removes it in favor of another S3 service.
+  rustfs:
+    <<: *restricted
+    user: "10001:10001"
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700,size=16m,noexec,nosuid,nodev
+    logging: *local-logging
+    mem_limit: ${YAPPER_RUSTFS_MEMORY:-512m}
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+    restart: unless-stopped
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?Required}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?Required}
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: [CMD, curl, -fsS, -o, /dev/null, "http://127.0.0.1:9000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 500ms
   auth-migrate:
+    <<: *restricted
+    user: "1000:1000"
     logging: *local-logging
     image: ${YAPPER_AUTH_IMAGE:-yapper-auth:0.1.0-dev}
     build: { context: ., target: auth }
+    mem_limit: ${YAPPER_AUTH_MEMORY:-512m}
     environment: *auth-environment
     command: [bun, src/migrate.ts]
     depends_on:
       postgres: { condition: service_healthy }
   auth:
+    <<: *restricted
+    user: "1000:1000"
     logging: *local-logging
     image: ${YAPPER_AUTH_IMAGE:-yapper-auth:0.1.0-dev}
     build: { context: ., target: auth }
     mem_limit: ${YAPPER_AUTH_MEMORY:-512m}
     restart: unless-stopped
-    environment: *auth-environment
+    environment:
+      <<: *auth-environment
+      AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:?Required}
     depends_on:
       auth-migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -75,20 +109,39 @@ services:
       start_period: 60s
       start_interval: 500ms
   server-migrate:
+    <<: *restricted
+    user: "10001:10001"
     logging: *local-logging
     image: ${YAPPER_SERVER_IMAGE:-yapper-server:0.1.0-dev}
     build: { context: ., target: server }
+    mem_limit: ${YAPPER_SERVER_MEMORY:-512m}
     environment: *server-environment
     command: [migrate]
     depends_on:
       postgres: { condition: service_healthy }
   server:
+    <<: *restricted
+    user: "10001:10001"
     logging: *local-logging
     image: ${YAPPER_SERVER_IMAGE:-yapper-server:0.1.0-dev}
     build: { context: ., target: server }
     mem_limit: ${YAPPER_SERVER_MEMORY:-512m}
     restart: unless-stopped
-    environment: *server-environment
+    environment:
+      <<: *server-environment
+      YAPPER_GUEST_JOINS_PER_MINUTE: ${YAPPER_GUEST_JOINS_PER_MINUTE:-180}
+      YAPPER_MESSAGES_PER_MINUTE: ${YAPPER_MESSAGES_PER_MINUTE:-120}
+      SETUP_TOKEN: ${SETUP_TOKEN:?Required}
+      SETUP_TOKEN_EXPIRES_AT: ${SETUP_TOKEN_EXPIRES_AT:?Required}
+      LIVEKIT_INTERNAL_URL: http://livekit:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?Required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Required}
+      # The YAPPER_ prefix keeps the loopback endpoint of a development .env out of the containers.
+      S3_ENDPOINT: ${YAPPER_S3_ENDPOINT:-http://rustfs:9000}
+      S3_REGION: ${YAPPER_S3_REGION:-us-east-1}
+      S3_BUCKET: ${YAPPER_S3_BUCKET:-yapper}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Required}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?Required}
     depends_on:
       server-migrate: { condition: service_completed_successfully }
       auth: { condition: service_healthy }
@@ -102,6 +155,8 @@ services:
       start_period: 60s
       start_interval: 500ms
   livekit:
+    <<: *restricted
+    user: "10002:10002"
     logging: *local-logging
     mem_limit: ${YAPPER_LIVEKIT_MEMORY:-1g}
     image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
@@ -133,6 +188,11 @@ services:
       start_period: 60s
       start_interval: 500ms
   ingress:
+    <<: *restricted
+    user: "10003:10003"
+    # Keep the ACME and HTTP/3 listeners without granting NET_BIND_SERVICE.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "80"
     logging: *local-logging
     image: ${YAPPER_INGRESS_IMAGE:-yapper-ingress:0.1.0-dev}
     build: { context: ., target: ingress }
@@ -155,5 +215,6 @@ services:
       start_interval: 500ms
 volumes:
   postgres-data:
+  rustfs-data:
   caddy-data:
   caddy-config:

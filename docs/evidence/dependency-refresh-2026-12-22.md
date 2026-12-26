@@ -18,7 +18,7 @@ LiveKit's Rust SDK 0.15 enables FlexFEC for video by default. Yapper publishes a
 
 ## Bun lint and check
 
-At the owner's request, `bun lint` replaces standalone Oxlint and `bun check` replaces `tsc --noEmit`. This supersedes the [Stage 1 decision](dependency-refresh-2026-11-21.md#bun-tooling-follow-up) to keep Oxlint.
+At the owner's request, `bun lint` replaces standalone Oxlint and `bun check` replaces `tsc --noEmit`.
 
 - `bun lint` reads the existing `.oxlintrc.json`. On temporary files with planted violations, `bun lint` and Oxlint reported the same 17 findings, including three `@shadcn/lint` rules, and covered the same 78 files. The `$schema` line was removed because it pointed to the uninstalled `oxlint` package.
 - `bun check` rejected planted type errors in Web and in the root scripts. The root has its own `check` script, so type checks pass `--no-script`.

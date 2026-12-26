@@ -15,8 +15,10 @@ import { api } from "./api";
 import { errorText } from "./errors";
 import { isStaff, type ModerationNotice } from "./staff";
 import { MemberMenu } from "./staff-tools";
+import { MessageAttachments } from "./message-attachments";
+import { MessageReactions, ReactionPicker, useReactions } from "./message-reactions";
 import { MessageText } from "./message-text";
-import type { Drafts, Edit } from "./message-composer";
+import type { Drafts, Edit } from "./drafts";
 
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),
@@ -34,6 +36,21 @@ function dayLabel(message: Message, locale: Locale) {
   const label = dayFormatters[locale].format(new Date(message.createdAt));
   cache.set(message, label);
   return label;
+}
+
+/** Finds the first message that is still visible. The rows are in order, so a few reads are enough. */
+function topMessage(node: HTMLElement) {
+  const rows = node.querySelectorAll<HTMLElement>("[data-message]");
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const row = rows[middle]!;
+    if (row.offsetTop - node.offsetTop + row.offsetHeight <= node.scrollTop) low = middle + 1;
+    else high = middle;
+  }
+  const row = rows[low];
+  return { id: row?.dataset.message ?? "", top: row?.offsetTop ?? 0 };
 }
 
 /** Older messages load by themselves when this little is left above the visible ones. */
@@ -76,17 +93,32 @@ export const MessageHistory = memo(function MessageHistory({
   const t = messages[locale];
   const history = useRef<HTMLElement>(null);
   const followLatest = useRef(true);
-  const shown = useRef({ firstId: "", height: 0 });
+  const viewHeight = useRef(0);
+  const anchor = useRef({ id: "", top: 0 });
   useLayoutEffect(() => {
     const node = history.current;
     if (!node) return;
-    const { firstId, height } = shown.current;
+    const { id, top } = anchor.current;
     if (followLatest.current) node.scrollTop = node.scrollHeight;
-    else if (items[0]?.id !== firstId && items.some((item) => item.id === firstId))
-      // Older messages went in above, so the ones being read stay where they were.
-      node.scrollTop += node.scrollHeight - height;
-    shown.current = { firstId: items[0]?.id ?? "", height: node.scrollHeight };
+    else if (id) {
+      // Older messages or reactions went in above, so the ones being read stay where they were.
+      const row = node.querySelector<HTMLElement>(`[data-message="${CSS.escape(id)}"]`);
+      if (row) node.scrollTop += row.offsetTop - top;
+    }
+    anchor.current = topMessage(node);
   }, [items]);
+  useEffect(() => {
+    const node = history.current;
+    if (!node) return;
+    // The composer grows with its files and text; the newest message stays above it.
+    const observer = new ResizeObserver(() => {
+      viewHeight.current = node.clientHeight;
+      if (followLatest.current) node.scrollTop = node.scrollHeight;
+      anchor.current = topMessage(node);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const days = items.map((item) => dayLabel(item, locale));
   return (
     <section
@@ -98,8 +130,10 @@ export const MessageHistory = memo(function MessageHistory({
       aria-relevant="additions text"
       onScroll={(event) => {
         const node = event.currentTarget;
-        followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
-        shown.current.height = node.scrollHeight;
+        // A scroll event can arrive before the resize is handled, and then says nothing about intent.
+        if (node.clientHeight === viewHeight.current)
+          followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+        anchor.current = topMessage(node);
         if (hasOlder && !loadingOlder && !locked && node.scrollTop < loadOlderPx) onLoadOlder();
       }}
     >
@@ -152,9 +186,9 @@ export const MessageHistory = memo(function MessageHistory({
 
 type Action = ({ kind: "edit" } & Edit) | { kind: "delete" };
 
-function validEdit(body: string) {
+function validEdit(body: string, mayBeEmpty: boolean) {
   const length = Array.from(body.trim()).length;
-  return length >= 1 && length <= 2000;
+  return (mayBeEmpty || length >= 1) && length <= 2000;
 }
 
 const MessageRow = memo(function MessageRow({
@@ -184,16 +218,19 @@ const MessageRow = memo(function MessageRow({
 }) {
   const t = messages[locale];
   const staff = isStaff(actor);
+  const hasFiles = message.attachments.length > 0;
   const [action, setAction] = useState<Action | null>(() => {
     const edit = own ? drafts.edit(message.id) : undefined;
     return edit ? { kind: "edit", ...edit } : null;
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [reactionError, setReactionError] = useState<unknown>(null);
+  const reactions = useReactions(message, actor.id, onChanged, setReactionError);
   const form = useRef<HTMLFormElement>(null);
   const previousTrigger = useRef<HTMLElement | null>(null);
   const actionKind = action?.kind;
-  const isEditStale = action?.kind === "edit" && action.revision !== message.revision;
+  const isEditStale = action?.kind === "edit" && action.bodyRevision !== message.bodyRevision;
   useEffect(() => {
     // A form restored with its text was not opened just now, so it leaves the focus alone.
     if (actionKind && previousTrigger.current)
@@ -203,7 +240,7 @@ const MessageRow = memo(function MessageRow({
     setAction(next);
     drafts.setEdit(
       message.id,
-      next?.kind === "edit" ? { body: next.body, revision: next.revision } : null,
+      next?.kind === "edit" ? { body: next.body, bodyRevision: next.bodyRevision } : null,
     );
   }
   function open(next: Action, trigger: HTMLElement) {
@@ -219,14 +256,15 @@ const MessageRow = memo(function MessageRow({
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!action || busy || locked) return;
-    if (action.kind === "edit" && (archived || !validEdit(action.body) || isEditStale)) return;
+    if (action.kind === "edit" && (archived || !validEdit(action.body, hasFiles) || isEditStale))
+      return;
     setBusy(true);
     setError(null);
     try {
       if (action.kind === "edit") {
         await api.editMessage(message.channelId, message.id, {
           body: action.body.trim(),
-          revision: action.revision,
+          bodyRevision: action.bodyRevision,
         });
       } else {
         await api.deleteMessage(message.channelId, message.id);
@@ -241,7 +279,7 @@ const MessageRow = memo(function MessageRow({
     }
   }
   return (
-    <article className="message-row">
+    <article className="message-row" data-message={message.id}>
       <span className="person-avatar">{message.nickname.slice(0, 1).toUpperCase()}</span>
       <div className="message-content">
         <header>
@@ -266,7 +304,7 @@ const MessageRow = memo(function MessageRow({
                 disabled={locked || busy}
                 onClick={(e) =>
                   open(
-                    { kind: "edit", body: message.body, revision: message.revision },
+                    { kind: "edit", body: message.body, bodyRevision: message.bodyRevision },
                     e.currentTarget,
                   )
                 }
@@ -291,12 +329,34 @@ const MessageRow = memo(function MessageRow({
             {timeFormatters[locale].format(new Date(message.createdAt))}
           </time>
           {message.editedAt && <small>{t.messageEdited}</small>}
+          <ReactionPicker
+            message={message}
+            locale={locale}
+            readOnly={archived}
+            disabled={locked}
+            {...reactions}
+          />
         </header>
-        {action?.kind !== "edit" && <MessageText body={message.body} />}
+        {action?.kind !== "edit" && message.body && <MessageText body={message.body} />}
+        {hasFiles && <MessageAttachments files={message.attachments} locale={locale} />}
+        {message.reactions.length > 0 && (
+          <MessageReactions
+            message={message}
+            locale={locale}
+            disabled={archived || locked}
+            {...reactions}
+          />
+        )}
+        {reactionError !== null && (
+          <p className="error-message" role="alert">
+            {errorText(reactionError, locale)}
+          </p>
+        )}
         {action && (
           <MessageActionForm
             form={form}
             action={action}
+            hasFiles={hasFiles}
             locale={locale}
             busy={busy}
             locked={locked}
@@ -305,7 +365,7 @@ const MessageRow = memo(function MessageRow({
             newerBody={isEditStale ? message.body : null}
             onUseLatest={() => {
               setError(null);
-              if (action.kind === "edit") change({ ...action, revision: message.revision });
+              if (action.kind === "edit") change({ ...action, bodyRevision: message.bodyRevision });
             }}
             onBody={(body) => {
               if (action.kind === "edit") change({ ...action, body });
@@ -322,6 +382,7 @@ const MessageRow = memo(function MessageRow({
 function MessageActionForm({
   form,
   action,
+  hasFiles,
   locale,
   busy,
   locked,
@@ -335,6 +396,7 @@ function MessageActionForm({
 }: {
   form: React.RefObject<HTMLFormElement | null>;
   action: Action;
+  hasFiles: boolean;
   locale: Locale;
   busy: boolean;
   locked: boolean;
@@ -366,7 +428,7 @@ function MessageActionForm({
           onChange={(event) => onBody(event.target.value)}
         />
       ) : (
-        <p>{t.confirmMessageDelete}</p>
+        <p>{hasFiles ? t.confirmMessageDeleteFiles : t.confirmMessageDelete}</p>
       )}
       {action.kind === "edit" && Array.from(action.body.trim()).length > 2000 && (
         <p role="alert">{t.messageLengthError}</p>
@@ -395,7 +457,8 @@ function MessageActionForm({
           disabled={
             busy ||
             locked ||
-            (action.kind === "edit" && (archived || !validEdit(action.body) || newerBody !== null))
+            (action.kind === "edit" &&
+              (archived || !validEdit(action.body, hasFiles) || newerBody !== null))
           }
         >
           {action.kind === "delete" ? t.deleteMessage : t.save}

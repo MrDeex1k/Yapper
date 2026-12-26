@@ -58,6 +58,8 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
     @Published private(set) var state: CommunityState
     @Published private(set) var language: String
     @Published var localError: String?
+    /// Temporary files that still need a place chosen by the person.
+    @Published var downloaded: [URL] = []
     @Published var microphoneOnJoin = UserDefaults.standard.bool(forKey: "microphoneOnJoin") {
         didSet { UserDefaults.standard.set(microphoneOnJoin, forKey: "microphoneOnJoin") }
     }
@@ -97,7 +99,8 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         #else
         let debugLoopback = false
         #endif
-        let client = CommunityClient(store: settings, debugLoopback: debugLoopback)
+        let client = CommunityClient(store: settings, debugLoopback: debugLoopback,
+                                     cacheDirectory: URL.cachesDirectory.appending(path: "Yapper").path(percentEncoded: false))
         self.client = client
         state = client.state
         volumes = settings.readSetting(key: Self.volumesKey)
@@ -113,6 +116,7 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
             }
             #endif
             self.state = state
+            if state.membership == nil && !downloaded.isEmpty { downloaded = [] }
             #if os(macOS)
             attention.update(state.missed ? state.unread.union([state.channel?.id].compactMap { $0 }) : state.unread)
             #endif
@@ -203,6 +207,10 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         client.networkAvailable()
     }
 
+    /// Whether the person is one of those who chose the emoji.
+    func reacted(_ reaction: Reaction) -> Bool {
+        state.membership.map { reaction.includes(participantId: $0.participant.id) } ?? false
+    }
     func text(_ key: String) -> String { appleText(language, key) }
 
     func changeLanguage() {

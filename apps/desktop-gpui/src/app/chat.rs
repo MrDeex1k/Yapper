@@ -1,7 +1,11 @@
-use super::Yapper;
+use super::{
+    Yapper,
+    drafts::DraftFile,
+    reactions::{self, ReactionPicker},
+};
 use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
 use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window, px};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -28,20 +32,40 @@ pub(super) struct Chat {
     pub(super) loading_older: bool,
     pub(super) edit: Option<Edit>,
     pub(super) delete_confirmation: Option<String>,
+    pub(super) reaction_picker: Option<ReactionPicker>,
+    /// The message and the emoji of each reaction change without an answer yet.
+    changing_reactions: HashSet<(String, String)>,
+    /// Files for the next message, in the order of their addition.
+    pub(super) files: Vec<DraftFile>,
     revision: Option<i64>,
-    retry: Option<(String, Uuid)>,
+    retry: Option<Retry>,
     draft: String,
 }
 
 pub(super) struct Edit {
     pub(super) id: String,
-    revision: i64,
+    body_revision: i64,
     draft: String,
+    /// The files stay with the message, so its text may become empty.
+    has_files: bool,
+}
+
+/// The last message sent without a confirmation. The same content reuses its identity.
+struct Retry {
+    body: String,
+    files: Vec<String>,
+    request_id: Uuid,
 }
 
 enum Submission {
-    Send(Uuid),
-    Edit { message_id: String, revision: i64 },
+    Send {
+        request_id: Uuid,
+        files: Vec<String>,
+    },
+    Edit {
+        message_id: String,
+        body_revision: i64,
+    },
 }
 
 enum HistoryRead {
@@ -66,9 +90,26 @@ impl Chat {
             loading_older: false,
             edit: None,
             delete_confirmation: None,
+            reaction_picker: None,
+            changing_reactions: HashSet::new(),
+            files: Vec::new(),
             revision: None,
             retry: None,
             draft: String::new(),
+        }
+    }
+
+    /// Returns whether the message or the edit may be sent with this text.
+    pub(super) fn can_submit(&self, body: &str) -> bool {
+        if self.sending || body.chars().count() > MAX_MESSAGE_LENGTH {
+            return false;
+        }
+        match &self.edit {
+            Some(edit) => !body.is_empty() || edit.has_files,
+            None => {
+                (!body.is_empty() || !self.files.is_empty())
+                    && self.files.iter().all(|file| file.uploaded().is_some())
+            }
         }
     }
 
@@ -78,17 +119,26 @@ impl Chat {
         if let Some(edit) = &self.edit {
             return Submission::Edit {
                 message_id: edit.id.clone(),
-                revision: edit.revision,
+                body_revision: edit.body_revision,
             };
         }
 
+        let files: Vec<String> = self
+            .files
+            .iter()
+            .filter_map(|file| file.uploaded().map(str::to_owned))
+            .collect();
         let request_id = self
             .retry
             .as_ref()
-            .filter(|(previous, _)| previous == body)
-            .map_or_else(Uuid::new_v4, |(_, id)| *id);
-        self.retry = Some((body.to_owned(), request_id));
-        Submission::Send(request_id)
+            .filter(|retry| retry.body == body && retry.files == files)
+            .map_or_else(Uuid::new_v4, |retry| retry.request_id);
+        self.retry = Some(Retry {
+            body: body.to_owned(),
+            files: files.clone(),
+            request_id,
+        });
+        Submission::Send { request_id, files }
     }
 
     fn finish_submission(
@@ -106,7 +156,13 @@ impl Chat {
             return Some(edit.draft);
         }
 
-        self.retry = None;
+        if let Some(sent) = self.retry.take() {
+            // Files added since then belong to the next message.
+            self.files.retain(|file| {
+                file.uploaded()
+                    .is_none_or(|id| !sent.files.iter().any(|sent| sent == id))
+            });
+        }
         input_matches_submission.then(String::new)
     }
 
@@ -341,6 +397,9 @@ impl Yapper {
         });
         self.unread.show(Some(id.clone()));
         self.chat = Some(chat);
+        if self.previews.forget_failures() {
+            self.remeasure_history();
+        }
         self.note_read(cx);
 
         let refresh = self.chat_refresh.clone();
@@ -517,8 +576,9 @@ impl Yapper {
         chat.send_error = None;
         chat.edit = Some(Edit {
             id: id.to_owned(),
-            revision: message.revision,
+            body_revision: message.body_revision,
             draft,
+            has_files: !message.attachments.is_empty(),
         });
         self.message_input.update(cx, |input, cx| {
             input.set_value(message.body.clone(), window, cx);
@@ -560,6 +620,66 @@ impl Yapper {
             .runtime
             .spawn(async move { session.delete_message(&channel_id, &message_id).await });
         Self::track_chat_action(chat, request, cx);
+    }
+
+    /// Adds the reaction of this participant to a message, or withdraws it.
+    pub(super) fn toggle_reaction(
+        &mut self,
+        message_id: &str,
+        emoji: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(chat), Some(admission)) = (&mut self.chat, &self.admission) else {
+            return;
+        };
+        let Some(message) = chat
+            .messages
+            .iter()
+            .flatten()
+            .find(|message| message.id == message_id)
+        else {
+            return;
+        };
+        let change = reactions::next_change(message, emoji, &admission.membership.participant.id);
+        let key = (message_id.to_owned(), emoji.to_owned());
+        // The second click would repeat the first one, because the message is still the old one.
+        if !chat.changing_reactions.insert(key.clone()) {
+            return;
+        }
+        let session = admission.session.clone();
+        let channel_id = chat.channel_id.clone();
+        let generation = chat.generation;
+        let origin = channel_id.clone();
+        let (message_id, emoji) = key.clone();
+        let request = self.runtime.spawn(async move {
+            session
+                .change_reaction(&channel_id, &message_id, &emoji, change)
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = request.await.unwrap_or(Err(Failure::Network));
+            let _ = this.update(cx, |app, cx| {
+                if let Some(chat) = app
+                    .chat
+                    .iter_mut()
+                    .chain(app.inactive_chats.values_mut())
+                    .find(|chat| chat.generation == generation)
+                {
+                    chat.changing_reactions.remove(&key);
+                }
+                if record_chat_action_result(
+                    app.chat.as_mut(),
+                    &mut app.inactive_chats,
+                    &origin,
+                    generation,
+                    result,
+                ) {
+                    app.chat_refresh.notify_one();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn moderate_participant(
@@ -678,8 +798,7 @@ impl Yapper {
             .iter()
             .any(|channel| channel.id == chat.channel_id && !channel.archived);
         let body = self.message_input.read(cx).value().trim().to_string();
-        if chat.sending || !writable || body.is_empty() || body.chars().count() > MAX_MESSAGE_LENGTH
-        {
+        if !writable || !chat.can_submit(&body) {
             return;
         }
         let submission = chat.begin_submission(&body);
@@ -690,15 +809,15 @@ impl Yapper {
         let submitted = body.clone();
         let request = self.runtime.spawn(async move {
             match submission {
-                Submission::Send(request_id) => session
-                    .send_message(&channel, &body, request_id)
+                Submission::Send { request_id, files } => session
+                    .send_message(&channel, &body, &files, request_id)
                     .await
                     .map(Some),
                 Submission::Edit {
                     message_id,
-                    revision,
+                    body_revision,
                 } => session
-                    .edit_message(&channel, &message_id, &body, revision)
+                    .edit_message(&channel, &message_id, &body, body_revision)
                     .await
                     .map(|()| None),
             }
@@ -758,8 +877,11 @@ mod tests {
             author_id: "author".to_owned(),
             sequence,
             revision,
+            body_revision: 0,
             nickname: "Ada".to_owned(),
             body: "text".to_owned(),
+            attachments: Vec::new(),
+            reactions: Vec::new(),
             created_at: None,
         }
     }
@@ -849,19 +971,24 @@ mod tests {
     #[test]
     fn editing_does_not_replace_an_uncertain_send_retry() {
         let mut chat = Chat::new("general".to_owned());
-        let Submission::Send(original_request_id) = chat.begin_submission("unsent draft") else {
+        let Submission::Send {
+            request_id: original_request_id,
+            ..
+        } = chat.begin_submission("unsent draft")
+        else {
             panic!("expected an ordinary send");
         };
         assert_eq!(chat.finish_submission(Err(Failure::Network), true), None);
 
         chat.edit = Some(Edit {
             id: "message-to-edit".to_owned(),
-            revision: 5,
+            body_revision: 5,
             draft: "unsent draft".to_owned(),
+            has_files: false,
         });
         assert!(matches!(
             chat.begin_submission("edited body"),
-            Submission::Edit { message_id, revision: 5 } if message_id == "message-to-edit"
+            Submission::Edit { message_id, body_revision: 5 } if message_id == "message-to-edit"
         ));
         assert_eq!(chat.finish_submission(Err(Failure::Network), true), None);
         assert!(chat.edit.is_some());
@@ -879,7 +1006,7 @@ mod tests {
         assert!(chat.edit.is_none());
         assert!(matches!(
             chat.begin_submission("unsent draft"),
-            Submission::Send(request_id) if request_id == original_request_id
+            Submission::Send { request_id, .. } if request_id == original_request_id
         ));
     }
 
@@ -909,15 +1036,63 @@ mod tests {
     #[test]
     fn an_ordinary_send_keeps_text_entered_while_waiting() {
         let mut chat = Chat::new("general".to_owned());
-        let Submission::Send(original_request_id) = chat.begin_submission("first message") else {
+        let Submission::Send {
+            request_id: original_request_id,
+            ..
+        } = chat.begin_submission("first message")
+        else {
             panic!("expected an ordinary send");
         };
         assert_eq!(chat.finish_submission(Ok(()), false), None);
         assert!(matches!(
             chat.begin_submission("first message"),
-            Submission::Send(request_id) if request_id != original_request_id
+            Submission::Send { request_id, .. } if request_id != original_request_id
         ));
         assert_eq!(chat.finish_submission(Ok(()), true), Some(String::new()));
+    }
+
+    #[test]
+    fn files_are_part_of_the_retried_message() {
+        let mut chat = Chat::new("general".to_owned());
+        chat.files = vec![DraftFile::ready("a"), DraftFile::failed()];
+        assert!(!chat.can_submit("text"), "a file is not uploaded");
+        chat.files.pop();
+        assert!(chat.can_submit(""), "a file needs no text");
+
+        let Submission::Send { request_id, files } = chat.begin_submission("") else {
+            panic!("expected an ordinary send");
+        };
+        assert_eq!(files, ["a"]);
+        chat.finish_submission(Err(Failure::Network), true);
+        assert!(matches!(
+            chat.begin_submission(""),
+            Submission::Send { request_id: repeated, .. } if repeated == request_id
+        ));
+        chat.finish_submission(Err(Failure::Network), true);
+        chat.files.push(DraftFile::ready("b"));
+        assert!(matches!(
+            chat.begin_submission(""),
+            Submission::Send { request_id: changed, .. } if changed != request_id
+        ));
+
+        chat.files.push(DraftFile::ready("c"));
+        chat.finish_submission(Ok(()), true);
+        let left: Vec<_> = chat.files.iter().filter_map(DraftFile::uploaded).collect();
+        assert_eq!(left, ["c"], "a file added while waiting stays");
+    }
+
+    #[test]
+    fn an_edit_may_clear_the_text_next_to_files() {
+        let mut chat = Chat::new("general".to_owned());
+        for has_files in [false, true] {
+            chat.edit = Some(Edit {
+                id: "message-to-edit".to_owned(),
+                body_revision: 5,
+                draft: String::new(),
+                has_files,
+            });
+            assert_eq!(chat.can_submit(""), has_files);
+        }
     }
 
     #[test]

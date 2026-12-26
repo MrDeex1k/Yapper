@@ -939,6 +939,8 @@ mod tests {
                 nickname: "Ada".into(),
                 body: "Hi".into(),
                 created_at: None,
+                attachments: Vec::new(),
+                reactions: Vec::new(),
             },
             previous_revision: 9,
         };
@@ -961,6 +963,8 @@ mod tests {
             nickname: "Ada".into(),
             body: "start".into(),
             created_at: None,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
         };
         let mut timeline = History::default();
         timeline.load(Timeline {

@@ -24,7 +24,7 @@ class MobileContractTest {
     @Test
     fun timelinePreservesOrderingEditsAndTombstones() {
         fun message(id: String, sequence: Long, revision: Long) =
-            Message(id, "author", "Friend", "revision $revision", sequence, revision)
+            Message(id, "author", "Friend", "revision $revision", sequence, revision, bodyRevision = 0)
         val original = listOf(message("first", 5, 5), message("second", 7, 7))
         val updates = listOf(
             Change("first", 3, message("first", 5, 3)),
@@ -36,6 +36,19 @@ class MobileContractTest {
         assertEquals(listOf("second", "new"), reconcileMessages(original, updates, 5).map { it.id })
         assertEquals("revision 8", reconcileMessages(original, updates, 5).first().body)
     }
+
+    @Test
+    fun reactionsHaveNamesInBothLanguages() {
+        assertEquals(40, reactionChoices.distinctBy { it.emoji }.size)
+        assertEquals("Heart", reactionName("❤️", "en"))
+        assertEquals("Serce", reactionName("❤️", "pl"))
+        assertEquals("?", reactionName("?", "pl"))
+        val reaction = Reaction("👍", listOf("Ala", "Olek", "Iga").map { Reactor(it, it) })
+        assertTrue(reaction.includes("Olek"))
+        assertEquals("Ala, Olek, Iga", reaction.who())
+        assertEquals("Ala, Olek, +1", reaction.who(2))
+    }
+
     @Test
     fun messageLimitCountsUnicodeCodePoints() {
         assertTrue(validMessage("😀".repeat(2000)))
@@ -49,7 +62,8 @@ class MobileContractTest {
     fun everyServerErrorHasItsOwnText() {
         // The codes of packages/api/openapi.json, except the generic one.
         val codes = listOf("access_denied", "channel_archived", "conflict", "invalid_invitation", "invalid_message",
-            "invalid_nickname", "invalid_request", "ip_blocked", "ip_unavailable", "media_unavailable", "message_gone",
+            "invalid_nickname", "invalid_request", "attachment_too_large", "attachment_unavailable",
+            "invalid_image", "storage_full", "storage_unavailable", "ip_blocked", "ip_unavailable", "media_unavailable", "message_gone",
             "not_configured", "origin_denied", "participant_banned", "request_too_large", "setup_denied", "try_later",
             "unauthorized", "unsupported_media")
         for (locale in listOf("en", "pl")) for (code in codes)

@@ -6,6 +6,7 @@ import { messages, type Locale } from "@yapper/i18n";
 import type { Invitations } from "@yapper/api";
 import { api, APIError } from "./api";
 import { errorText } from "./errors";
+import { AttachmentStorage } from "./attachment-storage";
 import { MessageRetention } from "./message-retention";
 
 const invitationsKey = ["owner", "invitations"] as const;
@@ -221,6 +222,7 @@ export function AdmissionPanel({
         ))}
       </ul>
       <MessageRetention locale={locale} />
+      <AttachmentStorage locale={locale} />
     </section>
   );
 }

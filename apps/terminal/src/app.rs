@@ -15,10 +15,11 @@ use yapper_message_text::Day;
 
 use crate::{
     Input, InputMode,
-    api::{Channel, Kind, Storage},
+    api::{Attachment, Channel, Kind, Reaction, Storage},
     copy::{Label, Language},
     events::Link,
     field::{Direction, Field, safe_message, safe_text},
+    files, files_view,
     launcher::Joined,
     read_event,
     settings::Settings,
@@ -32,6 +33,8 @@ use crate::{
 const COMPOSE_LIMIT: usize = 2000;
 /// The most rows of a draft that the composer shows at once.
 const COMPOSE_ROWS: u16 = 5;
+/// How many people an emoji names before it only counts the others.
+const NAMED_REACTORS: usize = 3;
 const WIDE_TERMINAL: u16 = 76;
 const ACCENT: Color = Color::Cyan;
 
@@ -48,6 +51,7 @@ pub(crate) async fn run(
         name: joined.name,
         storage: joined.storage,
         cursor: *work.selected.borrow(),
+        folder: Field::with_text(files::download_folder().display().to_string()),
         ..App::default()
     };
     let result = interact(
@@ -110,6 +114,21 @@ async fn interact(
                             return Ok(false);
                         }
                     }
+                    Some(Shortcut::Files) => {
+                        if !files_view::browse(
+                            terminal,
+                            input,
+                            language,
+                            shortcuts,
+                            session,
+                            work,
+                            &mut model.folder,
+                        )
+                        .await?
+                        {
+                            return Ok(false);
+                        }
+                    }
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
                         match staff::manage(terminal, input, language, session, work, model.cursor).await? {
                             Outcome::Closed => {}
@@ -142,6 +161,8 @@ struct App {
     cursor: Option<Uuid>,
     focus: Focus,
     drafts: HashMap<Uuid, Field>,
+    /// Where downloaded files go.
+    folder: Field,
     list: ListState,
     scroll_back: usize,
     shown: Option<Shown>,
@@ -539,6 +560,7 @@ impl App {
         // Where the lines below the last drawn message start.
         let mut newer = 0;
         let mut day = None;
+        let me = &snapshot.membership.participant;
         for entry in &history_data.messages {
             let time = entry.created_at.map(|time| time.with_timezone(&Local));
             let mut heading = vec![Span::styled(
@@ -553,12 +575,13 @@ impl App {
                 heading.push(Span::raw(format!("  {}", time.format("%H:%M"))).dim());
             }
             lines.extend(message_lines(heading, &entry.body));
+            lines.extend(entry.attachments.iter().map(|file| file_line(file, lang)));
+            lines.extend(reaction_line(&entry.reactions, me.id));
             if anchor.is_some_and(|sequence| entry.sequence <= sequence) {
                 newer = lines.len();
             }
         }
         let received = lines.len();
-        let nickname = &snapshot.membership.participant.nickname;
         // A failed message holds back the later ones, so none of them is on its way.
         let held = snapshot.failed(channel.id).is_some();
         let unsent = snapshot
@@ -573,7 +596,7 @@ impl App {
                 _ => Span::raw(lang.label(Label::NotSent)).yellow(),
             };
             let heading = vec![
-                Span::styled(safe_text(nickname), Style::default().bold()),
+                Span::styled(safe_text(&me.nickname), Style::default().bold()),
                 Span::raw("  "),
                 state,
             ];
@@ -687,6 +710,40 @@ fn message_lines(
     lines.into_iter()
 }
 
+fn file_line(file: &Attachment, lang: Language) -> Line<'static> {
+    Line::from(vec![
+        Span::raw("↳ ").fg(ACCENT),
+        Span::raw(safe_text(&file.name)),
+        Span::raw(format!("  {}", lang.file_size(file.size))).dim(),
+    ])
+}
+
+/// Shows each emoji with the people who chose it, and the user's own ones in the accent color.
+fn reaction_line(reactions: &[Reaction], me: Uuid) -> Option<Line<'static>> {
+    let mut spans = Vec::new();
+    for reaction in reactions {
+        let people = &reaction.participants;
+        let names: Vec<_> = people
+            .iter()
+            .take(NAMED_REACTORS)
+            .map(|person| safe_text(&person.nickname))
+            .collect();
+        let mut text = format!("{} {}", safe_text(&reaction.emoji), names.join(", "));
+        if people.len() > NAMED_REACTORS {
+            text.push_str(&format!(" +{}", people.len() - NAMED_REACTORS));
+        }
+        if !spans.is_empty() {
+            spans.push(Span::raw("   "));
+        }
+        spans.push(if people.iter().any(|person| person.id == me) {
+            Span::raw(text).fg(ACCENT)
+        } else {
+            Span::raw(text).dim()
+        });
+    }
+    (!spans.is_empty()).then(|| Line::from(spans))
+}
+
 fn day_heading(date: NaiveDate, lang: Language) -> String {
     // Chrono keeps these values within the calendar, so they always fit.
     let small = |value: u32| u8::try_from(value).unwrap_or_default();
@@ -758,9 +815,12 @@ mod tests {
 
     use tokio::sync::mpsc;
 
-    use super::{ACCENT, App, composer_channel, history_window, message_lines};
+    use super::{
+        ACCENT, App, composer_channel, file_line, history_window, message_lines, reaction_line,
+    };
     use crate::{
-        api::{Channel, Error, Kind, Membership, Participant},
+        api::{Attachment, Channel, Error, Kind, Membership, Participant, Reaction, Reactor},
+        copy::Language,
         events::Link,
         workspace::{Action, Delivery, History, Outgoing, Snapshot},
     };
@@ -882,6 +942,47 @@ mod tests {
             .find(|span| span.style.fg == Some(ACCENT))
             .unwrap();
         assert_eq!(link.content, "https://a.example");
+    }
+
+    #[test]
+    fn files_show_a_safe_name_and_their_size() {
+        let file = Attachment {
+            id: Uuid::nil(),
+            name: "raport\u{1b}[2J\u{202e}.pdf".into(),
+            size: 1_572_864,
+        };
+        assert_eq!(
+            file_line(&file, Language::Polish).to_string(),
+            "↳ raport[2J.pdf  1,5 MB"
+        );
+    }
+
+    #[test]
+    fn reactions_name_a_few_people_and_mark_the_own_ones() {
+        let me = Uuid::from_u128(1);
+        let reaction = |emoji: &str, people: &[(u128, &str)]| Reaction {
+            emoji: emoji.into(),
+            participants: people
+                .iter()
+                .map(|&(id, nickname)| Reactor {
+                    id: Uuid::from_u128(id),
+                    nickname: nickname.into(),
+                })
+                .collect(),
+        };
+        let crowd = [
+            (2, "Ada\u{1b}"),
+            (3, "Jan"),
+            (4, "Ola"),
+            (5, "Ewa"),
+            (1, "Me"),
+        ];
+        let line = reaction_line(&[reaction("❤️", &crowd), reaction("🎉", &[(3, "Jan")])], me)
+            .expect("the message has reactions");
+        assert_eq!(line.to_string(), "❤️ Ada, Jan, Ola +2   🎉 Jan");
+        assert_eq!(line.spans[0].style.fg, Some(ACCENT));
+        assert_eq!(line.spans[2].style.fg, None);
+        assert_eq!(reaction_line(&[], me), None);
     }
 
     #[test]

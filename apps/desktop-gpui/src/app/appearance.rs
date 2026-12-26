@@ -48,6 +48,10 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/copy.svg"),
     ),
     (
+        "icons/ellipsis.svg",
+        include_bytes!("../../assets/icons/ellipsis.svg"),
+    ),
+    (
         "icons/hash.svg",
         include_bytes!("../../assets/icons/hash.svg"),
     ),
@@ -96,12 +100,38 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/sliders-horizontal.svg"),
     ),
     (
+        "icons/smile-plus.svg",
+        include_bytes!("../../assets/icons/smile-plus.svg"),
+    ),
+    (
         "icons/trash-2.svg",
         include_bytes!("../../assets/icons/trash-2.svg"),
     ),
     (
         "icons/volume-2.svg",
         include_bytes!("../../assets/icons/volume-2.svg"),
+    ),
+    (
+        "icons/download.svg",
+        include_bytes!("../../assets/icons/download.svg"),
+    ),
+    (
+        "icons/file.svg",
+        include_bytes!("../../assets/icons/file.svg"),
+    ),
+    (
+        "icons/paperclip.svg",
+        include_bytes!("../../assets/icons/paperclip.svg"),
+    ),
+    (
+        "icons/rotate-cw.svg",
+        include_bytes!("../../assets/icons/rotate-cw.svg"),
+    ),
+    ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
+    // The close button of a dialog asks for this name.
+    (
+        "icons/close.svg",
+        include_bytes!("../../assets/icons/x.svg"),
     ),
 ];
 

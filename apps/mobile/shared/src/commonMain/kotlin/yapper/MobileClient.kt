@@ -15,7 +15,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemTemporaryDirectory
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -23,7 +28,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlin.time.Clock
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -45,12 +52,14 @@ class MobileClient internal constructor(
     private val store: DeviceStore,
     private val debugLoopback: Boolean,
     private val transport: MobileTransport,
-    dispatcher: CoroutineDispatcher,
+    private val dispatcher: CoroutineDispatcher,
+    cache: Path = SystemTemporaryDirectory,
     // Wall time, because monotonic clocks can stop while the device sleeps.
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
-    constructor(store: DeviceStore, debugLoopback: Boolean) :
-        this(store, debugLoopback, Transport(), Dispatchers.Main)
+    /** Temporary copies of files go to [cacheDirectory], which the client empties when it starts. */
+    constructor(store: DeviceStore, debugLoopback: Boolean, cacheDirectory: String) :
+        this(store, debugLoopback, Transport(), Dispatchers.Main, cache = Path(cacheDirectory))
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private var listener: ((MobileState) -> Unit)? = null
@@ -77,12 +86,19 @@ class MobileClient internal constructor(
     private val histories = LinkedHashMap<String, History>()
     private var history: History? = null
     private val drafts = mutableMapOf<String, String>()
+    private val local = LocalFiles(cache)
+    private val fileDrafts: FileDrafts = FileDrafts(scope, local, ::showFiles)
+    private val downloads = mutableMapOf<String, Job>()
+    private val imageLimit = Semaphore(4)
+    private val imageLocks = mutableMapOf<String, Mutex>()
     private var unread = Unread()
     private var report: Job? = null
     private var verification: Job? = null
     private var visible = true
     private var unreachableServer: String? = null
     private val pendingSends = PendingSends(store)
+    /** Reactions on their way, as the message with the emoji. */
+    private val changingReactions = mutableSetOf<Pair<String, String>>()
 
     var state = MobileState(savedServers = readServers())
         private set
@@ -111,14 +127,12 @@ class MobileClient internal constructor(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                set(state.copy(error = failure.code))
+                set(state.copy(error = failure.errorCode))
             } finally {
                 set(state.mark(false))
             }
         }
     }
-
-    private val Exception.code get() = (this as? ServerError)?.code ?: "network_error"
 
     private fun readServers(): List<SavedServer> = runCatching {
         wire.decodeFromString<Map<String, String>>(store.readSetting("servers") ?: "{}")
@@ -246,8 +260,12 @@ class MobileClient internal constructor(
         method: HttpMethod? = null,
         authenticated: Session = currentSession(),
     ): String {
-        suspend fun send(bearer: String?) =
+        return authorized(path, authenticated) { bearer ->
             transport.request(authenticated.origin, path, payload, authenticated.cookie, bearer, method).body
+        }
+    }
+
+    private suspend fun <T> authorized(path: String, authenticated: Session, send: suspend (String?) -> T): T {
         if (!authenticated.staff || !path.startsWith("/api/v1/")) return send(null)
         val cached = authenticated.accountToken
         val token = accountToken(authenticated)
@@ -341,15 +359,18 @@ class MobileClient internal constructor(
             }
             expectData(OPENING_MS)
             transport.events(authenticated.origin, ticket.ticket) { event ->
-                lastDataAt = now()
-                if (event.type == "ready") {
-                    // Older servers do not announce heartbeats, so their silence proves nothing.
-                    silenceMs = (event.payload?.get("heartbeat")?.jsonPrimitive?.longOrNull ?: 0) * 2_500
-                    ready()
-                    set(state.copy(connected = true, connectionProblem = null))
+                // The socket reads on threads of its own, but the state and its listener belong to the dispatcher.
+                withContext(dispatcher) {
+                    lastDataAt = now()
+                    if (event.type == "ready") {
+                        // Older servers do not announce heartbeats, so their silence proves nothing.
+                        silenceMs = (event.payload?.get("heartbeat")?.jsonPrimitive?.longOrNull ?: 0) * 2_500
+                        ready()
+                        set(state.copy(connected = true, connectionProblem = null))
+                    }
+                    if (silenceMs > 0) expectData(silenceMs) else watchdog?.cancel()
+                    receive(event)
                 }
-                if (silenceMs > 0) expectData(silenceMs) else watchdog?.cancel()
-                receive(event)
             }
             watchdog?.cancel()
         }
@@ -512,7 +533,7 @@ class MobileClient internal constructor(
             if (histories.size > KEPT_HISTORIES) histories.remove(histories.keys.first())
         }
         unread.show(channel?.id)
-        set(state.copy(channel = channel, messages = next?.messages, hasOlder = next != null && next.before != 0L,
+        set(state.copy(channel = channel, messages = next?.messages, files = currentFiles(channel), hasOlder = next != null && next.before != 0L,
             loadingOlder = false, unread = unread.channels))
         syncChat()
     }
@@ -569,8 +590,8 @@ class MobileClient internal constructor(
                     val denied = failure is ServerError && (failure.status == 401 || failure.status == 403)
                     // A background refresh retries quietly, but an empty channel needs an explanation.
                     if (denied || target.messages == null && target.reported == null) {
-                        target.reported = failure.code
-                        set(state.copy(error = failure.code))
+                        target.reported = failure.errorCode
+                        set(state.copy(error = failure.errorCode))
                     }
                     if (denied) return@launch
                     target.stale = true
@@ -626,6 +647,144 @@ class MobileClient internal constructor(
         if (body.isEmpty()) drafts.remove(draftKey(channelId)) else drafts[draftKey(channelId)] = body
     }
 
+    private fun currentFiles(channel: Channel?): List<DraftFile> = channel?.let { fileDrafts.of(draftKey(it.id)) }.orEmpty()
+
+    private fun showFiles() = set(state.copy(files = currentFiles(state.channel)))
+
+    private fun uploads(authenticated: Session) = object : Uploads {
+        override suspend fun reserve(name: String, size: Long) = wire.decodeFromString<Attachment>(
+            request("/api/v1/attachments", buildJsonObject {
+                put("name", name)
+                put("size", size)
+            }, authenticated = authenticated),
+        ).id
+
+        override suspend fun send(id: String, path: String, size: Long, progress: (Long) -> Unit) {
+            val target = contentPath(id)
+            authorized(target, authenticated) { bearer ->
+                transport.upload(authenticated.origin, target, path, size, authenticated.cookie, bearer,
+                    steps(size, progress))
+            }
+        }
+
+        override fun discard(id: String) {
+            scope.launch {
+                try {
+                    request("/api/v1/attachments/$id/delete", buildJsonObject {}, authenticated = authenticated)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { }
+            }
+        }
+    }
+
+    private fun contentPath(id: String) = "/api/v1/attachments/$id/content"
+
+    /** A fast connection reports more often than anyone can see. */
+    private fun steps(size: Long, progress: (Long) -> Unit): (Long) -> Unit {
+        var shown = 0L
+        return { bytes ->
+            if (bytes >= size || bytes - shown >= size / 100) {
+                shown = bytes
+                progress(bytes)
+            }
+        }
+    }
+
+    /**
+     * Adds the files that fit to the open channel's message and returns their keys in the same order.
+     * The app then copies each one to a [newLocalFile] and calls [provideFile] or [failFile].
+     */
+    fun addFiles(chosen: List<PickedFile>): List<String> {
+        val channel = state.channel?.takeIf { !it.archived } ?: return emptyList()
+        if (state.connectionProblem != null) return emptyList()
+        val added = fileDrafts.add(draftKey(channel.id), chosen)
+        if (added.size < chosen.size) set(state.copy(error = "tooManyFiles"))
+        return added.map { it.key }
+    }
+
+    fun newLocalFile(): String = local.create()
+
+    fun provideFile(key: String, path: String) {
+        val authenticated = session ?: return local.remove(path)
+        fileDrafts.provide(key, path, uploads(authenticated))
+    }
+
+    fun failFile(key: String) = fileDrafts.fail(key)
+
+    fun retryFile(key: String) { session?.let { fileDrafts.retry(key, uploads(it)) } }
+
+    fun removeFile(key: String) { session?.let { fileDrafts.remove(key, uploads(it)) } }
+
+    private suspend fun fetch(attachment: Attachment, path: String, authenticated: Session, progress: (Long) -> Unit) {
+        val source = contentPath(attachment.id)
+        authorized(source, authenticated) { bearer ->
+            transport.download(authenticated.origin, source, path, authenticated.cookie, bearer, progress)
+        }
+        if (local.size(path) != attachment.size) throw ServerError("network_error")
+    }
+
+    /**
+     * Saves the file under its own name in a temporary place and returns its path, or null after a failure.
+     * The app moves it to where the person wants it and then calls [removeDownload].
+     */
+    fun download(attachment: Attachment, completion: (String?) -> Unit) {
+        val authenticated = session ?: return completion(null)
+        val id = attachment.id
+        if (id in downloads) return
+        set(state.copy(downloads = state.downloads + (id to 0L), error = null))
+        // The job must be known before it can end.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val path = local.createNamed(attachment.name)
+            var complete = false
+            try {
+                fetch(attachment, path, authenticated, steps(attachment.size) { received ->
+                    scope.launch { if (id in state.downloads) set(state.copy(downloads = state.downloads + (id to received))) }
+                })
+                complete = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                set(state.copy(error = failure.errorCode))
+            } finally {
+                if (!complete) local.removeNamed(path)
+                if (downloads[id] === coroutineContext[Job]) {
+                    downloads.remove(id)
+                    set(state.copy(downloads = state.downloads - id))
+                }
+                completion(path.takeIf { complete })
+            }
+        }
+        downloads[id] = job
+        job.start()
+    }
+
+    fun cancelDownload(id: String) { downloads[id]?.cancel() }
+
+    fun removeDownload(path: String) = local.removeNamed(path)
+
+    fun reportError(key: String) = set(state.copy(error = key))
+
+    /** The local copy of an image, or null if it cannot be loaded now. */
+    suspend fun image(attachment: Attachment): String? = withContext(dispatcher) {
+        val authenticated = session ?: return@withContext null
+        imageLocks.getOrPut(attachment.id) { Mutex() }.withLock {
+            local.image(attachment.id) ?: imageLimit.withPermit {
+                val path = local.create()
+                try {
+                    fetch(attachment, path, authenticated) { }
+                    if (session === authenticated) local.keepImage(attachment.id, path) else null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    local.remove(path)
+                }
+            }
+        }
+    }
+
     /** Clears the channel's draft on success, unless it changed while the message was on its way. */
     fun send(body: String, completion: (Boolean) -> Unit) {
         if (state.sending || state.connectionProblem != null) return
@@ -635,15 +794,20 @@ class MobileClient internal constructor(
         val draft = draftKey(channel.id)
         val key = "send:${state.origin}:${participant.id}:${channel.id}"
         val trimmed = body.trim()
+        val files = fileDrafts.of(draft)
+        if (files.any { it.id == null }) return
+        val ids = files.mapNotNull { it.id }
         perform({ copy(sending = it) }) {
-            if (!validMessage(trimmed)) throw ServerError("invalid_message")
-            val id = pendingSends.prepare(key, trimmed)
+            if (!canSend(trimmed, files)) throw ServerError("invalid_message")
+            val id = pendingSends.prepare(key, trimmed, ids)
             val reply = request("/api/v1/channels/${channel.id}/messages", buildJsonObject {
                 put("body", trimmed)
                 put("requestId", id)
+                if (ids.isNotEmpty()) putJsonArray("attachments") { ids.forEach { add(it) } }
             })
             pendingSends.acknowledge(key)
             if (drafts[draft]?.trim() == trimmed) drafts.remove(draft)
+            fileDrafts.sent(draft, ids)
             val sent = runCatching { wire.decodeFromString<Message>(reply) }.getOrNull()
             if (sent != null) {
                 target.add(sent)
@@ -660,10 +824,10 @@ class MobileClient internal constructor(
         val channel = state.channel ?: return@action
         val trimmed = body.trim()
         if (channel.archived) return@action
-        if (!validMessage(trimmed)) throw ServerError("invalid_message")
+        if (!canSaveEdit(message, trimmed)) throw ServerError("invalid_message")
         request("/api/v1/channels/${channel.id}/messages/${message.id}/edit", buildJsonObject {
             put("body", trimmed)
-            put("revision", message.revision)
+            put("bodyRevision", message.bodyRevision)
         })
         completion(true)
         syncChat()
@@ -674,6 +838,29 @@ class MobileClient internal constructor(
         val channel = state.channel ?: return@action
         request("/api/v1/channels/${channel.id}/messages/${message.id}/delete", buildJsonObject {})
         syncChat()
+    }
+
+    /** Adds or withdraws the person's reaction. A repeated tap waits for the first one. */
+    fun toggleReaction(message: Message, emoji: String) {
+        val channel = state.channel?.takeIf { !it.archived } ?: return
+        val self = state.membership?.participant?.id ?: return
+        if (state.connectionProblem != null) return
+        val change = message.id to emoji
+        if (!changingReactions.add(change)) return
+        val current = state.messages?.find { it.id == message.id } ?: message
+        val active = current.reactions.none { it.emoji == emoji && it.includes(self) }
+        perform({ this }) {
+            try {
+                request("/api/v1/channels/${channel.id}/messages/${message.id}/reactions", buildJsonObject {
+                    put("emoji", emoji)
+                    put("active", active)
+                })
+            } finally {
+                changingReactions.remove(change)
+                // A failure can mean that the shown message is out of date.
+                syncChat()
+            }
+        }
     }
 
     internal fun staffRequest(path: String, payload: String?, method: String,
@@ -838,7 +1025,7 @@ class MobileClient internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                ((failure as? ServerError)?.forPassword() ?: failure).code
+                ((failure as? ServerError)?.forPassword() ?: failure).errorCode
             }
             completion(error)
         }
@@ -872,7 +1059,12 @@ class MobileClient internal constructor(
         report?.cancel()
         verification?.cancel()
         unread = Unread()
-        set(state.copy(membership = null, channel = null, messages = null, hasOlder = false, unread = emptySet(),
+        fileDrafts.clear()
+        downloads.values.toList().forEach(Job::cancel)
+        downloads.clear()
+        imageLocks.clear()
+        local.clear()
+        set(state.copy(membership = null, channel = null, messages = null, files = emptyList(), downloads = emptyMap(), hasOlder = false, unread = emptySet(),
             voice = null, connected = false,
             connectionProblem = null, sending = false, loadingOlder = false, joiningVoice = false))
     }

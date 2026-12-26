@@ -33,6 +33,8 @@ const environment: NodeJS.ProcessEnv = {
   SETUP_TOKEN_EXPIRES_AT: new Date(Date.now() + 3_600_000).toISOString(),
   LIVEKIT_API_KEY: `check${randomBytes(8).toString("hex")}`,
   LIVEKIT_API_SECRET: secret(),
+  S3_ACCESS_KEY: `check${randomBytes(8).toString("hex")}`,
+  S3_SECRET_KEY: secret(),
   YAPPER_DOMAIN: "127.0.0.1",
   YAPPER_PUBLIC_IP: "127.0.0.1",
   YAPPER_AUTH_IMAGE: `yapper-check-auth:${suffix}`,
@@ -63,6 +65,37 @@ const read = (command: string, args: string[]) => {
 };
 const compose = (project: string[], ...args: string[]) =>
   run("docker", ["compose", ...project, ...args]);
+
+function checkContainerPermissions(project: string[]) {
+  // Include completed migration jobs. Never print the inspected environment.
+  const ids = read("docker", ["compose", ...project, "ps", "--all", "--quiet"]);
+  if (!ids) throw new Error("No containers to inspect");
+  const containers = JSON.parse(read("docker", ["inspect", ...ids.split(/\s+/)])) as {
+    Name: string;
+    Config: { User: string };
+    HostConfig: {
+      ReadonlyRootfs: boolean;
+      Privileged: boolean;
+      CapAdd: string[] | null;
+      CapDrop: string[] | null;
+      SecurityOpt: string[] | null;
+    };
+  }[];
+  for (const { Name, Config, HostConfig: host } of containers) {
+    if (
+      !/^[1-9]\d*:[1-9]\d*$/.test(Config.User) ||
+      host.Privileged ||
+      !host.ReadonlyRootfs ||
+      host.CapAdd?.length ||
+      !host.CapDrop?.includes("ALL") ||
+      !host.SecurityOpt?.includes("no-new-privileges:true")
+    )
+      throw new Error(`Unexpected container permissions for ${Name}`);
+  }
+  console.info(
+    `Verified non-root users and runtime restrictions for ${containers.length} containers.`,
+  );
+}
 
 // Child processes get the same terminal signal; staying alive here lets the cleanup run.
 let interrupted = false;
@@ -148,9 +181,10 @@ try {
   await check("Pinned tool versions", versions);
   await check("pnpm check", () => run("pnpm", ["check"], process.env));
   await check("Go static analysis", () => run("./scripts/check-go-analysis.sh", []));
-  const ready = await check("Disposable PostgreSQL and LiveKit", () =>
-    compose(fixture, "up", "--detach", "--wait"),
-  );
+  const ready = await check("Disposable PostgreSQL, LiveKit, and RustFS", () => {
+    compose(fixture, "up", "--detach", "--wait");
+    checkContainerPermissions(fixture);
+  });
   if (ready) {
     const address = (service: string, port: string) =>
       read("docker", ["compose", ...fixture, "port", service, port]);
@@ -162,14 +196,23 @@ try {
       TEST_DATABASE_URL: `postgres://yapper_app:${databasePasswords.app}@${postgres}/yapper_app`,
       LIVEKIT_INTERNAL_URL: livekit,
       TEST_LIVEKIT_URL: livekit,
+      TEST_S3_URL: `http://${address("rustfs", "9000")}`,
+      TEST_S3_ACCESS_KEY: environment.S3_ACCESS_KEY,
+      TEST_S3_SECRET_KEY: environment.S3_SECRET_KEY,
     };
-    await check("Go tests with PostgreSQL and LiveKit", () => goTests(databases));
+    await check("Go tests with PostgreSQL, LiveKit, and RustFS", () => goTests(databases));
     await check("AUTH integration", () => run("bun", ["apps/auth/test/integration.ts"], databases));
   }
   await check("Container stack and API contract", () => {
-    compose(stack, "up", "--build", "--detach");
+    // Both migration jobs reuse these images. Building their targets again
+    // under the same tags leaves untagged images after test cleanup.
+    compose(stack, "build", "auth", "server", "ingress");
+    compose(stack, "up", "--no-build", "--detach", "--wait");
+    checkContainerPermissions(stack);
     run(process.execPath, ["scripts/test-containers.ts"]);
-    compose(stack, "restart");
+    // A blanket restart races the one-shot migrations against PostgreSQL startup.
+    compose(stack, "stop");
+    compose(stack, "up", "--no-build", "--detach", "--wait");
     run(process.execPath, ["scripts/test-containers.ts", "--verify-persistence"]);
   });
 } finally {

@@ -302,6 +302,11 @@ mod tests {
                     assert_eq!(message.message.nickname, "Zażółć");
                     assert_eq!(message.message.revision, 57);
                     assert_eq!(message.previous_revision, 55);
+                    let [reaction] = message.message.reactions.as_slice() else {
+                        panic!("the example has one reaction");
+                    };
+                    assert_eq!(reaction.emoji, "❤️");
+                    assert_eq!(reaction.participants[0].nickname, "Zażółć");
                     created += 1;
                 }
                 "heartbeat" => assert_eq!(hint, None),

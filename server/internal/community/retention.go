@@ -51,9 +51,8 @@ func (s *Store) ExpireMessages(ctx context.Context) (string, error) {
 		if _, err := lockMessageChannel(ctx, tx, channel); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, redactMessage+` WHERE id IN (SELECT id FROM messages WHERE `+eligible+
-			` AND channel_id=$2 ORDER BY created_at,sequence LIMIT 250)`, days, channel)
-		return err
+		return redactMessages(ctx, tx, "id IN (SELECT id FROM messages WHERE "+eligible+
+			" AND channel_id=$2 ORDER BY created_at,sequence LIMIT 250)", days, channel)
 	})
 	return channel, err
 }

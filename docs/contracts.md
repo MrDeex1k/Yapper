@@ -73,9 +73,38 @@ After the initial page, fetch `/channels/{id}/messages/changes?after={revision}`
 
 Read older pages and changes in sequence to prevent a stale page from resurrecting a deletion. The feed collapses multiple changes to the same message into its latest state.
 
-Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the last read revision. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and sends. Edits preserve the message ID and creation sequence. In a writable channel, an identical send retry after an edit returns the current message with the original ID. A retry after message deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.
+Authors edit via `POST /channels/{id}/messages/{message}/edit` with the edited body and the `bodyRevision` of the text that the author saw. Only an edit changes `bodyRevision`, so a reaction never makes an open edit stale. Authors and current staff delete via `.../delete`. Archived channels accept authorized deletions and reject edits and sends. Edits preserve the message ID and creation sequence. In a writable channel, an identical send retry after an edit returns the current message with the original ID. A retry after message deletion or expiry returns `410 message_gone`. Staff deletions of other participants' messages add an audit record with the target message ID.
 
 The owner reads or sets `/message-retention` with `days` from 0 to 36500. Zero keeps messages indefinitely. The server erases expired bodies across all text channels in bounded batches from startup and once per minute. A change to the limit takes effect on the next pass. IDs, ordering data and retry keys are retained after erasure. Coordinated backups can still contain older content until the backup expires.
+
+## Attachments
+
+1. `POST /attachments` with `{name, size}` checks the limits, reserves the space, and returns an ID.
+2. `PUT /attachments/{id}/content` sends the raw bytes. Their number must match `size`. Repeating the upload of a stored file succeeds.
+3. `POST /channels/{id}/messages` takes up to 4 of these IDs in `attachments`. The body may be empty when the list is not. The list belongs to the payload that a retry with the same request ID must repeat.
+
+`POST /attachments/{id}/delete` discards a file that was not sent. A participant holds at most 8 such files; a new one replaces the oldest. `GET /attachments/{id}/content` returns the file and supports ranges. Until a file is sent, only its uploader can read it. The response is always a download with `nosniff`, and its type is one of the four preview types or `application/octet-stream`.
+
+`Message.attachments` lists `id`, `name`, and `size`. `image` with `type`, `width`, and `height` is present only when a client should show a preview. Clients must treat `name` as untrusted text and must not use it as a path.
+
+| Status and code              | Meaning                                                             |
+| ---------------------------- | ------------------------------------------------------------------- |
+| `413 attachment_too_large`   | The file is larger than 104,857,600 bytes                           |
+| `409 storage_full`           | The space set by the owner is used up, or uploads are off           |
+| `400 invalid_image`          | The image is damaged, so its metadata cannot be removed             |
+| `410 attachment_unavailable` | The file was deleted, or expired before it was sent                 |
+| `503 storage_unavailable`    | The file store cannot be reached. Chat still works                  |
+| `429 try_later`              | More than 3 uploads or 16 downloads of one participant run together |
+
+A transfer has no total limit of 12 seconds like other requests. It ends after 30 seconds without progress or after 2 hours. The owner reads and sets the space with `GET` and `POST /attachment-storage`.
+
+## Reactions
+
+`POST /channels/{id}/messages/{message}/reactions` with `{emoji, active}` adds or withdraws one reaction of the caller. The request names the wanted state, so a retry is safe. `emoji` is one of the 40 entries of [`reactions.json`](../packages/api/reactions.json), byte for byte. Clients offer them in that order, and the first six are the quick choice.
+
+`Message.reactions` lists each used emoji once, in the order in which it first appeared, with the `id` and `nickname` of everyone who chose it. The count is the length of that list. A change gives the message a new `revision` and publishes `messages.changed`. It does not change `editedAt`, `bodyRevision`, or unread state.
+
+An archived channel answers `403 channel_archived`, and a deleted message answers `410 message_gone`. A participant can change 60 reactions per minute, with bursts of 20.
 
 ## Voice switching and recovery
 

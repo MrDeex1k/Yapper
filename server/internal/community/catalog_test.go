@@ -25,7 +25,7 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 			voice = ch
 		}
 	}
-	message, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "before migration")
+	message, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "before migration", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 	if _, err := s.StartVoice(ctx, guest, voice.ID, "", "", "", netip.Addr{}, removal); !errors.Is(err, ErrArchived) {
 		t.Fatalf("archived grant: %v", err)
 	}
-	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "denied"); !errors.Is(err, ErrArchived) {
+	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "denied", nil); !errors.Is(err, ErrArchived) {
 		t.Fatalf("archived send: %v", err)
 	}
 	history, err := s.History(ctx, text.ID, 0)
@@ -150,14 +150,14 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if _, err := s.DeleteChannel(ctx, moderator.ID, text.ID); !errors.Is(err, ErrDenied) {
 		t.Fatalf("moderator channel deletion: %v", err)
 	}
-	message, _, err := s.Send(ctx, moderator.ID, text.ID, uuid.New().String(), "redacted message")
+	message, _, err := s.Send(ctx, moderator.ID, text.ID, uuid.New().String(), "redacted message", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DeleteMessage(ctx, owner.ID, text.ID, message.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "live message"); err != nil {
+	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "live message", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ArchiveChannel(ctx, owner.ID, text.ID); err != nil {
@@ -186,7 +186,7 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept := channelNamed(t, s, "kept")
-	if _, _, err := s.Send(ctx, owner.ID, kept.ID, uuid.New().String(), "kept message"); err != nil {
+	if _, _, err := s.Send(ctx, owner.ID, kept.ID, uuid.New().String(), "kept message", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetMessageRetention(ctx, owner.ID, 1); err != nil {
@@ -208,7 +208,7 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if err != nil || len(audit) != 2 || audit[0].Action != "delete_message" || audit[0].MessageID != nil {
 		t.Fatalf("retained moderation record: %+v, %v", audit, err)
 	}
-	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "denied"); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "denied", nil); !errors.Is(err, ErrDenied) {
 		t.Fatalf("deleted channel send: %v", err)
 	}
 

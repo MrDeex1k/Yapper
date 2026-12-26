@@ -262,6 +262,8 @@ func (s *Store) PurgeDeletedChannels(ctx context.Context) (bool, error) {
 			SELECT id FROM messages WHERE channel_id=$1 ORDER BY revision LIMIT $2
 		), detached AS (
 			UPDATE moderation_audit a SET message_id=NULL FROM batch WHERE a.message_id=batch.id
+		), released AS (
+			UPDATE attachments a SET message_id=NULL,deleted_at=now() FROM batch WHERE a.message_id=batch.id
 		), erased AS (
 			DELETE FROM messages m USING batch WHERE m.id=batch.id RETURNING 1
 		) SELECT count(*) FROM erased`, channel, purgeBatch).Scan(&erased)

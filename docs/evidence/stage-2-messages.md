@@ -1,6 +1,6 @@
 # Stage 2 message lifecycle evidence
 
-Validated locally on macOS arm64 and disposable OrbStack containers using Go 1.27.4, PostgreSQL 19, the pinned LiveKit 1.13.11 server and Electron 45.4.1.
+Validated locally on macOS arm64 and disposable OrbStack containers using Go 1.27.4, PostgreSQL 19, the pinned LiveKit server and Electron 45.4.1.
 
 - The PostgreSQL integration restored a message from the earlier schema with its original message and request IDs. It verified author-only edits, concurrent edit conflict detection, moderator deletion and audit, deduplication after editing, and rejection of retries after a deletion.
 - Paging tests loaded the newest 50 messages and older history without duplicates or skipped live rows while an additional message arrived. The Web test applied durable edits and deletion from reconnect without changing the newly selected channel after a stale refresh.

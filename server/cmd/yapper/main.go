@@ -18,6 +18,7 @@ import (
 	"github.com/MrDeex1k/Yapper/server/internal/httpapi"
 	"github.com/MrDeex1k/Yapper/server/internal/identity"
 	"github.com/MrDeex1k/Yapper/server/internal/media"
+	"github.com/MrDeex1k/Yapper/server/internal/objects"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -73,6 +74,18 @@ func run() error {
 		defer cancel()
 		return store.Migrate(update)
 	}
+	files, err := fileStore()
+	if err != nil {
+		return err
+	}
+	if files != nil {
+		defer files.Close()
+	}
+	if len(os.Args) > 1 && os.Args[1] == "attachments" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return attachmentArchive(ctx, os.Args[2:], os.Stdin, os.Stdout, store, files)
+	}
 	expires, err := time.Parse(time.RFC3339, os.Getenv("SETUP_TOKEN_EXPIRES_AT"))
 	if err != nil {
 		return errors.New("invalid setup token expiry")
@@ -91,7 +104,7 @@ func run() error {
 		return err
 	}
 	api, err := httpapi.NewCommunity(store, verifier, auth, httpapi.CommunityConfig{
-		Media: mediaService, Origin: os.Getenv("AUTH_ISSUER"),
+		Media: mediaService, Files: files, Origin: os.Getenv("AUTH_ISSUER"),
 		SetupToken: os.Getenv("SETUP_TOKEN"), SetupExpires: expires,
 		TrustIngress:        os.Getenv("YAPPER_TRUST_INGRESS_IP") == "true",
 		GuestJoinsPerMinute: guestRate, MessagesPerMinute: messageRate,
@@ -141,6 +154,18 @@ func run() error {
 		}
 		return err
 	}
+}
+
+// fileStore returns nil without an endpoint, which turns attachments off.
+func fileStore() (*objects.Store, error) {
+	endpoint := os.Getenv("S3_ENDPOINT")
+	if endpoint == "" {
+		return nil, nil
+	}
+	return objects.New(objects.Config{
+		Endpoint: endpoint, Region: os.Getenv("S3_REGION"), Bucket: os.Getenv("S3_BUCKET"),
+		AccessKey: os.Getenv("S3_ACCESS_KEY"), SecretKey: os.Getenv("S3_SECRET_KEY"),
+	})
 }
 
 // healthcheck lets the scratch image check itself. It asks only whether the

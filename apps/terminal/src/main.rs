@@ -18,6 +18,8 @@ mod app;
 mod copy;
 mod events;
 mod field;
+mod files;
+mod files_view;
 mod launcher;
 mod paste;
 mod settings;

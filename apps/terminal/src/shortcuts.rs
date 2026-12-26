@@ -19,6 +19,7 @@ pub(crate) enum Shortcut {
     Older,
     Leave,
     Voice,
+    Files,
     Refresh,
     Staff,
     Language,
@@ -27,7 +28,7 @@ pub(crate) enum Shortcut {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Focus,
         Self::Open,
         Self::ScrollUp,
@@ -36,6 +37,7 @@ impl Shortcut {
         Self::Older,
         Self::Leave,
         Self::Voice,
+        Self::Files,
         Self::Refresh,
         Self::Staff,
         Self::Language,
@@ -53,6 +55,7 @@ impl Shortcut {
             Self::Older => Binding::Function(6),
             Self::Leave => Binding::Function(7),
             Self::Voice => Binding::Function(9),
+            Self::Files => Binding::Function(10),
             Self::Refresh => Binding::Function(8),
             Self::Staff => Binding::ShiftF9,
             Self::Language => Binding::Function(1),
@@ -204,20 +207,30 @@ fn key(overrides: &BTreeMap<Shortcut, Binding>, action: Shortcut) -> Binding {
         .get(&action)
         .copied()
         .unwrap_or_else(|| match action {
-            Shortcut::Voice => voice_key(overrides),
+            Shortcut::Voice => free_key(overrides, action, None),
+            Shortcut::Files => {
+                let voice = key(overrides, Shortcut::Voice);
+                free_key(overrides, action, Some(voice))
+            }
             _ => action.default_key(),
         })
 }
 
-/// Returns the default voice key, or the next free one.
+/// Returns the default key of an action, or the next free one.
 ///
-/// This action is newer than the others, so saved preferences may already use its key.
-fn voice_key(overrides: &BTreeMap<Shortcut, Binding>) -> Binding {
-    (9..=12)
-        .map(Binding::Function)
+/// Saved preferences may already use the key of an action that is newer than they are.
+/// `taken` is the key of another such action, which the preferences may not hold.
+fn free_key(
+    overrides: &BTreeMap<Shortcut, Binding>,
+    action: Shortcut,
+    taken: Option<Binding>,
+) -> Binding {
+    let default = action.default_key();
+    std::iter::once(default)
+        .chain((9..=12).map(Binding::Function))
         .chain(('a'..='z').map(Binding::Alt))
-        .find(|key| !overrides.values().any(|used| used == key))
-        .unwrap_or_else(|| Shortcut::Voice.default_key())
+        .find(|key| taken != Some(*key) && !overrides.values().any(|used| used == key))
+        .unwrap_or(default)
 }
 
 fn load_file(path: &Path) -> io::Result<BTreeMap<Shortcut, Binding>> {
@@ -290,12 +303,12 @@ mod tests {
         let path = directory.path().join("profile").join("shortcuts.json");
         let mut shortcuts = Shortcuts::at(Some(path.clone()));
         assert_eq!(
-            shortcuts.assign(Shortcut::Microphone, Binding::Function(10)),
+            shortcuts.assign(Shortcut::Microphone, Binding::Function(12)),
             Ok(())
         );
         let mut reloaded = Shortcuts::at(Some(path.clone()));
         let event = |number| KeyEvent::new(KeyCode::F(number), KeyModifiers::NONE);
-        assert_eq!(reloaded.action(event(10)), Some(Shortcut::Microphone));
+        assert_eq!(reloaded.action(event(12)), Some(Shortcut::Microphone));
         assert_eq!(reloaded.action(event(5)), None);
         reloaded.reset().unwrap();
         assert_eq!(
@@ -316,7 +329,7 @@ mod tests {
             Err(Problem::Unsupported)
         );
         assert_eq!(
-            shortcuts.assign(Shortcut::Microphone, Binding::Function(10)),
+            shortcuts.assign(Shortcut::Microphone, Binding::Function(12)),
             Err(Problem::Save)
         );
         assert_eq!(shortcuts.key(Shortcut::Microphone), Binding::Function(5));
@@ -331,6 +344,7 @@ mod tests {
         assert_eq!(shortcuts.startup_notice, None);
         assert_eq!(shortcuts.key(Shortcut::Microphone), Binding::Function(9));
         assert_eq!(shortcuts.key(Shortcut::Voice), Binding::Function(10));
+        assert_eq!(shortcuts.key(Shortcut::Files), Binding::Function(11));
     }
 
     #[test]

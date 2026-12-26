@@ -1,9 +1,14 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 
-type Operation = { responses: Record<string, unknown> };
+type Operation = { responses: Record<string, { content?: Record<string, unknown> }> };
 type Contract = { paths: Record<string, Record<string, Operation>> };
-type Route = { operation: string; method: string; pattern: RegExp; responses: string[] };
+type Route = {
+  operation: string;
+  method: string;
+  pattern: RegExp;
+  responses: Operation["responses"];
+};
 
 const contractId = "https://yapper.invalid/openapi.json";
 const contract = JSON.parse(
@@ -28,7 +33,7 @@ const routes: Route[] = Object.entries(contract.paths).flatMap(([path, item]) =>
       operation: `${method.toUpperCase()} ${path}`,
       method,
       pattern: new RegExp(`^${path.replaceAll(/\{[^}]+\}/g, "[^/]+")}$`),
-      responses: Object.keys(responses),
+      responses,
     })),
 );
 const validators = new Map<string, ValidateFunction>();
@@ -45,10 +50,17 @@ export const checkResponse = (method: string, url: string, status: number, data:
     (item) => item.method === method.toLowerCase() && item.pattern.test(path),
   );
   if (!route) throw new Error(`${method} ${path} is not in the API contract`);
-  const response = route.responses.includes(String(status)) ? String(status) : "default";
+  const response = String(status) in route.responses ? String(status) : "default";
   // `default` describes errors, so an undocumented success must not pass as one.
   if (response === "default" && status < 400)
     throw new Error(`${route.operation} answered an undocumented ${status}`);
+  const content = route.responses[response]?.content;
+  if (content && !("application/json" in content)) {
+    // The contract describes a file only as bytes, so its caller compares them.
+    if (data !== null) throw new Error(`${route.operation} answered JSON instead of a file`);
+    answered.add(route.operation);
+    return;
+  }
   const [verb, template] = route.operation.split(" ") as [string, string];
   const reference = ["paths", template, verb.toLowerCase(), "responses", response]
     .concat("content", "application/json", "schema")
