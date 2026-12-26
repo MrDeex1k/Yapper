@@ -630,10 +630,19 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                 val newestFirst = messages.asReversed()
                 itemsIndexed(newestFirst, key = { _, message -> message.id }) { index, message ->
                     // Each day starts with its date, in the reader's time zone.
-                    val older = newestFirst.getOrNull(index + 1)?.createdAt
+                    val previous = newestFirst.getOrNull(index + 1)
+                    val older = previous?.createdAt
                     val day = remember(message.createdAt, older, days) {
                         days.dayOf(message.createdAt)?.takeIf { it != older?.let(days::dayOf) }
                     }
+                    val grouped = previous?.authorId == message.authorId && day == null && older != null &&
+                        remember(older, message.createdAt) {
+                            runCatching {
+                                val start = Instant.parse(older)
+                                val end = Instant.parse(message.createdAt)
+                                end >= start && end <= start.plusSeconds(300)
+                            }.getOrDefault(false)
+                        }
                     val own = message.authorId == me?.id
                     var actionsOpen by remember { mutableStateOf(false) }
                     val mayDelete = own || me?.role in setOf("owner", "moderator")
@@ -642,12 +651,12 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                             color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(34.dp).clip(CircleShape).background(Selected), contentAlignment = Alignment.Center) {
+                            if (grouped) Spacer(Modifier.width(34.dp)) else Box(Modifier.size(34.dp).clip(CircleShape).background(Selected), contentAlignment = Alignment.Center) {
                                 Text(message.nickname.take(1).uppercase(), color = Foreground, fontWeight = FontWeight.SemiBold)
                             }
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
+                                    if (!grouped) Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
                                     if (mayDelete || message.body.isNotEmpty()) Box {
                                         IconButton(onClick = { actionsOpen = true }, modifier = Modifier.size(44.dp)) {
@@ -678,7 +687,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                     val time = remember(message.createdAt, times) {
                                         runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
                                     }
-                                    if (time != null) Text(time, color = Muted, fontSize = 11.sp, maxLines = 1)
+                                    if (time != null) Text(time, modifier = Modifier.semantics { contentDescription = "${message.nickname} $time" }, color = Muted, fontSize = 11.sp, maxLines = 1)
                                     if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 }
                                 if (message.body.isNotEmpty()) Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()

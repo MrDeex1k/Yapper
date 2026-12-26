@@ -635,6 +635,15 @@ h1 {
   gap: 13px;
   padding: 10px 0;
 }
+.message-row[data-grouped="true"] {
+  padding-top: 0;
+}
+.message-row[data-grouped="true"] .person-avatar {
+  visibility: hidden;
+}
+.message-row[data-grouped="true"] .message-author {
+  order: 1;
+}
 .message-content {
   min-width: 0;
   flex: 1;

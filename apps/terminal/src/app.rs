@@ -561,12 +561,24 @@ impl App {
         let mut newer = 0;
         let mut day = None;
         let me = &snapshot.membership.participant;
-        for entry in &history_data.messages {
+        for (index, entry) in history_data.messages.iter().enumerate() {
             let time = entry.created_at.map(|time| time.with_timezone(&Local));
-            let mut heading = vec![Span::styled(
-                safe_text(&entry.nickname),
-                Style::default().bold(),
-            )];
+            // Keep the name visible when the start of a group scrolls out of view.
+            let grouped = index.checked_sub(1).is_some_and(|i| {
+                let older = &history_data.messages[i];
+                older.author_id == entry.author_id
+                    && time.is_some_and(|sent| day == Some(sent.date_naive()))
+                    && older
+                        .created_at
+                        .zip(entry.created_at)
+                        .is_some_and(|(a, b)| b >= a && b - a <= chrono::Duration::seconds(300))
+            });
+            let style = if grouped {
+                Style::default()
+            } else {
+                Style::default().bold()
+            };
+            let mut heading = vec![Span::styled(safe_text(&entry.nickname), style)];
             if let Some(time) = time {
                 let date = time.date_naive();
                 if day.replace(date) != Some(date) {

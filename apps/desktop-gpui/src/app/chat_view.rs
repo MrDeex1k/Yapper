@@ -231,18 +231,27 @@ impl Yapper {
             .selected_text(admission)
             .is_none_or(|channel| channel.archived);
         let sent = message.created_at.map(local_time);
-        let previous = index
-            .checked_sub(1)
-            .and_then(|index| messages[index].created_at)
-            .map(local_time);
+        let older = index.checked_sub(1).map(|index| &messages[index]);
+        let previous = older.and_then(|entry| entry.created_at).map(local_time);
         let new_day = sent
             .as_ref()
             .filter(|sent| previous.is_none_or(|previous| previous.date() != sent.date()));
+        let grouped = new_day.is_none()
+            && older.is_some_and(|entry| {
+                entry.author_id == message.author_id
+                    && entry
+                        .created_at
+                        .zip(message.created_at)
+                        .is_some_and(|(a, b)| {
+                            (0..=300_000_000_000).contains(&(b.as_nanosecond() - a.as_nanosecond()))
+                        })
+            });
         item.when(index + 1 == messages.len(), |item| item.pb(px(12.)))
             .children(new_day.map(|sent| day_heading(day(sent).heading(self.language.into()))))
             .child(self.message_row(
                 message,
                 sent.as_ref(),
+                grouped,
                 admission,
                 chat,
                 archived,
@@ -397,6 +406,7 @@ impl Yapper {
         &self,
         message: &Message,
         sent: Option<&ZonedDateTime>,
+        grouped: bool,
         admission: &Admission,
         chat: &Chat,
         archived: bool,
@@ -421,7 +431,8 @@ impl Yapper {
                 div()
                     .min_w(px(0.))
                     .text_size(text_length(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(!grouped, |name| name.font_weight(FontWeight::SEMIBOLD))
+                    .when(grouped, |name| name.text_color(rgb(MUTED)))
                     .truncate()
                     .child(message.nickname.clone()),
             )
@@ -491,6 +502,7 @@ impl Yapper {
         let header = header.children(self.reaction_button(message, chat, archived, cx));
         message_row(
             message,
+            grouped,
             div()
                 .flex_1()
                 .min_w(px(0.))
@@ -746,7 +758,7 @@ fn message_body(message: &Message) -> InteractiveText {
     .on_click(links, move |index, _, cx| cx.open_url(&addresses[index]))
 }
 
-fn message_row(message: &Message, content: Div) -> Div {
+fn message_row(message: &Message, grouped: bool, content: Div) -> Div {
     let initial: String = message
         .nickname
         .chars()
@@ -756,7 +768,7 @@ fn message_row(message: &Message, content: Div) -> Div {
     div()
         .flex()
         .gap(px(13.))
-        .py(px(10.))
+        .py(px(if grouped { 3. } else { 10. }))
         .child(
             div()
                 .flex_none()
@@ -765,10 +777,9 @@ fn message_row(message: &Message, content: Div) -> Div {
                 .justify_center()
                 .size(px(34.))
                 .rounded_full()
-                .bg(rgb(SELECTED))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(text_length(13.))
-                .child(initial),
+                .when(!grouped, |avatar| avatar.bg(rgb(SELECTED)).child(initial)),
         )
         .child(content)
 }

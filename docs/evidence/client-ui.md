@@ -49,3 +49,9 @@ Web lint, formatting, types, 62 tests including edit focus and restoration, buil
 Web uses a modal side drawer with focus return. Android uses a Material drawer and Back. iPhone and narrow iPad windows overlay the channel list and hide the covered chat from accessibility. Wide layouts keep both columns. Explicit close controls avoid depending on a swipe.
 
 The first Chromium run used the pre-menu ingress build and failed two cases. Rebuilding the disposable installation from current sources passed all 13 Chromium scenarios, including draft preservation across Escape, nested sign-in, message actions and voice button order. Web lint, format, type checks, tests and build, iOS Simulator build, Android assembly and lint passed. Physical gestures, assistive technology and resizing during calls remain unverified. Next: consecutive message grouping.
+
+## Phase 4 — consecutive messages
+
+Web, Apple and Android suppress repeated author headers and avatars for adjacent messages from the same participant up to five minutes apart on the same local day. GPUI retains a muted author on a smaller row and terminal retains the name at normal weight for scrolling context. Each client keeps independent message actions and times within its scope.
+
+63 Web tests passed, including identity, channel, midnight, invalid date, negative interval and five-minute boundary cases. Web lint, formatting, types, build and all 13 Chromium scenarios passed. Android assembly and lint and both Apple builds passed. Swift parsing passed after adjusting an accessibility label. Rustfmt ran in Linux. Rust builds, screen reader review and manual pagination checks remain open. Next: typography, avatar colors and feedback.

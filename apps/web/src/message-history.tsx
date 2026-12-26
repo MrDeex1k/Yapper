@@ -21,6 +21,22 @@ import { MessageReactions, ReactionPicker, useReactions } from "./message-reacti
 import { MessageText } from "./message-text";
 import type { Drafts, Edit } from "./drafts";
 
+export function continuesGroup(
+  previous: Pick<Message, "authorId" | "createdAt" | "channelId"> | undefined,
+  current: Pick<Message, "authorId" | "createdAt" | "channelId">,
+) {
+  if (
+    !previous ||
+    previous.authorId !== current.authorId ||
+    previous.channelId !== current.channelId
+  )
+    return false;
+  const start = new Date(previous.createdAt);
+  const end = new Date(current.createdAt);
+  const gap = end.getTime() - start.getTime();
+  return gap >= 0 && gap <= 300_000 && start.toDateString() === end.toDateString();
+}
+
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),
   pl: new Intl.DateTimeFormat("pl", { hour: "2-digit", minute: "2-digit" }),
@@ -188,6 +204,7 @@ export const MessageHistory = memo(function MessageHistory({
         <Fragment key={message.id}>
           {days[index] !== days[index - 1] && <p className="message-day">{days[index]}</p>}
           <MessageRow
+            grouped={continuesGroup(items[index - 1], message)}
             message={message}
             locale={locale}
             drafts={drafts}
@@ -214,6 +231,7 @@ function validEdit(body: string, mayBeEmpty: boolean) {
 }
 
 const MessageRow = memo(function MessageRow({
+  grouped,
   message,
   locale,
   drafts,
@@ -226,6 +244,7 @@ const MessageRow = memo(function MessageRow({
   onModerationError,
   onModerationNotice,
 }: {
+  grouped: boolean;
   message: Message;
   locale: Locale;
   drafts: Drafts;
@@ -303,12 +322,14 @@ const MessageRow = memo(function MessageRow({
     }
   }
   return (
-    <article className="message-row" data-message={message.id}>
-      <span className="person-avatar">{message.nickname.slice(0, 1).toUpperCase()}</span>
+    <article className="message-row" data-grouped={grouped} data-message={message.id}>
+      <span aria-hidden="true" className="person-avatar">
+        {message.nickname.slice(0, 1).toUpperCase()}
+      </span>
       <div className="message-content">
         <header>
           <div className="message-author">
-            <strong>{message.nickname}</strong>
+            <strong className={grouped ? "sr-only" : undefined}>{message.nickname}</strong>
             {staff && !own && (
               <MemberMenu
                 actor={actor}
@@ -383,7 +404,7 @@ const MessageRow = memo(function MessageRow({
               </Menu.Root>
             )}
           </div>
-          {own && <span className="you-label">{t.you}</span>}
+          {own && !grouped && <span className="you-label">{t.you}</span>}
           <time dateTime={message.createdAt}>
             {timeFormatters[locale].format(new Date(message.createdAt))}
           </time>

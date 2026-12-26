@@ -260,7 +260,21 @@ const { createVoiceController } = await import("../src/voice-controller");
 const { initialVoiceState } = await import("../src/voice-state");
 
 const { ModerationPanel } = await import("../src/moderation-panel");
-const { MessageHistory } = await import("../src/message-history");
+const { MessageHistory, continuesGroup } = await import("../src/message-history");
+
+test("group adjacent messages by participant, channel, local day and elapsed time", () => {
+  const first = { authorId: "a", channelId: "chat", createdAt: "2026-03-16T12:00:00" };
+  const at = (time: string) => ({ ...first, createdAt: time });
+  expect(continuesGroup(undefined, first)).toBe(false);
+  expect(continuesGroup(first, first)).toBe(true);
+  expect(continuesGroup(first, at("2026-03-16T12:05:00"))).toBe(true);
+  expect(continuesGroup(first, at("2026-03-16T12:05:00.001"))).toBe(false);
+  expect(continuesGroup(first, at("2026-03-16T11:59:59"))).toBe(false);
+  expect(continuesGroup(first, { ...first, authorId: "b" })).toBe(false);
+  expect(continuesGroup(first, { ...first, channelId: "other" })).toBe(false);
+  expect(continuesGroup(at("2026-03-16T23:59:59"), at("2026-03-17T00:00:00"))).toBe(false);
+  expect(continuesGroup(first, at("invalid"))).toBe(false);
+});
 const { createDrafts } = await import("../src/drafts");
 const { MessageComposer } = await import("../src/message-composer");
 

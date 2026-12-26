@@ -407,25 +407,29 @@ struct Chat: View {
     /// Starts each day with its date. Dates and times use the reader's time zone.
     @ViewBuilder private func messageRow(_ message: Message, after previous: Message?, channel: Channel) -> some View {
         let sent = serverDate(message.createdAt)
-        if let sent, previous.flatMap({ serverDate($0.createdAt) }).map({ Calendar.current.isDate($0, inSameDayAs: sent) }) != true {
+        let older = previous.flatMap { serverDate($0.createdAt) }
+        let sameDay = sent.flatMap { time in older.map { Calendar.current.isDate($0, inSameDayAs: time) } } ?? false
+        let gap = sent.flatMap { time in older.map { time.timeIntervalSince($0) } }
+        let grouped = sameDay && previous?.authorId == message.authorId && (0...300).contains(gap ?? -1)
+        if let sent, !sameDay {
             Text(sent.formatted(Date.FormatStyle(date: .complete, time: .omitted, locale: Locale(identifier: model.language))))
                 .yapperFont(.caption).foregroundStyle(muted).frame(maxWidth: .infinity).padding(.vertical, 6)
                 .accessibilityAddTraits(.isHeader)
         }
-        messageContent(message, sent: sent, channel: channel)
+        messageContent(message, sent: sent, channel: channel, grouped: grouped)
     }
 
-    private func messageContent(_ message: Message, sent: Date?, channel: Channel) -> some View {
+    private func messageContent(_ message: Message, sent: Date?, channel: Channel, grouped: Bool) -> some View {
         let participant = state.membership?.participant
         let own = participant?.id == message.authorId
         let mayDelete = own || ["owner", "moderator"].contains(participant?.role ?? "")
         return HStack(alignment: .top, spacing: 10) {
             Text(String(message.nickname.prefix(1)).uppercased()).yapperFont(.subheadline.weight(.semibold))
-                .frame(width: 34, height: 34).background(selectedSurface, in: .circle)
+                .frame(width: 34, height: 34).background(selectedSurface, in: .circle).opacity(grouped ? 0 : 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(message.nickname).yapperFont(.subheadline.weight(.bold)).lineLimit(1)
+                    if !grouped { Text(message.nickname).yapperFont(.subheadline.weight(.bold)).lineLimit(1) }
                     if mayDelete || !message.body.isEmpty {
                         Menu {
                             messageActions(message, channel: channel, own: own, mayDelete: mayDelete)
@@ -447,6 +451,7 @@ struct Chat: View {
                     if let sent {
                         Text(sent.formatted(.dateTime.hour().minute().locale(Locale(identifier: model.language))))
                             .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1)
+                            .accessibilityLabel(Text("\(message.nickname) \(sent, style: .time)"))
                     }
                     if message.editedAt != nil { Text(t("messageEdited")).yapperFont(.caption2).foregroundStyle(muted) }
                 }
