@@ -762,6 +762,7 @@ h1 {
   min-width: 0;
 }
 @media (hover: hover) and (pointer: fine) {
+  .message-row:not(:hover):not(:focus-within) .message-author button:not([aria-expanded="true"]),
   .message-row:not(:hover):not(:focus-within) .reaction-trigger:not([data-popup-open]) {
     opacity: 0;
   }

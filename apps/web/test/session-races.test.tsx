@@ -13,6 +13,12 @@ Object.assign(globalThis, {
   HTMLElement: browser.HTMLElement,
   HTMLMediaElement: browser.HTMLMediaElement,
   ResizeObserver: browser.ResizeObserver,
+  requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+  cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+  getComputedStyle: browser.getComputedStyle.bind(browser),
+  MutationObserver: browser.MutationObserver,
+  Document: browser.Document,
+  ShadowRoot: browser.ShadowRoot,
   location: browser.location,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
@@ -417,8 +423,13 @@ test("an edit in progress returns with its channel without taking the focus", as
   try {
     await act(async () => root.render(history()));
     await act(async () =>
-      container.querySelector<HTMLElement>('[aria-label="Edit message"]')?.click(),
+      container.querySelector<HTMLElement>('[aria-label="Message actions"]')?.click(),
     );
+    const edit = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent === "Edit message",
+    );
+    expect(edit).toBeDefined();
+    await act(async () => edit?.click());
     expect(document.activeElement).toBe(field());
     // Happy DOM does not support the input events React listens for, so call the handler.
     await act(async () => {

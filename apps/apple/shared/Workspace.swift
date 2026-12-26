@@ -412,15 +412,15 @@ struct Chat: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(message.nickname).yapperFont(.subheadline.weight(.bold)).lineLimit(1)
-                    if own && !channel.archived {
-                        SymbolButton(symbol: "pencil", title: t("editMessage"), enabled: actionsAllowed) {
-                            model.client.dismissError()
-                            editBody = message.body
-                            editing = message
-                        }
-                    }
-                    if mayDelete {
-                        SymbolButton(symbol: "trash", title: t("deleteMessage"), enabled: actionsAllowed) { confirming = message }
+                    if mayDelete || !message.body.isEmpty {
+                        Menu {
+                            messageActions(message, channel: channel, own: own, mayDelete: mayDelete)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                #if os(iOS)
+                                .frame(width: 44, height: 44)
+                                #endif
+                        }.accessibilityLabel(t("actions"))
                     }
                     if !channel.archived || !message.reactions.isEmpty {
                         // In the dark appearance the system fills "face.smiling" and draws this one as an outline.
@@ -440,6 +440,30 @@ struct Chat: View {
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
                 MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
             }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contextMenu { messageActions(message, channel: channel, own: own, mayDelete: mayDelete) }
+    }
+
+    @ViewBuilder private func messageActions(_ message: Message, channel: Channel, own: Bool, mayDelete: Bool) -> some View {
+        if !message.body.isEmpty {
+            Button(t("copy"), systemImage: "doc.on.doc") {
+                #if os(macOS)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(message.body, forType: .string)
+                #else
+                UIPasteboard.general.string = message.body
+                #endif
+            }
+        }
+        if own && !channel.archived {
+            Button(t("editMessage"), systemImage: "pencil") {
+                model.client.dismissError()
+                editBody = message.body
+                editing = message
+            }.disabled(!actionsAllowed)
+        }
+        if mayDelete {
+            Button(t("deleteMessage"), role: .destructive) { confirming = message }.disabled(!actionsAllowed)
         }
     }
 }

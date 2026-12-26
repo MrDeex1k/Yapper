@@ -655,7 +655,8 @@ test("sends, previews and downloads files, and recovers from a failed upload", a
     }
 
     const row = sender.getByRole("article").filter({ hasText: notes });
-    await row.getByRole("button", { name: en.deleteMessage }).click();
+    await row.getByRole("button", { name: en.messageActions }).click();
+    await sender.getByRole("menuitem", { name: en.deleteMessage }).click();
     await expect(row.getByText(en.confirmMessageDeleteFiles)).toBeVisible();
     await row.locator("form").getByRole("button", { name: en.deleteMessage }).click();
     await expect(page.getByText(notes, { exact: true })).toBeHidden();
@@ -696,7 +697,8 @@ test("adds, shows and withdraws reactions, and keeps them in an archived channel
     ) as [Locator, Locator];
 
     // An edit that is open keeps its text when somebody reacts.
-    await ownerRow.getByRole("button", { name: en.editMessage }).click();
+    await ownerRow.getByRole("button", { name: en.messageActions }).click();
+    await page.getByRole("menuitem", { name: en.editMessage }).click();
     await readerRow.hover();
     await readerRow.getByRole("button", { name: en.addReaction }).click();
     await reader.getByRole("button", { name: "Heart", exact: true }).click();

@@ -37,3 +37,9 @@ Next step: correct the call dock and run the [platform scenarios](../plans/clien
 Web now puts disconnect after details. GPUI stacks the sidebar summary above the controls. Graphical clients distinguish disabled sound and listen-only mode from a muted microphone. The terminal already names the active voice state. Added a Web browser regression assertion for the last button.
 
 Local lint, formatting, workspace type checks, 62 Web tests, Web build, three translation checks, Android debug assembly and lint, and macOS debug build passed. Swift parsing passed. Browser execution, iOS build, GPUI compilation and physical audio remain open at this checkpoint. Next: reduce message header controls.
+
+## Phase 2 — message actions
+
+Web, Apple and Android now group copy, edit and confirmed delete in a menu, with a separate reaction control. Web preserves native link and selected-text context menus. Touch clients retain a visible trigger. GPUI still uses individual buttons. Terminal actions are unchanged.
+
+Web lint, formatting, types, 62 tests including edit focus and restoration, build and translation checks passed. Both Apple Debug builds and Android debug assembly and lint passed. The iOS simulator build also covers phase 1. Browser scenarios are running on the disposable fixture. Device gestures, focus after deletion and GPUI remain open. Next: mobile navigation.

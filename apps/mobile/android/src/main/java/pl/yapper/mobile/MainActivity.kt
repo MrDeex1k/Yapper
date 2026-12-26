@@ -580,6 +580,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val actionsLabel = copy("actions")
     val copyLabel = copy("copyMessage")
     val copiedLabel = copy("messageCopied")
     fun copyMessage(message: Message) {
@@ -624,6 +625,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                         days.dayOf(message.createdAt)?.takeIf { it != older?.let(days::dayOf) }
                     }
                     val own = message.authorId == me?.id
+                    var actionsOpen by remember { mutableStateOf(false) }
                     val mayDelete = own || me?.role in setOf("owner", "moderator")
                     Column {
                         if (day != null) Text(day, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).semantics { heading() },
@@ -637,11 +639,27 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                                    if (own && !channel.archived) IconButton(enabled = actionsAllowed, onClick = { model.openMessageEdit(message) }, modifier = Modifier.size(44.dp)) {
-                                        Glyph(R.drawable.yapper_pencil, label = copy("editMessage"), size = 16)
-                                    }
-                                    if (mayDelete) IconButton(enabled = actionsAllowed, onClick = { delete = message }, modifier = Modifier.size(44.dp)) {
-                                        Glyph(R.drawable.yapper_trash_2, label = copy("deleteMessage"), size = 16)
+                                    if (mayDelete || message.body.isNotEmpty()) Box {
+                                        IconButton(onClick = { actionsOpen = true }, modifier = Modifier.size(44.dp)) {
+                                            Glyph(R.drawable.yapper_ellipsis_vertical, label = copy("actions"), size = 18)
+                                        }
+                                        DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                            if (message.body.isNotEmpty()) DropdownMenuItem(text = { Text(copyLabel) }, onClick = {
+                                                actionsOpen = false
+                                                copyMessage(message)
+                                            })
+                                            if (own && !channel.archived) DropdownMenuItem(enabled = actionsAllowed,
+                                                leadingIcon = { Glyph(R.drawable.yapper_pencil) }, text = { Text(copy("editMessage")) }, onClick = {
+                                                    actionsOpen = false
+                                                    model.openMessageEdit(message)
+                                                })
+                                            if (mayDelete) DropdownMenuItem(enabled = actionsAllowed,
+                                                leadingIcon = { Glyph(R.drawable.yapper_trash_2, color = Danger) },
+                                                text = { Text(copy("deleteMessage"), color = Danger) }, onClick = {
+                                                    actionsOpen = false
+                                                    delete = message
+                                                })
+                                        }
                                     }
                                     if (!channel.archived || message.reactions.isNotEmpty()) IconButton(enabled = channel.archived || state.connectionProblem == null,
                                         onClick = { reacting = message.id }, modifier = Modifier.size(44.dp)) {
@@ -654,8 +672,8 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                     if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 }
                                 if (message.body.isNotEmpty()) Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()
-                                    .pointerInput(message) { detectTapGestures(onLongPress = { copyMessage(message) }) }
-                                    .semantics { onLongClick(copyLabel) { copyMessage(message); true } },
+                                    .pointerInput(message) { detectTapGestures(onLongPress = { actionsOpen = true }) }
+                                    .semantics { onLongClick(actionsLabel) { actionsOpen = true; true } },
                                     color = Foreground, fontSize = 15.sp)
                                 message.attachments.forEach { file ->
                                     MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })

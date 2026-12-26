@@ -7,7 +7,8 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { Hash, Pencil, Trash2 } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import { Ellipsis, Hash } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
@@ -92,6 +93,27 @@ export const MessageHistory = memo(function MessageHistory({
 }) {
   const t = messages[locale];
   const history = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const node = history.current;
+    if (!node) return;
+    function context(event: MouseEvent) {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        target.closest("a,button,input,textarea,img,video") ||
+        window.getSelection()?.toString()
+      )
+        return;
+      const trigger = target
+        .closest("[data-message]")
+        ?.querySelector<HTMLButtonElement>("[data-message-menu]");
+      if (!trigger) return;
+      event.preventDefault();
+      trigger.click();
+    }
+    node.addEventListener("contextmenu", context);
+    return () => node.removeEventListener("contextmenu", context);
+  }, []);
   const followLatest = useRef(true);
   const viewHeight = useRef(0);
   const anchor = useRef({ id: "", top: 0 });
@@ -225,8 +247,10 @@ const MessageRow = memo(function MessageRow({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [reactionError, setReactionError] = useState<unknown>(null);
   const reactions = useReactions(message, actor.id, onChanged, setReactionError);
+  const menu = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const previousTrigger = useRef<HTMLElement | null>(null);
   const actionKind = action?.kind;
@@ -296,32 +320,67 @@ const MessageRow = memo(function MessageRow({
                 onModerate={() => onModerate(message.authorId)}
               />
             )}
-            {own && !archived && (
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={t.editMessage}
-                disabled={locked || busy}
-                onClick={(e) =>
-                  open(
-                    { kind: "edit", body: message.body, bodyRevision: message.bodyRevision },
-                    e.currentTarget,
-                  )
-                }
-              >
-                <Pencil size={14} aria-hidden="true" />
-              </Button>
-            )}
-            {(own || staff) && (
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={t.deleteMessage}
-                disabled={locked || busy}
-                onClick={(e) => open({ kind: "delete" }, e.currentTarget)}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-              </Button>
+            {(message.body || own || staff) && (
+              <Menu.Root>
+                <Menu.Trigger
+                  data-message-menu=""
+                  ref={menu}
+                  render={<Button size="icon" variant="ghost" />}
+                  aria-label={t.messageActions}
+                  title={t.messageActions}
+                >
+                  <Ellipsis size={16} aria-hidden="true" />
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Positioner sideOffset={4} align="end" className="catalog-menu-position">
+                    <Menu.Popup className="catalog-menu">
+                      {message.body && (
+                        <Menu.Item
+                          onClick={async () => {
+                            try {
+                              setCopyFailed(false);
+                              await navigator.clipboard.writeText(message.body);
+                            } catch {
+                              setCopyFailed(true);
+                            }
+                          }}
+                        >
+                          {t.copy}
+                        </Menu.Item>
+                      )}
+                      {own && !archived && (
+                        <Menu.Item
+                          disabled={locked || busy}
+                          onClick={() => {
+                            if (menu.current)
+                              open(
+                                {
+                                  kind: "edit",
+                                  body: message.body,
+                                  bodyRevision: message.bodyRevision,
+                                },
+                                menu.current,
+                              );
+                          }}
+                        >
+                          {t.editMessage}
+                        </Menu.Item>
+                      )}
+                      {(own || staff) && (
+                        <Menu.Item
+                          className="catalog-menu-danger"
+                          disabled={locked || busy}
+                          onClick={() => {
+                            if (menu.current) open({ kind: "delete" }, menu.current);
+                          }}
+                        >
+                          {t.deleteMessage}
+                        </Menu.Item>
+                      )}
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              </Menu.Root>
             )}
           </div>
           {own && <span className="you-label">{t.you}</span>}
@@ -346,6 +405,11 @@ const MessageRow = memo(function MessageRow({
             disabled={archived || locked}
             {...reactions}
           />
+        )}
+        {copyFailed && (
+          <p role="alert" className="error-message">
+            {t.copyFailed}
+          </p>
         )}
         {reactionError !== null && (
           <p className="error-message" role="alert">
