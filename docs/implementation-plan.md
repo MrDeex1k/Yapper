@@ -56,6 +56,10 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 **Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal shows them. See the [design](plans/reactions-plan.md) and the [verification record](evidence/reactions.md), which lists what was not verified.
 
+## Client interface improvements
+
+**Status: planned.** The [cross-platform UI plan](plans/client-ui-plan.md) covers call controls, conversation layout, mobile navigation, accessibility and optional appearance preferences. Track [acceptance](validation.md#client-interface-acceptance) separately for each client.
+
 ## Later feature backlog
 
 Direct messages, screen sharing, camera, search, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.

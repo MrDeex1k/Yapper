@@ -167,3 +167,7 @@ The `1395299` development build passed a Windows 11 x64 runtime smoke test on 20
 | Voice              | Join muted, unmute explicitly, and confirm audible speech in both directions with physical microphones. Verify that leave, room switching, and graceful exit end capture and release the old grant.                                                                                                                    |
 | Authorization      | Server checks still apply to channel access, kicks, bans, forced mute, and voice grants. Verify guests have no staff controls, moderators cannot delete channels or assign roles, and owner role and channel actions use the expected targets. Message editing and message deletion remain outside the terminal scope. |
 | Terminal and build | Build with locked dependencies and install on a clean target. Check keyboard navigation, resize, EN/PL copy, and terminal restoration after exit and interruption.                                                                                                                                                     |
+
+## Client interface acceptance
+
+**Planned.** Follow the [client interface plan](plans/client-ui-plan.md#platform-work-and-acceptance) and [evidence format](#evidence-format). Link implementation results here by phase and platform. Keep current release gates and historical results separate. No new runtime checks were performed for this plan.
