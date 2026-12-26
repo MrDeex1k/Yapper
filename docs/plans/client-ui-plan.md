@@ -1,6 +1,6 @@
 # Client interface improvements
 
-**Planned, 2026-12-26.** This follow-up covers the communicator on Web, GPUI, SwiftUI, Android and the terminal. It leaves the landing page and existing release gates unchanged. No implementation or platform acceptance is claimed here.
+**In progress, 2026-12-26.** This follow-up covers the communicator on Web, GPUI, SwiftUI, Android and the terminal. It leaves the landing page and existing release gates unchanged. See the [verification record](../evidence/client-ui.md) for completed work and open checks.
 
 The audit used the [desktop](../assets/yapper-web.png) and [phone](../assets/yapper-web-phone.png) Web screenshots, client source and previous test records. The screenshots predate some features. Reproduce each issue on a current build before changing it. The [GPUI microphone clipping report](../evidence/conversation-feedback.md) is a recorded observation. Mobile crowding and difficulty finding channels are hypotheses to test.
 
@@ -20,8 +20,8 @@ Each numbered item can ship in separate client changes. Start with a small refer
 
 - [ ] Prepare one disposable community with guest, moderator and owner views, duplicate initials, long Polish names, an empty channel, an archived channel, unread messages, files, reactions and an active call. Include an edited message, a failed send and a history page boundary.
 - [ ] Capture entry, restored session, channel list, chat, call, settings and reconnect states at the sizes below. Record successful and failed attempts to find a voice channel, mute, open audio settings, react and return to a draft without guidance.
-- [ ] Document semantic colors, text roles, spacing, focus, selected and disabled states, icon meanings and action order in one reference. Map these to Web CSS and Base UI, GPUI appearance, SwiftUI and Compose. Keep platform fonts and native menus. Map terminal roles to text and terminal colors.
-- [ ] Compare the existing [settings work](../evidence/settings-redesign.md) before extending it. Inventory which operations are available per role and surface. Preserve existing shortcuts and accessible alternatives.
+- [x] Document semantic colors, text roles, spacing, focus, selected and disabled states, icon meanings and action order in one reference. Map these to Web CSS and Base UI, GPUI appearance, SwiftUI and Compose. Keep platform fonts and native menus. Map terminal roles to text and terminal colors.
+- [x] Compare the existing [settings work](../evidence/settings-redesign.md) before extending it. Inventory which operations are available per role and surface. Preserve existing shortcuts and accessible alternatives.
 
 **Exit when** each target has a baseline or a documented gap, and the same test data and action names are available for the next changes. Missing hardware leaves its acceptance open.
 

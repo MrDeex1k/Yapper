@@ -1,0 +1,33 @@
+# Client interface verification
+
+## Phase 0 — baseline, 2026-12-26
+
+Source 986dfc6 on macOS. Local Web unit suite passed 62 tests. The [desktop](../assets/yapper-web.png) and [phone](../assets/yapper-web-phone.png) captures are historical. The [settings review](settings-redesign.md) covered grouped settings on Apple and Android. Preserve those and the [terminal shortcuts](stage-8-terminal.md). No fresh screenshots, participant observations or physical audio results yet.
+
+### Shared walkthrough
+
+Use the disposable [Web test installation](../../test/e2e/compose.yaml) and [community scenarios](../../test/e2e/community.spec.ts). Join as owner, moderator, and guests Aleksandra Żółkiewicz and Adam. Use channels general, zdjęcia, cisza (empty), historia (archived) and Spotkanie całego zespołu (voice). Leave a draft in general. Send two consecutive messages, edit the second, add a file and reaction, then post as Adam in zdjęcia while Aleksandra reads general. Load an older page, interrupt a send offline, restore connectivity and check scroll and draft recovery.
+
+Record whether each person independently finds channels, mutes, opens audio settings without disconnecting, reacts and returns to the draft. Capture entry, restore, channel list, chat, call, settings and reconnect with synthetic content only. Record attempts and assistance separately. This walkthrough has not yet been run against live services.
+
+### Interface reference
+
+| Role                            | Web / GPUI / Apple / Compose                                                              | Terminal                           |
+| ------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------- |
+| Navigation, conversation, panel | #111113, #1b1b1e, #222225                                                                 | Pane, history, focused overlay     |
+| Author, body, time              | Semibold, regular, smaller muted. #f1f1f3 primary and #a6a6ae secondary                   | Bold author, plain body, time      |
+| Selected, focus, disabled       | #2d2d32 selection, #ac89fc focus, muted with disabled semantics                           | Highlight, cursor, inactive label  |
+| Actions                         | 4–8 logical units between related actions, 12–16 outer padding. Preserve native tap areas | Show current bindings              |
+| Call                            | Microphone, headphones, sliders, red phone last. State separate from action               | Status text and active keys        |
+| Message                         | Reaction, copy, own edit, allowed moderation, delete last with confirmation               | Read reactions and save files only |
+
+Map roles to Web CSS and Base UI, GPUI appearance, Apple shared colors and Compose theme. Retain native fonts. Guests manage their own messages. Staff can moderate others and manage channels. Reserve invitations, roles and permanent channel deletion for owners. Keep server authorization authoritative.
+
+### Platform baseline and open checks
+
+- Desktop and mobile Web use different control counts, both place leave before details. Mobile navigation currently expands inline.
+- Windows and Linux share the 254 px GPUI sidebar. [Earlier Linux testing](conversation-feedback.md) found clipped microphone status. Recheck both platforms.
+- macOS already stacks status above actions. iPhone, iPad and Android phone/tablet use a single line of call controls and up to three 44-unit actions beside the author. Check large text and touch on each.
+- Terminal on macOS, Windows and Linux uses adaptive shortcut rows. Recheck narrow layouts and remapped bindings separately.
+
+Next step: correct the call dock and run the [platform scenarios](../plans/client-ui-plan.md#platform-work-and-acceptance). All platform acceptance remains open.

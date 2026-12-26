@@ -58,7 +58,7 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Client interface improvements
 
-**Status: planned.** The [cross-platform UI plan](plans/client-ui-plan.md) covers call controls, conversation layout, mobile navigation, accessibility and optional appearance preferences. Track [acceptance](validation.md#client-interface-acceptance) separately for each client.
+**Status: in progress.** The [cross-platform UI plan](plans/client-ui-plan.md) covers call controls, conversation layout, mobile navigation, accessibility and optional appearance preferences. Track [acceptance](validation.md#client-interface-acceptance) separately for each client.
 
 ## Later feature backlog
 

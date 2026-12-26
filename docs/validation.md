@@ -170,4 +170,4 @@ The `1395299` development build passed a Windows 11 x64 runtime smoke test on 20
 
 ## Client interface acceptance
 
-**Planned.** Follow the [client interface plan](plans/client-ui-plan.md#platform-work-and-acceptance) and [evidence format](#evidence-format). Link implementation results here by phase and platform. Keep current release gates and historical results separate. No new runtime checks were performed for this plan.
+**In progress.** See the [phase records](evidence/client-ui.md). Follow the [client interface plan](plans/client-ui-plan.md#platform-work-and-acceptance) and [evidence format](#evidence-format). Link implementation results here by phase and platform. Keep current release gates and historical results separate.
