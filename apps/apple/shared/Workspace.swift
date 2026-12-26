@@ -473,17 +473,21 @@ struct Chat: View {
         let participant = state.membership?.participant
         let own = participant?.id == message.authorId
         let mayDelete = own || ["owner", "moderator"].contains(participant?.role ?? "")
-        let time = sent.map { sent in
-            Text("\(message.nickname) \(sent, style: .time)")
-        }
         let clock = sent?.formatted(.dateTime.hour().minute().locale(Locale(identifier: model.language)))
+        let time = clock.map { Text(verbatim: "\(message.nickname) \($0)") }
         return HStack(alignment: .top, spacing: 10) {
             if grouped {
                 // The gutter keeps the time, so a continued message needs no line of its own for it.
                 // The day period after the space does not fit there.
                 Text((clock ?? "").prefix { !$0.isWhitespace })
                     .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.6)
-                    .frame(width: 34).padding(.top, 4)
+                    .frame(width: 34)
+                    // Puts the time on the first line's baseline.
+                    #if os(iOS)
+                    .padding(.top, 4)
+                    #else
+                    .padding(.top, 2)
+                    #endif
                     .accessibilityLabel(time ?? Text(message.nickname))
             } else {
                 Text(String(message.nickname.prefix(1)).uppercased()).yapperFont(.subheadline.weight(.semibold))
@@ -542,6 +546,8 @@ struct Chat: View {
                 .accessibilityLabel(t("actions"))
                 #if os(macOS)
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                // This style colors its label with the tint and ignores the label's own color.
+                .tint(muted)
                 #endif
             }
         }

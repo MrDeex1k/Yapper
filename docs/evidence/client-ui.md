@@ -98,4 +98,10 @@ Running the apps against the seeded community on a Pixel 9 emulator and an iPhon
 
 Joining, the message menu, adding a reaction, the drawer and long press were exercised on both phones, with the chat in both languages. Android assembly and lint and both Apple Debug builds passed. For GPUI, Clippy passed with warnings denied, and 55 tests passed with one ignored.
 
-Not verified: the new GPUI and macOS layouts on screen, tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling. New messages do not animate on native clients.
+The macOS app was then checked on screen on a MacBook against the same seeded community, at 1100 × 740 and 640 × 492 points. The check covered joining, grouped and wrapped messages, the reaction popover, a reaction on the newest message, the message menu, empty and archived channels, and the voice dock. It also covered both languages, compact spacing and neutral initials. Three faults were fixed:
+
+- The message menu button had the violet tint instead of the gray of its neighbor.
+- The gutter time sat slightly below the first line of text.
+- The accessibility label of the time used the system clock format instead of the one on screen. This also applied to iOS, whose build passed after the change but was not run again.
+
+Not verified: the new GPUI layout on screen; on macOS, the settings window, hover, right click and the picker for all emoji; tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling. New messages do not animate on native clients.
