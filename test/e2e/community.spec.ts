@@ -591,6 +591,24 @@ test("delivers a message between sessions and restores history after reload", as
       await recipient.keyboard.press("Escape");
       await expect(recipient.locator(".chat-workspace")).toHaveAttribute("data-dense", "true");
       await expect(continuation).toBeVisible();
+
+      // The right button opens the menu at the pointer, and deleting moves the focus on.
+      const sent = sender.getByRole("article").filter({ hasText: followUp });
+      const box = (await sent.boundingBox())!;
+      const pointer = { x: 200, y: 8 };
+      await sent.click({ button: "right", position: pointer });
+      const remove = sender.getByRole("menuitem", { name: en.deleteMessage });
+      const menu = (await remove.boundingBox())!;
+      expect(Math.abs(menu.x - box.x - pointer.x)).toBeLessThan(24);
+      await remove.click();
+      await sent.locator("form").getByRole("button", { name: en.deleteMessage }).click();
+      await expect(sent).toBeHidden();
+      await expect(
+        sender
+          .getByRole("article")
+          .filter({ hasText: message })
+          .getByRole("button", { name: en.messageActions }),
+      ).toBeFocused();
     } finally {
       await second.close();
     }
@@ -921,6 +939,11 @@ test("joins voice muted, switches microphone modes and leaves", async ({ page, b
       "aria-label",
       en.leaveVoice,
     );
+    const leave = guest.getByRole("button", { name: en.leaveVoice });
+    const wide = guest.viewportSize()!;
+    await guest.setViewportSize({ width: 320, height: 640 });
+    await expect(leave).toBeInViewport({ ratio: 1 });
+    await guest.setViewportSize(wide);
     await guest.getByRole("button", { name: en.voiceDetails }).click();
     // Stage 7 moves the switch inside the Audio settings disclosure.
     const audioSettings = guest.locator("summary").getByText("Audio settings", { exact: true });
@@ -931,7 +954,6 @@ test("joins voice muted, switches microphone modes and leaves", async ({ page, b
     await pushToTalk.press("Space");
     await expect(pushToTalk).not.toBeChecked();
     await expect(mute).toBeVisible();
-    const leave = guest.getByRole("button", { name: en.leaveVoice });
     await Promise.all([
       guest.waitForResponse(apiResponse("POST", "/api/v1/voice/leave", 200)),
       leave.click(),

@@ -10,6 +10,7 @@ import {
 import { Menu } from "@base-ui/react/menu";
 import { Ellipsis, Hash } from "lucide-react";
 import { Button } from "@yapper/ui";
+import { animate } from "./motion";
 import { avatarTone } from "./avatar";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
@@ -74,6 +75,22 @@ function topMessage(node: HTMLElement) {
 /** Older messages load by themselves when this little is left above the visible ones. */
 const loadOlderPx = 300;
 
+/** Messages missed during an interruption arrive within this time after reconnecting. */
+const catchUpMs = 2000;
+
+/** Focuses the nearest other message, or the composer, before a deleted message leaves the page. */
+function focusBeside(row: HTMLElement | null | undefined) {
+  const triggers = [
+    ...(row?.parentElement?.querySelectorAll<HTMLElement>("[data-message-menu]") ?? []),
+  ];
+  const index = triggers.findIndex((trigger) => row?.contains(trigger));
+  const next =
+    triggers[index + 1] ??
+    triggers[index - 1] ??
+    row?.closest("main")?.querySelector<HTMLElement>(".composer textarea");
+  next?.focus({ preventScroll: true });
+}
+
 /** Memoized, because speaking changes in a call redraw the workspace several times a second. */
 export const MessageHistory = memo(function MessageHistory({
   items,
@@ -82,6 +99,7 @@ export const MessageHistory = memo(function MessageHistory({
   drafts,
   archived,
   locked,
+  live,
   historyReady,
   loadingHistory,
   hasOlder,
@@ -98,6 +116,7 @@ export const MessageHistory = memo(function MessageHistory({
   drafts: Drafts;
   archived: boolean;
   locked: boolean;
+  live: boolean;
   historyReady: boolean;
   loadingHistory: boolean;
   hasOlder: boolean;
@@ -113,12 +132,21 @@ export const MessageHistory = memo(function MessageHistory({
   useEffect(() => {
     const node = history.current;
     if (!node) return;
+    // Safari selects the word under a right click before it asks for a menu, so only a
+    // selection made earlier keeps the browser's own menu.
+    let selected: string | undefined;
+    const selection = () => window.getSelection()?.toString() ?? "";
+    function press() {
+      selected = selection();
+    }
     function context(event: MouseEvent) {
       const target = event.target;
+      const kept = selected ?? selection();
+      selected = undefined;
       if (
         !(target instanceof Element) ||
         target.closest("a,button,input,textarea,img,video") ||
-        window.getSelection()?.toString()
+        kept
       )
         return;
       const trigger = target
@@ -126,17 +154,47 @@ export const MessageHistory = memo(function MessageHistory({
         ?.querySelector<HTMLButtonElement>("[data-message-menu]");
       if (!trigger) return;
       event.preventDefault();
-      trigger.click();
+      window.getSelection()?.removeAllRanges();
+      trigger.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        }),
+      );
     }
+    node.addEventListener("pointerdown", press);
     node.addEventListener("contextmenu", context);
-    return () => node.removeEventListener("contextmenu", context);
+    return () => {
+      node.removeEventListener("pointerdown", press);
+      node.removeEventListener("contextmenu", context);
+    };
   }, []);
   const followLatest = useRef(true);
   const viewHeight = useRef(0);
   const anchor = useRef({ id: "", top: 0 });
+  const liveSince = useRef(Infinity);
+  const newest = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    liveSince.current = live && historyReady ? performance.now() : Infinity;
+  }, [live, historyReady]);
   useLayoutEffect(() => {
     const node = history.current;
     if (!node) return;
+    const previous = newest.current;
+    newest.current = items.at(-1)?.id;
+    // Only a message that arrives while it is watched moves. History and catching up do not.
+    if (
+      previous &&
+      previous === items.at(-2)?.id &&
+      followLatest.current &&
+      performance.now() - liveSince.current > catchUpMs
+    )
+      animate(node.querySelector(`[data-message="${CSS.escape(newest.current ?? "")}"]`), [
+        { opacity: 0, transform: "translateY(6px)" },
+        { opacity: 1, transform: "none" },
+      ]);
     const { id, top } = anchor.current;
     if (followLatest.current) node.scrollTop = node.scrollHeight;
     else if (id) {
@@ -270,7 +328,9 @@ const MessageRow = memo(function MessageRow({
   const [error, setError] = useState<unknown>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [reactionError, setReactionError] = useState<unknown>(null);
-  const reactions = useReactions(message, actor.id, onChanged, setReactionError);
+  const row = useRef<HTMLElement>(null);
+  const reactions = useReactions(message, actor.id, row, onChanged, setReactionError);
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
   const menu = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const previousTrigger = useRef<HTMLElement | null>(null);
@@ -313,6 +373,13 @@ const MessageRow = memo(function MessageRow({
         });
       } else {
         await api.deleteMessage(message.channelId, message.id);
+        const { activeElement } = document;
+        if (activeElement === document.body || form.current?.contains(activeElement))
+          focusBeside(row.current);
+        // The row stays until the history is refreshed, and no longer has anything to confirm.
+        change(null);
+        onChanged(message.channelId);
+        return;
       }
       onChanged(message.channelId);
       cancel();
@@ -324,14 +391,21 @@ const MessageRow = memo(function MessageRow({
     }
   }
   return (
-    <article className="message-row" data-grouped={grouped} data-message={message.id}>
+    <article ref={row} className="message-row" data-grouped={grouped} data-message={message.id}>
       <span aria-hidden="true" className="person-avatar" data-tone={avatarTone(message.authorId)}>
         {message.nickname.slice(0, 1).toUpperCase()}
       </span>
       <div className="message-content">
         <header>
-          <div className="message-author">
+          <div className="message-meta">
             <strong className={grouped ? "sr-only" : undefined}>{message.nickname}</strong>
+            {own && !grouped && <span className="you-label">{t.you}</span>}
+            <time dateTime={message.createdAt}>
+              {timeFormatters[locale].format(new Date(message.createdAt))}
+            </time>
+            {message.editedAt && <small>{t.messageEdited}</small>}
+          </div>
+          <div className="message-tools">
             {staff && !own && (
               <MemberMenu
                 actor={actor}
@@ -343,6 +417,13 @@ const MessageRow = memo(function MessageRow({
                 onModerate={() => onModerate(message.authorId)}
               />
             )}
+            <ReactionPicker
+              message={message}
+              locale={locale}
+              readOnly={archived}
+              disabled={locked}
+              {...reactions}
+            />
             {(message.body || own || staff) && (
               <Menu.Root>
                 <Menu.Trigger
@@ -351,11 +432,29 @@ const MessageRow = memo(function MessageRow({
                   render={<Button size="icon" variant="ghost" />}
                   aria-label={t.messageActions}
                   title={t.messageActions}
+                  onClick={(event) =>
+                    // Only the history's own click for the right button carries a place of its own.
+                    // Assistive tools can also click by script, and those clicks carry none.
+                    setPointer(
+                      event.isTrusted || !(event.clientX || event.clientY)
+                        ? null
+                        : { x: event.clientX, y: event.clientY },
+                    )
+                  }
                 >
                   <Ellipsis size={16} aria-hidden="true" />
                 </Menu.Trigger>
                 <Menu.Portal>
-                  <Menu.Positioner sideOffset={4} align="end" className="catalog-menu-position">
+                  <Menu.Positioner
+                    anchor={
+                      pointer
+                        ? { getBoundingClientRect: () => new DOMRect(pointer.x, pointer.y) }
+                        : undefined
+                    }
+                    sideOffset={4}
+                    align={pointer ? "start" : "end"}
+                    className="catalog-menu-position"
+                  >
                     <Menu.Popup className="catalog-menu">
                       {message.body && (
                         <Menu.Item
@@ -406,18 +505,6 @@ const MessageRow = memo(function MessageRow({
               </Menu.Root>
             )}
           </div>
-          {own && !grouped && <span className="you-label">{t.you}</span>}
-          <time dateTime={message.createdAt}>
-            {timeFormatters[locale].format(new Date(message.createdAt))}
-          </time>
-          {message.editedAt && <small>{t.messageEdited}</small>}
-          <ReactionPicker
-            message={message}
-            locale={locale}
-            readOnly={archived}
-            disabled={locked}
-            {...reactions}
-          />
         </header>
         {action?.kind !== "edit" && message.body && <MessageText body={message.body} />}
         {hasFiles && <MessageAttachments files={message.attachments} locale={locale} />}

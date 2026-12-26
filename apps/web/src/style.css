@@ -94,8 +94,8 @@ h1 {
   font-weight: 550;
   cursor: pointer;
   transition:
-    background 140ms ease,
-    color 140ms ease;
+    background 100ms ease,
+    color 100ms ease;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -359,6 +359,7 @@ h1 {
   cursor: pointer;
 }
 .catalog-menu [data-highlighted] {
+  outline-offset: -2px;
   background: var(--selected);
 }
 .channel-list .channel-button {
@@ -534,11 +535,9 @@ h1 {
 .chat-workspace[data-neutral="true"] .person-avatar {
   background: var(--selected);
 }
-.chat-workspace[data-dense="true"] .message-row {
-  padding-block: 4px;
-}
-.chat-workspace[data-dense="true"] .message-content > p {
-  margin-top: 0;
+.chat-workspace[data-dense="true"] .message-history {
+  --group-gap: 4px;
+  --line-gap: 0px;
 }
 .person-avatar[data-tone="0"] {
   background: #394356;
@@ -658,7 +657,7 @@ h1 {
   margin: 12px 0 6px;
   font-weight: 500;
   font-size: clamp(20px, 2.4vw, 27px);
-  letter-spacing: -1px;
+  letter-spacing: -0.02em;
 }
 .empty-chat p {
   color: var(--muted);
@@ -666,14 +665,18 @@ h1 {
   line-height: 1.7;
 }
 .message-row {
+  position: relative;
   display: flex;
   gap: 13px;
-  padding: 10px 0;
+  margin-inline: calc(-1 * var(--gutter));
+  margin-block-start: var(--group-gap, 14px);
+  padding: var(--line-gap, 2px) var(--gutter);
 }
 .message-row[data-grouped="true"] {
-  padding-top: 0;
+  margin-block-start: 0;
 }
 .message-row[data-grouped="true"] .person-avatar {
+  height: 0;
   visibility: hidden;
 }
 .message-content {
@@ -682,19 +685,19 @@ h1 {
 }
 .message-content header {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  min-height: 24px;
+  align-items: flex-start;
+  gap: 8px;
 }
-.message-author {
+.message-meta {
   display: flex;
   align-items: center;
-  gap: 2px;
+  flex-wrap: wrap;
+  flex: 1;
+  gap: 0 8px;
   min-width: 0;
-  max-width: 100%;
+  min-height: 22px;
 }
-.message-author strong {
+.message-meta strong {
   min-width: 0;
   font-size: 13px;
   font-weight: 600;
@@ -702,18 +705,34 @@ h1 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.message-author .ui-button {
-  flex-shrink: 0;
+.message-tools {
+  display: flex;
+  flex: none;
+  /* The buttons are taller than the line, and must not push the text down. */
+  margin-block: -7px;
+  margin-inline-end: -8px;
+}
+/* A continued message starts on the line where the header would be, with its time by the avatar. */
+.message-row[data-grouped="true"] header {
+  float: inline-end;
+  margin-inline-start: 10px;
+}
+.message-row[data-grouped="true"] time {
+  position: absolute;
+  inset-inline-start: var(--gutter);
+  font-size: 10px;
+  line-height: 22px;
 }
 .message-content time,
 .you-label {
   font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .message-content > p {
   max-width: 80ch;
-  margin: 5px 0 0;
+  margin: 0;
   font-size: 14px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -731,7 +750,7 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 8px 0 0;
+  margin: 6px 0;
   padding: 0;
   list-style: none;
 }
@@ -766,10 +785,6 @@ h1 {
 .reaction-people {
   max-width: 260px;
   overflow-wrap: anywhere;
-}
-.message-content .reaction-trigger {
-  /* The button is taller than the line, and it must not push the text down. */
-  margin-block: -6px;
 }
 .reaction-panel {
   max-width: min(304px, calc(100vw - 16px));
@@ -810,22 +825,24 @@ h1 {
   min-width: 0;
 }
 @media (hover: hover) and (pointer: fine) {
-  .message-author {
-    display: contents;
+  .message-tools .ui-button {
+    width: 32px;
+    height: 32px;
+    margin-block: 2px;
   }
-  .message-author button {
-    order: 1;
-    margin-block: -6px;
+  .message-row:is(:hover, :has(:focus-visible), :has([data-popup-open])) {
+    background: color-mix(in srgb, var(--hover) 55%, transparent);
   }
-  .message-content header {
-    column-gap: 8px;
-  }
-  .message-content .reaction-trigger {
-    order: 2;
-  }
-  .message-row:not(:hover):not(:focus-within) .message-author button:not([aria-expanded="true"]),
-  .message-row:not(:hover):not(:focus-within) .reaction-trigger:not([data-popup-open]) {
+  .message-row:not(:hover, :has(:focus-visible), :has([data-popup-open])) .message-tools,
+  .message-row[data-grouped="true"]:not(:hover, :has(:focus-visible), :has([data-popup-open]))
+    time {
     opacity: 0;
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  /* Buttons of neighbouring messages must not overlap under a finger. */
+  .message-row {
+    min-height: 38px;
   }
 }
 .composer-area {
@@ -835,12 +852,12 @@ h1 {
 .composer {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 14px;
+  align-items: flex-end;
+  gap: 8px;
   background: var(--panel);
   border: 1px solid var(--control-line);
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 9px 10px;
 }
 .composer textarea {
   flex: 1;
@@ -852,7 +869,7 @@ h1 {
   font: inherit;
   font-size: 14px;
   line-height: 1.6;
-  padding: 4px;
+  padding: 7px 4px;
 }
 .composer[data-dragging="true"] {
   background: var(--selected);
@@ -860,6 +877,17 @@ h1 {
 .composer[data-dragging="true"],
 .composer:focus-within {
   border-color: var(--accent);
+}
+@supports (field-sizing: content) {
+  .composer textarea {
+    field-sizing: content;
+    max-height: 30dvh;
+  }
+}
+.composer [type="submit"]:disabled {
+  background: var(--selected);
+  color: var(--muted);
+  opacity: 1;
 }
 .composer textarea:focus-visible {
   outline: 0;
@@ -1193,6 +1221,7 @@ output.composer-hint:empty {
   font-size: 11px;
 }
 .message-action {
+  clear: both;
   display: grid;
   gap: 12px;
   max-inline-size: 34rem;
@@ -1246,6 +1275,7 @@ output.composer-hint:empty {
 .voice-dock {
   grid-area: voice;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
   border-top: 1px solid var(--line);
@@ -1495,9 +1525,11 @@ output.composer-hint:empty {
     padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
     transition: transform 230ms ease-out;
   }
-  .channels-drawer > button {
-    align-self: flex-end;
-    min-height: 44px;
+  .channels-drawer > .channels-close {
+    position: absolute;
+    inset: calc(env(safe-area-inset-top) + 6px) 8px auto auto;
+    width: 44px;
+    height: 44px;
   }
   .channels-drawer :is(.sidebar, .self-row) {
     border-inline-end: 0;
@@ -1543,8 +1575,7 @@ output.composer-hint:empty {
     min-height: 44px;
   }
   .composer {
-    gap: 8px;
-    padding: 8px 10px;
+    padding: 6px;
   }
   .invite-code {
     flex-direction: column;
@@ -1574,8 +1605,8 @@ output.composer-hint:empty {
 }
 .catalog-menu {
   transition:
-    opacity 140ms ease,
-    transform 140ms ease;
+    opacity 150ms ease-out,
+    transform 150ms ease-out;
 }
 .catalog-menu[data-starting-style],
 .catalog-menu[data-ending-style] {

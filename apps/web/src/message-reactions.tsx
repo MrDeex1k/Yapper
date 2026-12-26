@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Ellipsis, SmilePlus } from "lucide-react";
 import { Button, Popover, Tooltip } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { Message, Reaction, ReactionEmoji } from "@yapper/api";
 import choices from "@yapper/api/reactions.json";
 import { api } from "./api";
+import { animate } from "./motion";
 
 /** The first choices of the shared list are offered without opening the rest. */
 const quickChoices = 6;
@@ -24,18 +25,31 @@ function who(reaction: Reaction) {
 export function useReactions(
   message: Message,
   self: string,
+  row: RefObject<HTMLElement | null>,
   onChanged: (channel: string) => void,
   onError: (error: unknown) => void,
 ) {
   const sending = useRef(new Set<string>());
+  const added = useRef<string | null>(null);
   const isOwn = (reaction: Reaction | undefined) =>
     reaction?.participants.some((person) => person.id === self) ?? false;
+  useLayoutEffect(() => {
+    const own = message.reactions.find(({ emoji }) => emoji === added.current);
+    if (!own?.participants.some((person) => person.id === self)) return;
+    added.current = null;
+    animate(row.current?.querySelector(`[data-reaction="${CSS.escape(own.emoji)}"]`), [
+      { transform: "scale(0.8)" },
+      { transform: "scale(1.06)", offset: 0.6 },
+      { transform: "none" },
+    ]);
+  }, [message.reactions, row, self]);
   async function toggle(emoji: string) {
     if (sending.current.has(emoji)) return;
     sending.current.add(emoji);
     onError(null);
     try {
       const active = !isOwn(message.reactions.find((reaction) => reaction.emoji === emoji));
+      added.current = active ? emoji : null;
       await api.setReaction(message.channelId, message.id, {
         // The server checks the value, and every choice comes from its list.
         emoji: emoji as ReactionEmoji,
@@ -81,6 +95,7 @@ export function MessageReactions({
             <Tooltip.Trigger
               render={<Button size="sm" variant="outline" />}
               className="reaction-chip"
+              data-reaction={reaction.emoji}
               aria-label={`${nameOf(reaction.emoji, locale)}: ${who(reaction)}`}
               aria-pressed={isOwn(reaction)}
               aria-disabled={disabled}
@@ -141,7 +156,7 @@ export function ReactionPicker({
       <Popover.Portal>
         <Popover.Positioner
           side="bottom"
-          align="start"
+          align="end"
           sideOffset={4}
           collisionPadding={8}
           className="catalog-menu-position"

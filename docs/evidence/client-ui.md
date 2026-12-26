@@ -73,3 +73,14 @@ The local workspace check passed, including 64 Web tests. All 42 browser scenari
 A Polish Web capture at 320 px showed the profile row leaving a few characters for the nickname, so its controls now wrap to a second line. Archived empty channels no longer suggest writing on Apple and GPUI, and GPUI caps message text at 720 px.
 
 `cargo check` and Clippy passed for both Rust clients on Ubuntu 26.04 with Clang 21. Rust tests passed: 48 and 55, with one voice test ignored because it needs a disposable installation. The shared mobile suite passed 53 tests on the iOS simulator target. All 42 browser scenarios passed again, now covering grouping after reload and compact spacing at 320 px.
+
+### Web refinement
+
+Screenshots of a seeded community at 1280, 390 and 320 px showed three faults that the scenarios had missed. Grouped messages still spent a full line on their controls, the leave button sat outside the screen at 320 px during a call, and the message menu opened away from the pointer.
+
+- Grouped messages no longer take a header line. Their time sits in the avatar gutter, shown on hover for pointer devices and always on touch.
+- The message menu opens at the pointer. In Safari a right click on text did nothing, because Safari selects the word before it asks for a menu. Only a selection made before the click now keeps the browser's own menu.
+- After a deletion the focus moves to the neighboring message, or to the composer when none is left.
+- One new message at the live edge slides in over 190 ms. Hydration, pagination, reconnect and bursts stay still, as does everything under reduced motion.
+
+New browser assertions cover the pointer position, the focus after deletion and the leave button at 320 px. All 42 scenarios passed across Chromium, Firefox and WebKit, and `pnpm check` passed. Not verified: screen readers, physical audio, a physical phone, and motion timing beyond automated runs.

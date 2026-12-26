@@ -16,7 +16,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { ArrowRight, PanelLeft, Hash, MicOff, Server, Settings, Volume2 } from "lucide-react";
+import { ArrowRight, PanelLeft, Hash, MicOff, Server, Settings, Volume2, X } from "lucide-react";
 import { Button, Dialog, Input } from "@yapper/ui";
 import { AppearanceMenu, useAppearance } from "./appearance";
 import { avatarTone } from "./avatar";
@@ -525,7 +525,14 @@ function Conversation({
               }
             >
               <Dialog.Title className="sr-only">{t.channels}</Dialog.Title>
-              <Dialog.Close render={<Button variant="ghost" size="sm" />}>{t.close}</Dialog.Close>
+              <Dialog.Close
+                className="channels-close"
+                render={<Button variant="ghost" size="icon" />}
+                aria-label={t.close}
+                title={t.close}
+              >
+                <X size={19} aria-hidden="true" />
+              </Dialog.Close>
               {navigation}
             </Dialog.Popup>
           </Dialog.Portal>
@@ -550,6 +557,7 @@ function Conversation({
         <MessageHistory
           key={channelId}
           items={conversation.messages}
+          live={conversation.status === "connected"}
           historyReady={conversation.historyReady}
           loadingHistory={conversation.loadingHistory}
           hasOlder={conversation.hasOlder}
