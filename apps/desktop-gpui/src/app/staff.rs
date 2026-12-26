@@ -1,6 +1,6 @@
 use super::{
     Yapper,
-    appearance::{DANGER, text_length},
+    appearance::{DANGER, text_length, text_menu},
 };
 use crate::server::{Channel, Failure, MemberPage};
 use gpui::prelude::*;
@@ -368,7 +368,13 @@ impl Yapper {
                             })),
                     ),
             )
-            .child(Input::new(&self.staff_search));
+            .child({
+                let state = self.staff_search.clone();
+                Input::new(&self.staff_search).context_menu(move |menu, _, cx| {
+                    let able = state.read(cx).context_menu_capabilities();
+                    text_menu(menu, able.is_editable(), able.is_copyable(), copy)
+                })
+            });
         if let Some(roles) = &self.roles {
             body = body.child(
                 div().flex().gap(px(6.)).children(
@@ -696,7 +702,15 @@ fn name_item(
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(Input::new(&state.input).disabled(state.sending))
+                        .child({
+                            let input = state.input.clone();
+                            Input::new(&state.input)
+                                .context_menu(move |menu, _, cx| {
+                                    let able = input.read(cx).context_menu_capabilities();
+                                    text_menu(menu, able.is_editable(), able.is_copyable(), copy)
+                                })
+                                .disabled(state.sending)
+                        })
                         .children(error),
                 )
                 .confirm()

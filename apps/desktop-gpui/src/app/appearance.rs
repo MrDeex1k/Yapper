@@ -6,11 +6,27 @@ use gpui::{
 use gpui_component::{
     Theme, ThemeMode,
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    input::{Copy, Cut, Paste, SelectAll},
+    native_menu::NativeMenu,
 };
 use std::{
     borrow::Cow,
     sync::{Arc, LazyLock},
 };
+
+/// The right-click menu of a text field. The component library has no Polish labels.
+pub(super) fn text_menu(
+    menu: NativeMenu,
+    editable: bool,
+    copyable: bool,
+    copy: &crate::copy::Copy,
+) -> NativeMenu {
+    menu.menu_with_disabled(copy.cut_text, !(editable && copyable), Box::new(Cut))
+        .menu_with_disabled(copy.copy_text, !copyable, Box::new(Copy))
+        .menu_with_disabled(copy.paste_text, !editable, Box::new(Paste))
+        .separator()
+        .menu(copy.select_all_text, Box::new(SelectAll))
+}
 
 // Keep these values aligned with the desktop Web palette in apps/web/src/style.css.
 pub(super) const TEXT: u32 = 0xf1_f1_f3;

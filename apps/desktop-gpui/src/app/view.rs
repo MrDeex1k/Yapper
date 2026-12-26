@@ -4,12 +4,13 @@ use super::{
     appearance::{
         ACCENT, BACKGROUND, COMPACT_WIDTH, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE,
         MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon,
-        outline_button, status_dot, voice_button,
+        outline_button, status_dot, text_menu, voice_button,
     },
+    chat_view::message_icon_button,
     global_key::{self, GlobalKey},
 };
 use crate::{
-    copy::Language,
+    copy::{Copy, Language},
     server::{Admission, Channel, Session},
     voice::{self, Command},
 };
@@ -171,6 +172,7 @@ impl Yapper {
                         self.session_request_pending,
                         window,
                         cx,
+                        copy,
                     ))
                     .child(field(
                         copy.password,
@@ -178,6 +180,7 @@ impl Yapper {
                         self.session_request_pending,
                         window,
                         cx,
+                        copy,
                     ))
                     .children(self.render_error())
                     .child(
@@ -193,6 +196,7 @@ impl Yapper {
                             self.session_request_pending,
                             window,
                             cx,
+                            copy,
                         ))
                         .when(!installation.open_admission, |form| {
                             form.child(field(
@@ -201,6 +205,7 @@ impl Yapper {
                                 self.session_request_pending,
                                 window,
                                 cx,
+                                copy,
                             ))
                         })
                     })
@@ -266,6 +271,7 @@ impl Yapper {
                     self.session_request_pending,
                     window,
                     cx,
+                    copy,
                 ))
                 .children(self.render_error())
                 .child(
@@ -367,7 +373,7 @@ impl Yapper {
                 .flex()
                 .flex_col()
                 .child(self.topbar(admission, WorkspaceLayout::Compact, width, cx))
-                .children(self.render_error())
+                .children(self.workspace_error(width, cx))
                 .when(self.channels_open, |workspace| {
                     workspace
                         .child(self.sidebar(name, admission, WorkspaceLayout::Compact, cx))
@@ -408,7 +414,7 @@ impl Yapper {
                         .flex_1()
                         .min_w(px(0.))
                         .child(self.topbar(admission, WorkspaceLayout::Desktop, width, cx))
-                        .children(self.render_error())
+                        .children(self.workspace_error(width, cx))
                         .child(body),
                 )
         }
@@ -904,8 +910,7 @@ impl Yapper {
                                 .line_height(text_length(20.))
                                 .child(copy.unsaved),
                         )
-                    })
-                    .children(self.render_error()),
+                    }),
             )
     }
 
@@ -1334,7 +1339,35 @@ impl Yapper {
             .child(settings)
     }
 
-    pub(super) fn render_error(&self) -> Option<Div> {
+    /// Shows the error above every workspace view, aligned with the page margin.
+    fn workspace_error(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let error = self.render_error()?;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px((width * 0.03).clamp(18., 34.)))
+                .py(px(8.))
+                .child(error.flex_1().min_w(px(0.)))
+                .child(
+                    message_icon_button(
+                        "dismiss-error".to_owned(),
+                        "icons/x.svg",
+                        self.language.copy().dismiss_chat_action_error,
+                        ACCENT,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.error = None;
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+
+    fn render_error(&self) -> Option<Div> {
         self.error.map(|error| {
             div()
                 .text_size(text_length(13.))
@@ -1457,7 +1490,9 @@ pub(super) fn field(
     pending: bool,
     window: &Window,
     cx: &App,
+    copy: &'static Copy,
 ) -> impl IntoElement {
+    let menu_state = state.clone();
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()
         .flex()
@@ -1482,6 +1517,10 @@ pub(super) fn field(
                     Input::new(state)
                         .appearance(false)
                         .px(px(14.))
+                        .context_menu(move |menu, _, cx| {
+                            let able = menu_state.read(cx).context_menu_capabilities();
+                            text_menu(menu, able.is_editable(), able.is_copyable(), copy)
+                        })
                         .disabled(pending),
                 ),
         )

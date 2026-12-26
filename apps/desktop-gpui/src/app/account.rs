@@ -221,6 +221,7 @@ impl Render for PasswordForm {
                 saving,
                 window,
                 cx,
+                copy,
             ))
             .child(field(
                 copy.new_password,
@@ -228,6 +229,7 @@ impl Render for PasswordForm {
                 saving,
                 window,
                 cx,
+                copy,
             ))
             .child(hint(copy.password_hint))
             .child(field(
@@ -236,6 +238,7 @@ impl Render for PasswordForm {
                 saving,
                 window,
                 cx,
+                copy,
             ))
             .children(failure.map(|failure| {
                 div()

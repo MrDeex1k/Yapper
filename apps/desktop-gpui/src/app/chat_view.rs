@@ -3,7 +3,7 @@ use super::{
     Yapper,
     appearance::{
         ACCENT, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE, MUTED, NAVIGATION, PANEL,
-        SELECTED, icon, outline_button,
+        SELECTED, icon, outline_button, text_menu,
     },
     chat::{Chat, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
 };
@@ -195,7 +195,6 @@ impl Yapper {
                                 ),
                         )
                     })
-                    .children(self.render_error())
                     .when(!admission.credential_saved, |area| {
                         area.child(status(copy.unsaved))
                     })
@@ -338,6 +337,7 @@ impl Yapper {
             .disabled(!chat.can_submit(body))
             .on_click(cx.listener(|app, _, window, cx| app.send_chat(window, cx)));
         let app = cx.weak_entity();
+        let menu_state = self.message_input.clone();
         let field = div()
             .flex()
             .items_end()
@@ -367,6 +367,10 @@ impl Yapper {
                         .on_paste(move |item, _, cx| {
                             app.update(cx, |app, cx| app.paste_files(item, cx))
                                 .unwrap_or(false)
+                        })
+                        .context_menu(move |menu, _, cx| {
+                            let able = menu_state.read(cx).context_menu_capabilities();
+                            text_menu(menu, able.is_editable(), able.is_copyable(), copy)
                         })
                         .aria_label(copy.message_placeholder)
                         .appearance(false)
@@ -590,7 +594,14 @@ impl Yapper {
             controls,
         )
         .id(SharedString::from(format!("message-{}", message.id)))
-        .context_menu(actions)
+        // The text field opens its own menu while the message is edited.
+        .map(|row| {
+            if editing {
+                row.into_any_element()
+            } else {
+                row.context_menu(actions).into_any_element()
+            }
+        })
     }
 
     fn delete_panel(&self, message: &Message, cx: &mut Context<Self>) -> Div {

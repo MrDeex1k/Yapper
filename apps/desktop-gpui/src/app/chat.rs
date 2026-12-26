@@ -582,7 +582,9 @@ impl Yapper {
         });
         self.message_input.update(cx, |input, cx| {
             input.set_value(message.body.clone(), window, cx);
-            input.focus(window, cx);
+            use gpui_component::RopeExt as _;
+            let end = input.text().offset_to_position(input.text().len());
+            input.set_cursor_position(end, window, cx);
         });
         cx.notify();
     }
