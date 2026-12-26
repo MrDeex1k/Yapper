@@ -19,13 +19,13 @@ type Voice = ReturnType<typeof useVoice>;
 
 const compactViewport = "(max-width: 700px)";
 
-function subscribeToCompactLayout(notify: () => void) {
+export function subscribeToCompactLayout(notify: () => void) {
   const query = window.matchMedia(compactViewport);
   query.addEventListener("change", notify);
   return () => query.removeEventListener("change", notify);
 }
 
-function isCompactLayout() {
+export function isCompactLayout() {
   return window.matchMedia(compactViewport).matches;
 }
 

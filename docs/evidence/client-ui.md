@@ -43,3 +43,9 @@ Local lint, formatting, workspace type checks, 62 Web tests, Web build, three tr
 Web, Apple and Android now group copy, edit and confirmed delete in a menu, with a separate reaction control. Web preserves native link and selected-text context menus. Touch clients retain a visible trigger. GPUI still uses individual buttons. Terminal actions are unchanged.
 
 Web lint, formatting, types, 62 tests including edit focus and restoration, build and translation checks passed. Both Apple Debug builds and Android debug assembly and lint passed. The iOS simulator build also covers phase 1. Browser scenarios are running on the disposable fixture. Device gestures, focus after deletion and GPUI remain open. Next: mobile navigation.
+
+## Phase 3 — narrow navigation
+
+Web uses a modal side drawer with focus return. Android uses a Material drawer and Back. iPhone and narrow iPad windows overlay the channel list and hide the covered chat from accessibility. Wide layouts keep both columns. Explicit close controls avoid depending on a swipe.
+
+The first Chromium run used the pre-menu ingress build and failed two cases. Rebuilding the disposable installation from current sources passed all 13 Chromium scenarios, including draft preservation across Escape, nested sign-in, message actions and voice button order. Web lint, format, type checks, tests and build, iOS Simulator build, Android assembly and lint passed. Physical gestures, assistive technology and resizing during calls remain unverified. Next: consecutive message grouping.

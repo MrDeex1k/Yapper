@@ -16,8 +16,8 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { ArrowRight, ChevronDown, Hash, MicOff, Server, Settings, Volume2 } from "lucide-react";
-import { Button, Input } from "@yapper/ui";
+import { ArrowRight, PanelLeft, Hash, MicOff, Server, Settings, Volume2 } from "lucide-react";
+import { Button, Dialog, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CommunityState, CurrentUser } from "@yapper/api";
 import {
@@ -31,7 +31,7 @@ import {
 } from "./api";
 import { useConversation } from "./use-conversation";
 import { useVoice } from "./use-voice";
-import { VoicePanel } from "./voice-panel";
+import { VoicePanel, subscribeToCompactLayout, isCompactLayout } from "./voice-panel";
 import { errorText } from "./errors";
 import { MessageHistory } from "./message-history";
 import { createDrafts } from "./drafts";
@@ -398,6 +398,7 @@ function Conversation({
   const [panel, setPanel] = useState<StaffPanel | null>(null);
   const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(null);
   const [moderationTarget, setModerationTarget] = useState({ id: "", request: 0 });
+  const compact = useSyncExternalStore(subscribeToCompactLayout, isCompactLayout);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const channelToggle = useRef<HTMLButtonElement>(null);
   const channelSidebar = useRef<HTMLElement>(null);
@@ -405,19 +406,13 @@ function Conversation({
     setChannelsOpen(false);
     if (channelToggle.current?.getClientRects().length) channelToggle.current.focus();
   }, []);
-  useEffect(() => {
-    if (!channelsOpen || !channelToggle.current?.getClientRects().length) return;
-    const sidebar = channelSidebar.current;
-    const channelButton =
-      sidebar?.querySelector<HTMLElement>('[aria-current="page"]') ??
-      sidebar?.querySelector<HTMLElement>("nav button");
-    channelButton?.focus();
-    function escape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented) closeChannels();
-    }
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
-  }, [channelsOpen, closeChannels]);
+  useEffect(
+    () =>
+      subscribeToCompactLayout(() => {
+        if (!isCompactLayout()) setChannelsOpen(false);
+      }),
+    [],
+  );
   function togglePanel(next: StaffPanel) {
     closeChannels();
     setModerationTarget((target) => ({ ...target, id: "" }));
@@ -445,35 +440,8 @@ function Conversation({
     void navigate({ search: { channel: nextChannelId } });
     setError(null);
   }
-  return (
-    <div className="chat-workspace" data-channels-open={channelsOpen}>
-      <header className="topbar">
-        <Button
-          ref={channelToggle}
-          className="mobile-channels-toggle"
-          variant="ghost"
-          size="sm"
-          aria-controls="workspace-channels workspace-profile"
-          aria-label={`${t.channels}: ${channelName}`}
-          aria-expanded={channelsOpen}
-          onClick={() => {
-            if (channelsOpen) closeChannels();
-            else setChannelsOpen(true);
-          }}
-        >
-          <Hash size={18} aria-hidden="true" />
-          <span className="mobile-channel-name">{channelName}</span>
-          <ChevronDown className="mobile-channel-chevron" size={17} aria-hidden="true" />
-        </Button>
-        <div className="channel-title">
-          <Hash size={18} aria-hidden="true" />
-          <strong>{channelName}</strong>
-        </div>
-        <div className="topbar-tools">
-          <ConnectionStatus conversation={conversation} locale={locale} />
-          {language}
-        </div>
-      </header>
+  const navigation = (
+    <>
       <ConversationSidebar
         sidebarRef={channelSidebar}
         user={user}
@@ -506,6 +474,60 @@ function Conversation({
         }}
         onError={setError}
       />
+    </>
+  );
+  return (
+    <div className="chat-workspace">
+      <header className="topbar">
+        <Button
+          ref={channelToggle}
+          className="mobile-channels-toggle"
+          variant="ghost"
+          size="sm"
+          aria-haspopup="dialog"
+          aria-controls={channelsOpen ? "channels-drawer" : undefined}
+          aria-label={`${t.channels}: ${channelName}`}
+          aria-expanded={channelsOpen}
+          onClick={() => {
+            if (channelsOpen) closeChannels();
+            else setChannelsOpen(true);
+          }}
+        >
+          <PanelLeft size={19} aria-hidden="true" />
+          <span className="mobile-channel-name">{channelName}</span>
+        </Button>
+        <div className="channel-title">
+          <Hash size={18} aria-hidden="true" />
+          <strong>{channelName}</strong>
+        </div>
+        <div className="topbar-tools">
+          <ConnectionStatus conversation={conversation} locale={locale} />
+          {language}
+        </div>
+      </header>
+      {compact ? (
+        <Dialog.Root open={channelsOpen} onOpenChange={setChannelsOpen}>
+          <Dialog.Portal>
+            <Dialog.Backdrop className="channels-backdrop" />
+            <Dialog.Popup
+              className="channels-drawer"
+              id="channels-drawer"
+              finalFocus={channelToggle}
+              initialFocus={() =>
+                channelSidebar.current?.querySelector<HTMLElement>('[aria-current="page"]') ??
+                channelSidebar.current?.querySelector<HTMLElement>("nav button") ??
+                true
+              }
+            >
+              <Dialog.Title className="sr-only">{t.channels}</Dialog.Title>
+              <Dialog.Close render={<Button variant="ghost" size="sm" />}>{t.close}</Dialog.Close>
+              {navigation}
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
+      ) : (
+        navigation
+      )}
       <main className="conversation">
         {isStaff(user.participant) && (
           <StaffPanels

@@ -14,7 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,7 +39,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -274,7 +273,8 @@ private fun Entry(model: MobileModel) {
 private fun Workspace(model: MobileModel) {
     val state = model.state
     val member = state.membership ?: return
-    var drawer by rememberSaveable { mutableStateOf(false) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
     var audioPanel by rememberSaveable { mutableStateOf(false) }
     var voiceStaffTarget by remember { mutableStateOf<VoiceStaffTarget?>(null) }
     val context = LocalContext.current
@@ -286,62 +286,73 @@ private fun Workspace(model: MobileModel) {
     BoxWithConstraints(Modifier.fillMaxSize().then(if (state.voice != null) Modifier.keepScreenOn() else Modifier)) {
         val expanded = maxWidth >= 760.dp
         val sidebarWidth = (maxWidth * 0.24f).coerceIn(240.dp, 320.dp)
-        val drawerHeight = minOf(310.dp, maxHeight * 0.46f)
-        LaunchedEffect(expanded) { if (expanded) drawer = false }
-        BackHandler(enabled = !expanded && drawer) { drawer = false }
-        Row(Modifier.fillMaxSize()) {
-            if (expanded) {
-                WorkspaceChannels(model, member, Modifier.width(sidebarWidth).fillMaxHeight(),
-                    openStaffPanel = model::openStaffPanel, onChannelSelected = { focus.clearFocus() })
-                VerticalDivider(color = Line)
-            }
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                WorkspaceHeader(state, expanded, drawer) { focus.clearFocus(); drawer = !drawer }
-                val connectionProblem = state.connectionProblem
-                if (connectionProblem != null) {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(copy(connectionProblem), Modifier.weight(1f), color = Danger, fontSize = 12.sp)
-                        TextButton(onClick = model.client::reconnect, enabled = !state.busy) { Text(copy("reconnect")) }
+        LaunchedEffect(expanded) { if (expanded) drawer.close() }
+        BackHandler(enabled = !expanded && drawer.isOpen) { scope.launch { drawer.close() } }
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = !expanded,
+            drawerContent = {
+                if (!expanded) ModalDrawerSheet(
+                    modifier = Modifier.width(minOf(350.dp, maxWidth * 0.88f)),
+                    drawerContainerColor = Navigation,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(copy("channels"), Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                        TextButton(onClick = { scope.launch { drawer.close() } }) { Text(copy("close")) }
                     }
-                } else if (!state.connected) {
-                    Text(copy("connecting"), color = Muted, fontSize = 12.sp,
-                        modifier = Modifier.padding(start = 16.dp, bottom = 5.dp))
+                    WorkspaceChannels(model, member, Modifier.fillMaxSize(),
+                        openStaffPanel = model::openStaffPanel, onChannelSelected = { scope.launch { drawer.close() } })
                 }
-                HorizontalDivider(color = Line)
-                AnimatedVisibility(!expanded && drawer) {
-                    Column {
-                        WorkspaceChannels(model, member, Modifier.fillMaxWidth().heightIn(max = drawerHeight),
-                            openStaffPanel = model::openStaffPanel, onChannelSelected = { drawer = false })
-                        HorizontalDivider(color = Line)
-                    }
+            },
+        ) {
+            Row(Modifier.fillMaxSize()) {
+                if (expanded) {
+                    WorkspaceChannels(model, member, Modifier.width(sidebarWidth).fillMaxHeight(),
+                        openStaffPanel = model::openStaffPanel, onChannelSelected = { focus.clearFocus() })
+                    VerticalDivider(color = Line)
                 }
-                Chat(model, Modifier.weight(1f))
-                state.voice?.let { voice ->
-                    HorizontalDivider(color = Line)
-                    Row(Modifier.fillMaxWidth().background(Navigation).padding(horizontal = 12.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(voice.channel.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(copy(when {
-                                !voice.connected -> "connecting"
-                                voice.deafened -> "soundOff"
-                                !voice.canPublish -> "listeningOnly"
-                                voice.microphone -> "micActive"
-                                else -> "micMuted"
-                            }), color = Muted, fontSize = 12.sp)
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    WorkspaceHeader(state, expanded) { focus.clearFocus(); scope.launch { drawer.open() } }
+                    val connectionProblem = state.connectionProblem
+                    if (connectionProblem != null) {
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(copy(connectionProblem), Modifier.weight(1f), color = Danger, fontSize = 12.sp)
+                            TextButton(onClick = model.client::reconnect, enabled = !state.busy) { Text(copy("reconnect")) }
                         }
-                        IconButton(enabled = voice.connected && voice.canPublish && !voice.deafened, onClick = {
-                            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                model.toggleMic()
-                            } else if (model.prepareMicrophonePermission()) {
-                                microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                    } else if (!state.connected) {
+                        Text(copy("connecting"), color = Muted, fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 16.dp, bottom = 5.dp))
+                    }
+                    HorizontalDivider(color = Line)
+                    Chat(model, Modifier.weight(1f))
+                    state.voice?.let { voice ->
+                        HorizontalDivider(color = Line)
+                        Row(Modifier.fillMaxWidth().background(Navigation).padding(horizontal = 12.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(voice.channel.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(copy(when {
+                                    !voice.connected -> "connecting"
+                                    voice.deafened -> "soundOff"
+                                    !voice.canPublish -> "listeningOnly"
+                                    voice.microphone -> "micActive"
+                                    else -> "micMuted"
+                                }), color = Muted, fontSize = 12.sp)
                             }
-                        }) { Glyph(if (voice.microphone) R.drawable.yapper_mic else R.drawable.yapper_mic_off,
-                            color = if (voice.microphone) Accent else Foreground, label = copy(if (voice.microphone) "micOn" else "micOff")) }
-                        IconButton(onClick = model::toggleDeafen) { Glyph(R.drawable.yapper_headphones,
-                            color = if (voice.deafened) Accent else Muted, label = copy(if (voice.deafened) "undeafen" else "deafen")) }
-                        IconButton(onClick = { audioPanel = true }) { Glyph(R.drawable.yapper_sliders_horizontal, label = copy("audioSettings")) }
-                        IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, color = Danger, label = copy("leaveVoice")) }
+                            IconButton(enabled = voice.connected && voice.canPublish && !voice.deafened, onClick = {
+                                if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    model.toggleMic()
+                                } else if (model.prepareMicrophonePermission()) {
+                                    microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }) { Glyph(if (voice.microphone) R.drawable.yapper_mic else R.drawable.yapper_mic_off,
+                                color = if (voice.microphone) Accent else Foreground, label = copy(if (voice.microphone) "micOn" else "micOff")) }
+                            IconButton(onClick = model::toggleDeafen) { Glyph(R.drawable.yapper_headphones,
+                                color = if (voice.deafened) Accent else Muted, label = copy(if (voice.deafened) "undeafen" else "deafen")) }
+                            IconButton(onClick = { audioPanel = true }) { Glyph(R.drawable.yapper_sliders_horizontal, label = copy("audioSettings")) }
+                            IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, color = Danger, label = copy("leaveVoice")) }
+                        }
                     }
                 }
             }
@@ -422,7 +433,7 @@ private fun Workspace(model: MobileModel) {
 }
 
 @Composable
-private fun WorkspaceHeader(state: MobileState, expanded: Boolean, drawer: Boolean, toggleDrawer: () -> Unit) {
+private fun WorkspaceHeader(state: MobileState, expanded: Boolean, toggleDrawer: () -> Unit) {
     val navigationAction = if (expanded) Modifier else Modifier.clickable(onClick = toggleDrawer)
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).then(navigationAction).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -439,7 +450,6 @@ private fun WorkspaceHeader(state: MobileState, expanded: Boolean, drawer: Boole
         }
         Box(Modifier.size(7.dp).background(statusColor, CircleShape)
             .semantics { contentDescription = statusLabel })
-        if (!expanded) Glyph(R.drawable.yapper_chevron_down, size = 17, modifier = Modifier.rotate(if (drawer) 180f else 0f))
     }
 }
 

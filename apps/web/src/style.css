@@ -1362,8 +1362,6 @@ output.composer-hint:empty {
     --gutter: 14px;
     grid-template:
       "topbar" auto
-      "channels" auto
-      "profile" auto
       "conversation" minmax(0, 1fr)
       "voice" auto
       / minmax(0, 1fr);
@@ -1394,13 +1392,6 @@ output.composer-hint:empty {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .mobile-channel-chevron {
-    margin-inline-start: auto;
-    transition: transform 140ms ease;
-  }
-  .mobile-channels-toggle[aria-expanded="true"] .mobile-channel-chevron {
-    transform: rotate(180deg);
-  }
   .topbar .channel-title,
   .topbar-tools .locale-switch,
   .topbar-tools .connection-bar[data-state="connected"] {
@@ -1413,20 +1404,42 @@ output.composer-hint:empty {
     display: inline-flex;
     flex: none;
   }
-  .sidebar {
-    display: none;
-    max-height: 38dvh;
-    overflow: auto;
-    border-inline-end: 0;
-    border-bottom: 1px solid var(--line);
+  .channels-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    background: #0009;
+    transition: opacity 220ms ease;
   }
-  .self-row {
-    display: none;
-    border: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .chat-workspace[data-channels-open="true"] :is(.sidebar, .self-row) {
+  .channels-drawer {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 7;
     display: flex;
+    flex-direction: column;
+    width: min(88vw, 350px);
+    background: var(--navigation);
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+    transition: transform 230ms ease-out;
+  }
+  .channels-drawer > button {
+    align-self: flex-end;
+    min-height: 44px;
+  }
+  .channels-drawer :is(.sidebar, .self-row) {
+    border-inline-end: 0;
+  }
+  .channels-drawer .sidebar {
+    flex: 1;
+  }
+  .channels-drawer .self-row {
+    flex: none;
+  }
+  .channels-drawer:is([data-starting-style], [data-ending-style]) {
+    transform: translateX(-100%);
+  }
+  .channels-backdrop:is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
   }
   .voice-dock {
     border-inline-end: 0;
@@ -1453,12 +1466,8 @@ output.composer-hint:empty {
     gap: 8px;
     padding: 8px 14px;
   }
-  .sidebar-scroll {
-    flex: 0 0 auto;
-    overflow: visible;
-  }
   .channel-list .channel-button {
-    min-height: 40px;
+    min-height: 44px;
   }
   .composer {
     gap: 8px;

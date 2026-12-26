@@ -454,7 +454,10 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     await dialog.getByRole("button", { name: en.cancel }).click();
     await expect(dialog).toBeHidden();
     await expect(signIn).toBeFocused();
+    await guest.keyboard.press("Escape");
+    await expect(drawer).toBeFocused();
     await expect(draft).toHaveValue("Guest draft");
+    await drawer.click();
 
     // AUTH limits username sign-ins for the shared loopback address.
     if (browserName !== "chromium") return;

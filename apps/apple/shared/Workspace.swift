@@ -58,7 +58,7 @@ struct Workspace: View {
                     } else {
                         Button {
                             composerFocused = false
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { drawer.toggle() }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { drawer.toggle() }
                         } label: {
                             channelTitle(expanded: false)
                         }
@@ -77,13 +77,29 @@ struct Workspace: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 5)
                     }
                     Rectangle().fill(divider).frame(height: 1)
-                    if !expanded, drawer, let member = state.membership {
-                        channels(member)
-                            .frame(maxHeight: min(292, window.size.height * 0.46))
-                        Rectangle().fill(divider).frame(height: 1)
-                    }
                     Chat(composerFocused: $composerFocused)
                     if let voice = state.voice { voiceDock(voice) }
+                }
+            }
+            .allowsHitTesting(!drawer)
+            .accessibilityHidden(drawer)
+            .overlay(alignment: .leading) {
+                if !expanded, drawer, let member = state.membership {
+                    Button(action: closeDrawer) {
+                        Color.black.opacity(0.52).ignoresSafeArea()
+                    }.buttonStyle(.plain).accessibilityLabel(t("close"))
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text(t("channels")).font(.headline)
+                            Spacer()
+                            SymbolButton(symbol: "xmark", title: t("close"), action: closeDrawer)
+                                .keyboardShortcut(.cancelAction)
+                        }.padding(.horizontal, 12)
+                        channels(member)
+                    }
+                    .frame(width: min(350, window.size.width * 0.88))
+                    .background(navigation.ignoresSafeArea())
+                    .transition(.move(edge: .leading))
                 }
             }
             .onChange(of: expanded) {
@@ -93,6 +109,10 @@ struct Workspace: View {
         .sheet(isPresented: $staffPanel) { StaffSettings().environmentObject(model) }
         .accountDialogs(passwordForm: $passwordForm, signOutEverywhere: $signOutEverywhere)
         .sheet(isPresented: $audioPanel) { AudioSettings().environmentObject(model) }
+    }
+
+    private func closeDrawer() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { drawer = false }
     }
 
     private func channelTitle(expanded: Bool) -> some View {
@@ -111,10 +131,6 @@ struct Workspace: View {
                 .fill(state.connectionProblem != nil ? danger : state.connected ? .green : .yellow)
                 .frame(width: 7, height: 7)
                 .accessibilityLabel(t(state.connectionProblem ?? (state.connected ? "connected" : "connecting")))
-            if !expanded {
-                Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
-                    .rotationEffect(.degrees(drawer ? 180 : 0)).foregroundStyle(muted).accessibilityHidden(true)
-            }
         }
         .frame(minHeight: expanded ? 52 : 48)
         .padding(.horizontal, 16)
@@ -178,9 +194,7 @@ struct Workspace: View {
                     if voice { model.joinVoice(channel) }
                     else { model.client.select(channel: channel) }
                     composerFocused = false
-                    if drawer {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { drawer = false }
-                    }
+                    if drawer { closeDrawer() }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: voice ? "speaker.wave.2" : "number")
