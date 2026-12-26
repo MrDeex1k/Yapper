@@ -263,5 +263,7 @@ pub(super) fn voice_button(
     Button::new(id)
         .custom(style)
         .tooltip(label)
+        // The default side padding leaves less width than the icon needs.
+        .p_0()
         .child(icon(glyph, 17., foreground).into_any_element())
 }

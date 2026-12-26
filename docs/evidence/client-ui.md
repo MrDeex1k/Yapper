@@ -105,4 +105,14 @@ The macOS app was then checked on screen on a MacBook against the same seeded co
 - A right click on message text opened the system's text editing menu. It now opens the message menu, and dragging still selects text.
 - The accessibility label of the time used the system clock format instead of the one on screen. This also applied to iOS, whose build passed after the change but was not run again.
 
-Not verified: the new GPUI layout on screen; opening a link in a message on macOS after the right click change; tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling. New messages do not animate on native clients.
+GPUI was checked on screen on Windows at 1200 × 800 and 200% display scaling, at commit e30fafa. Grouped messages, wrapping, reactions, the message menu, compact spacing, neutral initials and their reset looked right, as did the empty channel in Polish and the voice dock layout in English. The Remote Desktop session then disconnected, so the 640 × 600 layout was not reached. The check led to three fixes, which have not been seen on screen:
+
+- In an archived channel the message menu button moved right on rows without a reaction button.
+- The voice control icons were clipped at the left and right.
+- A right click on a message opened nothing. It now opens the message menu.
+
+After these fixes, formatting and Clippy passed and 55 tests passed with one ignored, on Linux. A Windows build passed with the first two fixes only.
+
+Two differences remain: GPUI always uses the 24-hour clock, and its sidebar does not mark archived channels.
+
+Not verified: the three GPUI fixes and the 640 × 600 layout on screen, GPUI voice controls in Polish; opening a link in a message on macOS after the right click change; tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling. New messages do not animate on native clients.

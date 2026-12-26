@@ -18,7 +18,7 @@ use gpui_component::{
     Disableable, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Textarea,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use yapper_message_text::Day;
@@ -426,7 +426,7 @@ impl Yapper {
         archived: bool,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> impl IntoElement + use<> {
         let own = admission.membership.participant.id == message.author_id;
         let staff = matches!(
             admission.membership.participant.role.as_str(),
@@ -436,6 +436,57 @@ impl Yapper {
         let editing = !archived && chat.edit.as_ref().is_some_and(|edit| edit.id == message.id);
         let deleting = chat.delete_confirmation.as_ref() == Some(&message.id);
         let time = sent.map(|sent| sent.strftime("%H:%M").to_string());
+        // The button and a right click open the same menu.
+        let actions = {
+            let body = message.body.clone();
+            let id = message.id.clone();
+            let owner = cx.weak_entity();
+            let sending = chat.sending;
+            move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                if !body.is_empty() {
+                    let body = body.clone();
+                    menu = menu.item(PopupMenuItem::new(copy.copy_message).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
+                        },
+                    ));
+                }
+                if own && !archived && !sending {
+                    let id = id.clone();
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(copy.edit_message).on_click(
+                        move |_, window, cx| {
+                            let _ = owner.update(cx, |app, cx| app.edit_message(&id, window, cx));
+                        },
+                    ));
+                }
+                if (own || staff) && !sending {
+                    let id = id.clone();
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(copy.delete_message).on_click(
+                        move |_, window, cx| {
+                            let _ = owner.update(cx, |app, cx| {
+                                let Some(chat) = &app.chat else { return };
+                                if chat.sending
+                                    || !chat
+                                        .messages
+                                        .as_ref()
+                                        .is_some_and(|items| items.iter().any(|item| item.id == id))
+                                {
+                                    return;
+                                }
+                                app.cancel_edit(window, cx);
+                                if let Some(chat) = &mut app.chat {
+                                    chat.delete_confirmation = Some(id.clone());
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ));
+                }
+                menu
+            }
+        };
         let controls = div()
             .flex()
             .flex_none()
@@ -448,70 +499,24 @@ impl Yapper {
             .when(
                 !message.body.is_empty() || ((own || staff) && !chat.sending),
                 |controls| {
-                    let body = message.body.clone();
-                    let id = message.id.clone();
-                    let owner = cx.weak_entity();
-                    let sending = chat.sending;
                     controls.child(
                         message_icon_button(
-                            format!("message-actions-{id}"),
+                            format!("message-actions-{}", message.id),
                             "icons/ellipsis.svg",
                             copy.message_actions,
                             ACCENT,
                             false,
                             cx,
                         )
-                        .dropdown_menu(move |mut menu, _, _| {
-                            if !body.is_empty() {
-                                let body = body.clone();
-                                menu = menu.item(PopupMenuItem::new(copy.copy_message).on_click(
-                                    move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            body.clone(),
-                                        ));
-                                    },
-                                ));
-                            }
-                            if own && !archived && !sending {
-                                let id = id.clone();
-                                let owner = owner.clone();
-                                menu = menu.item(PopupMenuItem::new(copy.edit_message).on_click(
-                                    move |_, window, cx| {
-                                        let _ = owner.update(cx, |app, cx| {
-                                            app.edit_message(&id, window, cx)
-                                        });
-                                    },
-                                ));
-                            }
-                            if (own || staff) && !sending {
-                                let id = id.clone();
-                                let owner = owner.clone();
-                                menu = menu.item(PopupMenuItem::new(copy.delete_message).on_click(
-                                    move |_, window, cx| {
-                                        let _ = owner.update(cx, |app, cx| {
-                                            let Some(chat) = &app.chat else { return };
-                                            if chat.sending
-                                                || !chat.messages.as_ref().is_some_and(|items| {
-                                                    items.iter().any(|item| item.id == id)
-                                                })
-                                            {
-                                                return;
-                                            }
-                                            app.cancel_edit(window, cx);
-                                            if let Some(chat) = &mut app.chat {
-                                                chat.delete_confirmation = Some(id.clone());
-                                                cx.notify();
-                                            }
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
+                        .dropdown_menu(actions.clone()),
                     )
                 },
             );
-        let controls = controls.children(self.reaction_button(message, chat, archived, cx));
+        let controls = match self.reaction_button(message, chat, archived, cx) {
+            Some(button) => controls.child(button),
+            // Keeps the other controls in the same column as in rows with the button.
+            None => controls.child(div().flex_none().w(px(32.))),
+        };
         let header = (!grouped).then(|| {
             div()
                 .flex()
@@ -570,6 +575,8 @@ impl Yapper {
                 }),
             controls,
         )
+        .id(SharedString::from(format!("message-{}", message.id)))
+        .context_menu(actions)
     }
 
     fn delete_panel(&self, message: &Message, cx: &mut Context<Self>) -> Div {
