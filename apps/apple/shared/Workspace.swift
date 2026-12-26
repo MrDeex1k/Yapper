@@ -3,6 +3,14 @@ import SwiftUI
 import YapperShared
 #endif
 
+func avatarColor(_ id: String) -> Color {
+    guard let digit = id.last?.hexDigitValue else { return selectedSurface }
+    return [Color(red: 57/255, green: 67/255, blue: 86/255),
+            Color(red: 49/255, green: 80/255, blue: 75/255),
+            Color(red: 87/255, green: 65/255, blue: 57/255),
+            Color(red: 81/255, green: 62/255, blue: 80/255)][digit % 4]
+}
+
 struct SymbolButton: View {
     let symbol: String
     let title: String
@@ -425,7 +433,7 @@ struct Chat: View {
         let mayDelete = own || ["owner", "moderator"].contains(participant?.role ?? "")
         return HStack(alignment: .top, spacing: 10) {
             Text(String(message.nickname.prefix(1)).uppercased()).yapperFont(.subheadline.weight(.semibold))
-                .frame(width: 34, height: 34).background(selectedSurface, in: .circle).opacity(grouped ? 0 : 1)
+                .frame(width: 34, height: 34).background(avatarColor(message.authorId), in: .circle).opacity(grouped ? 0 : 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -455,7 +463,7 @@ struct Chat: View {
                     }
                     if message.editedAt != nil { Text(t("messageEdited")).yapperFont(.caption2).foregroundStyle(muted) }
                 }
-                if !message.body.isEmpty { Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled) }
+                if !message.body.isEmpty { Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled).frame(maxWidth: 720, alignment: .leading) }
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
                 MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
             }.frame(maxWidth: .infinity, alignment: .leading)

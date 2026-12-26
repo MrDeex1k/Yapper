@@ -96,6 +96,7 @@ internal val ControlLine = Color(0xFF5D5D65)
 internal val Foreground = Color(0xFFF1F1F3)
 internal val Muted = Color(0xFFA6A6AE)
 internal val Accent = Color(0xFFAC89FC)
+private val AvatarColors = listOf(Color(0xFF394356), Color(0xFF31504B), Color(0xFF574139), Color(0xFF513E50))
 internal val Danger = Color(0xFFFFB4B9)
 internal val LocalCopy = compositionLocalOf { "en" }
 
@@ -621,7 +622,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                     }
                     Text(copy(if (channel == null) "noChannels" else if (messages == null) "loadingHistory" else "emptyChat"),
                         fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    if (channel != null && messages != null) Text(copy("emptyChatDescription"), color = Muted, fontSize = 13.sp)
+                    if (channel != null && messages != null && !channel.archived) Text(copy("emptyChatDescription"), color = Muted, fontSize = 13.sp)
                 }
             }
         } else {
@@ -651,7 +652,8 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                             color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (grouped) Spacer(Modifier.width(34.dp)) else Box(Modifier.size(34.dp).clip(CircleShape).background(Selected), contentAlignment = Alignment.Center) {
+                            val avatar = message.authorId.lastOrNull()?.digitToIntOrNull(16)?.let { AvatarColors[it % 4] } ?: Selected
+                            if (grouped) Spacer(Modifier.width(34.dp)) else Box(Modifier.size(34.dp).clip(CircleShape).background(avatar), contentAlignment = Alignment.Center) {
                                 Text(message.nickname.take(1).uppercase(), color = Foreground, fontWeight = FontWeight.SemiBold)
                             }
                             Column(Modifier.weight(1f)) {

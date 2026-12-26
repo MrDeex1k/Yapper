@@ -379,6 +379,7 @@ impl App {
             lang,
             frame.area(),
             snapshot.membership.participant.staff(),
+            !matches!(voice.state, voice::State::Idle | voice::State::Failed(_)),
         );
         let notice = snapshot
             .notice

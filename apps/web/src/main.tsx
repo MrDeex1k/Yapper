@@ -18,6 +18,7 @@ import {
 } from "@tanstack/react-router";
 import { ArrowRight, PanelLeft, Hash, MicOff, Server, Settings, Volume2 } from "lucide-react";
 import { Button, Dialog, Input } from "@yapper/ui";
+import { avatarTone } from "./avatar";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CommunityState, CurrentUser } from "@yapper/api";
 import {
@@ -847,7 +848,9 @@ function WorkspaceProfile({
   const t = messages[locale];
   return (
     <div id="workspace-profile" className="self-row">
-      <span className="person-avatar">{user.participant.nickname.slice(0, 1).toUpperCase()}</span>
+      <span className="person-avatar" data-tone={avatarTone(user.participant.id)}>
+        {user.participant.nickname.slice(0, 1).toUpperCase()}
+      </span>
       <div>
         <strong>{user.participant.nickname}</strong>
         <small>{t[user.participant.role]}</small>

@@ -30,6 +30,14 @@ pub(super) const DANGER_SURFACE: u32 = 0x48_28_2d;
 pub(super) const SIDEBAR_WIDTH: f32 = 254.;
 pub(super) const COMPACT_WIDTH: f32 = 700.;
 
+pub(super) fn avatar_color(id: &str) -> u32 {
+    let tones = [0x39_43_56, 0x31_50_4b, 0x57_41_39, 0x51_3e_50];
+    id.chars()
+        .next_back()
+        .and_then(|c| c.to_digit(16))
+        .map_or(SELECTED, |digit| tones[digit as usize % 4])
+}
+
 const ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/arrow-right.svg",

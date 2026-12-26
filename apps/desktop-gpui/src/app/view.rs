@@ -746,7 +746,9 @@ impl Yapper {
                     .justify_center()
                     .size(px(32.))
                     .rounded_full()
-                    .bg(rgb(SELECTED))
+                    .bg(rgb(super::appearance::avatar_color(
+                        &admission.membership.participant.id,
+                    )))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(text_length(13.))
                     .child(initial),

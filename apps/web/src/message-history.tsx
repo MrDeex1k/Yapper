@@ -10,6 +10,7 @@ import {
 import { Menu } from "@base-ui/react/menu";
 import { Ellipsis, Hash } from "lucide-react";
 import { Button } from "@yapper/ui";
+import { avatarTone } from "./avatar";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
 import { api } from "./api";
@@ -191,13 +192,14 @@ export const MessageHistory = memo(function MessageHistory({
           </Button>
         </div>
       )}
+      {loadingHistory && items.length === 0 && <p className="composer-hint">{t.loadingHistory}</p>}
       {historyReady && items.length === 0 && !hasOlder && (
         <div className="empty-chat">
           <div className="empty-symbol">
             <Hash size={32} />
           </div>
           <h2>{t.emptyChat}</h2>
-          <p>{t.emptyChatDescription}</p>
+          {!archived && <p>{t.emptyChatDescription}</p>}
         </div>
       )}
       {items.map((message, index) => (
@@ -323,7 +325,7 @@ const MessageRow = memo(function MessageRow({
   }
   return (
     <article className="message-row" data-grouped={grouped} data-message={message.id}>
-      <span aria-hidden="true" className="person-avatar">
+      <span aria-hidden="true" className="person-avatar" data-tone={avatarTone(message.authorId)}>
         {message.nickname.slice(0, 1).toUpperCase()}
       </span>
       <div className="message-content">

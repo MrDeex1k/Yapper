@@ -446,6 +446,7 @@ h1 {
 .channel-people [data-speaking="true"] .status-dot,
 .voice-person[data-speaking="true"] .status-dot {
   background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 16%, transparent);
 }
 .channel-people [data-muted="true"] .status-dot,
 .voice-person[data-muted="true"] .status-dot {
@@ -516,6 +517,18 @@ h1 {
 .self-row small {
   color: var(--muted);
   font-size: 11px;
+}
+.person-avatar[data-tone="0"] {
+  background: #394356;
+}
+.person-avatar[data-tone="1"] {
+  background: #31504b;
+}
+.person-avatar[data-tone="2"] {
+  background: #574139;
+}
+.person-avatar[data-tone="3"] {
+  background: #513e50;
 }
 .person-avatar {
   width: 32px;
@@ -679,7 +692,8 @@ h1 {
   color: var(--muted);
   white-space: nowrap;
 }
-.message-content p {
+.message-content > p {
+  max-width: 80ch;
   margin: 5px 0 0;
   font-size: 14px;
   line-height: 1.6;
@@ -703,6 +717,9 @@ h1 {
   list-style: none;
 }
 .reaction-chip.ui-button {
+  transition:
+    background-color 140ms ease,
+    transform 100ms ease;
   gap: 6px;
   min-height: 28px;
   padding: 2px 9px;
@@ -715,6 +732,9 @@ h1 {
 .reaction-chip .emoji {
   font-size: 15px;
   line-height: 1.2;
+}
+.reaction-chip:not([aria-disabled="true"]):active {
+  transform: scale(0.95);
 }
 .reaction-chip[aria-pressed="true"] {
   border-color: var(--accent);

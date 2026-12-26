@@ -201,7 +201,7 @@ struct DesktopWorkspace: View {
                 Rectangle().fill(divider).frame(height: 1)
                 HStack {
                     Text(String(member.participant.nickname.prefix(1)).uppercased()).fontWeight(.semibold)
-                        .frame(width: 32, height: 32).background(selectedSurface, in: Circle())
+                        .frame(width: 32, height: 32).background(avatarColor(member.participant.id), in: Circle())
                     VStack(alignment: .leading) {
                         Text(member.participant.nickname).fontWeight(.semibold)
                         Text(t(member.participant.role)).yapperFont(.caption).foregroundStyle(muted)

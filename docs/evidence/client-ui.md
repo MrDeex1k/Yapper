@@ -55,3 +55,9 @@ The first Chromium run used the pre-menu ingress build and failed two cases. Reb
 Web, Apple and Android suppress repeated author headers and avatars for adjacent messages from the same participant up to five minutes apart on the same local day. GPUI retains a muted author on a smaller row and terminal retains the name at normal weight for scrolling context. Each client keeps independent message actions and times within its scope.
 
 63 Web tests passed, including identity, channel, midnight, invalid date, negative interval and five-minute boundary cases. Web lint, formatting, types, build and all 13 Chromium scenarios passed. Android assembly and lint and both Apple builds passed. Swift parsing passed after adjusting an accessibility label. Rustfmt ran in Linux. Rust builds, screen reader review and manual pagination checks remain open. Next: typography, avatar colors and feedback.
+
+## Phase 5 — visual hierarchy and feedback
+
+Graphical clients map the last hexadecimal digit of a participant UUID modulo four to #394356, #31504b, #574139 and #513e50. Web caps prose at 80ch, uses a send arrow, labels initial history loading and highlights speaking and reaction feedback. Apple caps long text. Android and Web avoid suggesting a post in an empty archive. GPUI now groups copy, edit and delete. The terminal omits inactive microphone and leave hints.
+
+64 Web tests, lint, formatting, types, Web build, three localization checks, both Apple builds, Android debug assembly and lint passed. Rustfmt ran. Linux compilation is in progress. Native interaction, accessibility, motion and usability reviews remain open. Next: optional local display choices.

@@ -444,61 +444,75 @@ impl Yapper {
                     .text_color(rgb(MUTED))
                     .child(sent.strftime("%H:%M").to_string())
             }))
-            .when(!message.body.is_empty(), |header| {
-                let body = message.body.clone();
-                header.child(
-                    message_icon_button(
-                        format!("message-copy-{}", message.id),
-                        "icons/copy.svg",
-                        copy.copy_message,
-                        ACCENT,
-                        false,
-                        cx,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
-                    }),
-                )
-            })
             .when(staff && !own, |header| {
                 header.child(self.moderation_button(message, cx))
             })
-            .when(own && !archived, |header| {
-                let id = message.id.clone();
-                header.child(
-                    message_icon_button(
-                        format!("message-edit-{id}"),
-                        "icons/pencil.svg",
-                        copy.edit_message,
-                        ACCENT,
-                        chat.sending,
-                        cx,
+            .when(
+                !message.body.is_empty() || ((own || staff) && !chat.sending),
+                |header| {
+                    let body = message.body.clone();
+                    let id = message.id.clone();
+                    let owner = cx.weak_entity();
+                    let sending = chat.sending;
+                    header.child(
+                        message_icon_button(
+                            format!("message-actions-{id}"),
+                            "icons/ellipsis.svg",
+                            copy.message_actions,
+                            ACCENT,
+                            false,
+                            cx,
+                        )
+                        .dropdown_menu(move |mut menu, _, _| {
+                            if !body.is_empty() {
+                                let body = body.clone();
+                                menu = menu.item(PopupMenuItem::new(copy.copy_message).on_click(
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            body.clone(),
+                                        ));
+                                    },
+                                ));
+                            }
+                            if own && !archived && !sending {
+                                let id = id.clone();
+                                let owner = owner.clone();
+                                menu = menu.item(PopupMenuItem::new(copy.edit_message).on_click(
+                                    move |_, window, cx| {
+                                        let _ = owner.update(cx, |app, cx| {
+                                            app.edit_message(&id, window, cx)
+                                        });
+                                    },
+                                ));
+                            }
+                            if (own || staff) && !sending {
+                                let id = id.clone();
+                                let owner = owner.clone();
+                                menu = menu.item(PopupMenuItem::new(copy.delete_message).on_click(
+                                    move |_, window, cx| {
+                                        let _ = owner.update(cx, |app, cx| {
+                                            let Some(chat) = &app.chat else { return };
+                                            if chat.sending
+                                                || !chat.messages.as_ref().is_some_and(|items| {
+                                                    items.iter().any(|item| item.id == id)
+                                                })
+                                            {
+                                                return;
+                                            }
+                                            app.cancel_edit(window, cx);
+                                            if let Some(chat) = &mut app.chat {
+                                                chat.delete_confirmation = Some(id.clone());
+                                                cx.notify();
+                                            }
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
                     )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.edit_message(&id, window, cx);
-                    })),
-                )
-            })
-            .when(own || staff, |header| {
-                let id = message.id.clone();
-                header.child(
-                    message_icon_button(
-                        format!("message-delete-{id}"),
-                        "icons/trash-2.svg",
-                        copy.delete_message,
-                        DANGER,
-                        chat.sending,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.cancel_edit(window, cx);
-                        if let Some(chat) = &mut app.chat {
-                            chat.delete_confirmation = Some(id.clone());
-                            cx.notify();
-                        }
-                    })),
-                )
-            });
+                },
+            );
         let header = header.children(self.reaction_button(message, chat, archived, cx));
         message_row(
             message,
@@ -779,7 +793,11 @@ fn message_row(message: &Message, grouped: bool, content: Div) -> Div {
                 .rounded_full()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(text_length(13.))
-                .when(!grouped, |avatar| avatar.bg(rgb(SELECTED)).child(initial)),
+                .when(!grouped, |avatar| {
+                    avatar
+                        .bg(rgb(super::appearance::avatar_color(&message.author_id)))
+                        .child(initial)
+                }),
         )
         .child(content)
 }
