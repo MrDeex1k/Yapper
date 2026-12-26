@@ -479,16 +479,13 @@ struct Chat: View {
             if grouped {
                 // The gutter keeps the time, so a continued message needs no line of its own for it.
                 // The day period after the space does not fit there.
-                Text((clock ?? "").prefix { !$0.isWhitespace })
-                    .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.6)
-                    .frame(width: 34)
-                    // Puts the time on the first line's baseline.
-                    #if os(iOS)
-                    .padding(.top, 4)
-                    #else
-                    .padding(.top, 2)
-                    #endif
-                    .accessibilityLabel(time ?? Text(message.nickname))
+                ZStack(alignment: .centerFirstTextBaseline) {
+                    // Puts the time on the first line's baseline at every text size.
+                    Text(verbatim: " ").yapperFont(.body).accessibilityHidden(true)
+                    Text((clock ?? "").prefix { !$0.isWhitespace })
+                        .yapperFont(.caption2).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.6)
+                        .accessibilityLabel(time ?? Text(message.nickname))
+                }.frame(width: 34)
             } else {
                 Text(String(message.nickname.prefix(1)).uppercased()).yapperFont(.subheadline.weight(.semibold))
                     .frame(width: 34, height: 34)
@@ -507,7 +504,13 @@ struct Chat: View {
                         if message.editedAt != nil { edited }
                     }
                 }
-                if !message.body.isEmpty { Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled).frame(maxWidth: 720, alignment: .leading) }
+                if !message.body.isEmpty {
+                    Text(linkedText(message.body)).yapperFont(.body).textSelection(.enabled)
+                        #if os(macOS)
+                        .overlay { SecondaryClickArea().accessibilityHidden(true) }
+                        #endif
+                        .frame(maxWidth: 720, alignment: .leading)
+                }
                 if grouped && message.editedAt != nil { edited }
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
                 MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
@@ -597,6 +600,22 @@ struct Chat: View {
 }
 
 #if os(macOS)
+/// Keeps a secondary click away from selectable text, which would open the system's text menu
+/// in place of the message's own. Every other event goes through to the text.
+private struct SecondaryClickArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { ClickView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class ClickView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent else { return nil }
+            let secondary = event.type == .rightMouseDown
+                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            return secondary ? super.hitTest(point) : nil
+        }
+    }
+}
+
 /// Dims the buttons beside a message until the pointer reaches them. They stay visible for the keyboard.
 private struct QuietControls: ViewModifier {
     @State private var hovered = false
