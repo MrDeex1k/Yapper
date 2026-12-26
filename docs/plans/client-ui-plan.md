@@ -12,6 +12,20 @@ The audit used the [desktop](../assets/yapper-web.png) and [phone](../assets/yap
 
 Follow the [product rules](../product.md), [client boundaries](../architecture.md#native-desktop-direction) and [development workflow](../development.md#required-skills-and-documentation). Keep the existing protocols, permissions, microphone policy and storage boundaries. Deliver Polish and English together, including errors, tooltips, shortcuts and accessibility labels. The terminal keeps its current feature set.
 
+## Implementation checkpoints
+
+Each phase has a pushed checkpoint. Checked boxes describe implemented work. Mixed implementation and verification tasks stay open until the remaining checks are recorded. The [evidence log](../evidence/client-ui.md) distinguishes local builds from device acceptance.
+
+| Phase | Revision  | Remaining verification or refinement                                                               |
+| ----- | --------- | -------------------------------------------------------------------------------------------------- |
+| 0     | `8b587fb` | Matched native captures and first-use observations                                                 |
+| 1     | `d86b4fe` | Physical audio, permissions, desktop scaling and long labels                                       |
+| 2     | `6a64047` | Native assistive technology and menu dismissal during role changes. GPUI menu followed in phase 5. |
+| 3     | `755084b` | Rotation, hardware keyboard, swipe behavior and split view on devices                              |
+| 4     | `450dbb8` | Pagination and removal at group boundaries in each native client                                   |
+| 5     | `e12dced` | Motion, speaker cues, typography and settings review on native devices                             |
+| 6     | `3c725b8` | Restart, invalid preferences and reset on native clients                                           |
+
 ## Work sequence
 
 Each numbered item can ship in separate client changes. Start with a small reference change, verify it, then apply the same behavior to the other clients. Keep the platform results separate. The proposed sizes, timing and grouping window are starting points for testing.
@@ -28,9 +42,9 @@ Each numbered item can ship in separate client changes. Start with a small refer
 ### 1. P0 — Make call controls predictable
 
 - [ ] Fix GPUI first. Put channel and status above the control row in the desktop sidebar. Give status priority over a long room name. Test the default 1200 × 800 window and compact 640 × 600 layout in both languages.
-- [ ] Move Web's disconnect button to the end. Use microphone, deafen, audio settings, disconnect in that order wherever available. On narrow screens retain direct microphone and disconnect access. If deafen must move into audio settings, show its current state in the dock. Keep space between settings and disconnect. Preserve push-to-talk behavior.
+- [x] Move Web's disconnect button to the end. Use microphone, deafen, audio settings, disconnect in that order wherever available. On narrow screens retain direct microphone and disconnect access. If deafen must move into audio settings, show its current state in the dock. Keep space between settings and disconnect. Preserve push-to-talk behavior.
 - [ ] Compare Apple, Android and GPUI against this order. Show active, muted, deafened, listen-only, moderator-muted, permission denied, connecting and reconnecting states using text and icons where supported. Separate the current state from the action announced by the button. Distinguish speaking from merely having a live microphone, without relying on color alone.
-- [ ] Keep macOS menu bar controls synchronized with the window. In the terminal, keep room and voice status visible in both panes and show the applicable key bindings.
+- [x] Keep macOS menu bar controls synchronized with the window. In the terminal, keep room and voice status visible in both panes and show the applicable key bindings.
 
 **Exit when** opening settings never leaves the call, status remains legible at large text sizes, and the displayed microphone state matches actual transmission. Exercise default muted entry, saved preferences, short and long reconnects around the ten-second boundary, forced mute, denied permission, room changes and supported push-to-talk modes. Verify actual audio with a second participant on physical devices.
 
@@ -44,7 +58,7 @@ Each numbered item can ship in separate client changes. Start with a small refer
 
 ### 3. P1 — Make mobile navigation easy to find
 
-- [ ] Replace the inline channel expander with a leading, labeled menu button and a side drawer on narrow Web, iPhone, iPad and Android windows. Show community, text and voice channels, unread marks, voice participants, profile and settings. Keep the active channel and call easy to identify.
+- [x] Replace the inline channel expander with a leading, labeled menu button and a side drawer on narrow Web, iPhone, iPad and Android windows. Show community, text and voice channels, unread marks, voice participants, profile and settings. Keep the active channel and call easy to identify.
 - [ ] Close on selection, backdrop, Escape or system Back. Restore focus on dismissal. Prevent interaction with the covered chat. Preserve the draft, scroll position and call. Support swipe only where it coexists with browser history and system back gestures.
 - [ ] Keep two columns on wide screens. Switch using available window width. Test Web and GPUI around 700 px and native mobile around 760 pt or dp. Preserve selection during rotation, split view and keyboard changes. Keep the existing compact GPUI layout unless its usability check identifies the same problem.
 
@@ -52,7 +66,7 @@ Each numbered item can ship in separate client changes. Start with a small refer
 
 ### 4. P1 — Group consecutive messages
 
-- [ ] Use consecutive visible messages from the same participant ID in the same channel and local calendar day. Start with a five-minute maximum gap between adjacent messages. Break at date and unread separators, system notices and pending or failed sends. Never group by nickname.
+- [x] Use consecutive visible messages from the same participant ID in the same channel and local calendar day. Start with a five-minute maximum gap between adjacent messages. Break at date and unread separators, system notices and pending or failed sends. Never group by nickname.
 - [ ] Show the avatar and author once per group. Keep each message independently addressable, with its own time available, accessible author, edit state, files, reactions and actions. Retain the full header on the first visible item when history starts mid-group.
 - [ ] Use shared examples across clients. Recompute affected neighbors after pagination, deletion, retention, reconciliation or reconnect. Preserve the scroll anchor and avoid forced scrolling when reading older messages. In the terminal, keep author context visible when scrolling and fall back to explicit names where space or focus makes grouping ambiguous.
 
@@ -70,7 +84,7 @@ Each numbered item can ship in separate client changes. Start with a small refer
 
 ### 6. P3 — Optional appearance preferences
 
-- [ ] After testing the defaults, prototype local comfortable and compact spacing and an option for neutral avatars. Retain existing system text scaling. Preview changes in a sample conversation and offer reset to defaults.
+- [x] After testing the defaults, prototype local comfortable and compact spacing and an option for neutral avatars. Retain existing system text scaling. Preview changes in a sample conversation and offer reset to defaults.
 - [ ] Store display choices locally using existing client preferences. Verify restart, invalid values and reset without touching credentials or audio settings. In the terminal, consider a compact shortcut footer instead of graphical preferences.
 
 **Exit when** defaults work without configuration and each option solves an observed usability issue. Track optional work separately from P0–P2 acceptance.

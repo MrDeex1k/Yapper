@@ -67,3 +67,9 @@ Graphical clients map the last hexadecimal digit of a participant UUID modulo fo
 Web, Apple, Android and GPUI provide compact spacing, neutral initials and a reset scoped to those choices. Changes apply to the conversation immediately. The terminal keeps its contextual footer and existing F2 bindings.
 
 The local workspace check passed, including 64 Web tests. All 42 browser scenarios passed across Chromium, Firefox and WebKit, including persistence after reload and resetting appearance. Android assembly and lint and both Apple Debug builds passed. Rustfmt passed. The first Linux build stopped because the WebRTC archive requires Clang 21 and Debian supplied 19. Retrying with Ubuntu 26.04. Next: verify Linux and record the outstanding device acceptance.
+
+### Follow-up checks
+
+A Polish Web capture at 320 px showed the profile row leaving a few characters for the nickname, so its controls now wrap to a second line. Archived empty channels no longer suggest writing on Apple and GPUI, and GPUI caps message text at 720 px.
+
+`cargo check` and Clippy passed for both Rust clients on Ubuntu 26.04 with Clang 21. Rust tests passed: 48 and 55, with one voice test ignored because it needs a disposable installation. The shared mobile suite passed 53 tests on the iOS simulator target. All 42 browser scenarios passed again, now covering grouping after reload and compact spacing at 320 px.

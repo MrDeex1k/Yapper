@@ -420,7 +420,7 @@ struct Chat: View {
             }
             Text(t(state.channel == nil ? "noChannels" : state.messages == nil ? "loadingHistory" : "emptyChat"))
                 .yapperFont(.headline)
-            if state.channel != nil && state.messages != nil {
+            if state.channel?.archived == false && state.messages != nil {
                 Text(t("emptyChatDescription")).yapperFont(.caption).foregroundStyle(muted)
             }
         }.multilineTextAlignment(.center)

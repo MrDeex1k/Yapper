@@ -220,7 +220,14 @@ impl Yapper {
         let Some(index) = index.checked_sub(HISTORY_HEADER) else {
             return item
                 .pt(px(16.))
-                .children(self.history_header(chat, cx))
+                .children(
+                    self.history_header(
+                        chat,
+                        self.selected_text(admission)
+                            .is_some_and(|channel| channel.archived),
+                        cx,
+                    ),
+                )
                 .into_any_element();
         };
         let messages = chat.messages.as_deref().unwrap_or_default();
@@ -261,7 +268,12 @@ impl Yapper {
             .into_any_element()
     }
 
-    fn history_header(&self, chat: &Chat, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn history_header(
+        &self,
+        chat: &Chat,
+        archived: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let copy = self.language.copy();
         let Some(messages) = &chat.messages else {
             return chat
@@ -297,7 +309,9 @@ impl Yapper {
                         .text_size(text_length(24.))
                         .child(copy.empty_chat),
                 )
-                .child(status(copy.empty_chat_description).mt(px(6.)))
+                .when(!archived, |empty| {
+                    empty.child(status(copy.empty_chat_description).mt(px(6.)))
+                })
                 .into_any_element()
         })
     }
@@ -526,6 +540,7 @@ impl Yapper {
                     content.child(
                         div()
                             .mt(px(5.))
+                            .max_w(px(720.))
                             .text_size(text_length(14.))
                             .line_height(text_length(22.))
                             .child(message_body(message)),

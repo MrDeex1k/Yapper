@@ -571,10 +571,26 @@ test("delivers a message between sessions and restores history after reload", as
       await expect(composer).toHaveValue("");
       await expect(sender.getByText(message, { exact: true })).toBeVisible();
       await expect(recipient.getByText(message, { exact: true })).toBeVisible();
+      const followUp = unique("Jeszcze jedno");
+      await composer.fill(followUp);
+      await composer.press("Enter");
+      const continuation = recipient.getByRole("article").filter({ hasText: followUp });
+      await expect(continuation).toHaveAttribute("data-grouped", "true");
       await recipient.reload();
       await expect(recipient.getByText(message, { exact: true })).toBeVisible();
+      await expect(continuation).toHaveAttribute("data-grouped", "true");
       await recipient.getByRole("combobox", { name: en.language }).selectOption("pl");
       await expect(recipient.getByRole("textbox", { name: pl.messagePlaceholder })).toBeVisible();
+      await recipient.setViewportSize({ width: 320, height: 640 });
+      await recipient.getByRole("button", { name: pl.channels + ": general" }).click();
+      await recipient.getByRole("button", { name: pl.appearance, exact: true }).click();
+      await expect(recipient.getByRole("checkbox", { name: pl.denseChat })).toBeVisible();
+      await recipient.getByRole("checkbox", { name: pl.denseChat }).check();
+      await recipient.keyboard.press("Escape");
+      await expect(recipient.getByRole("dialog", { name: pl.channels })).toBeVisible();
+      await recipient.keyboard.press("Escape");
+      await expect(recipient.locator(".chat-workspace")).toHaveAttribute("data-dense", "true");
+      await expect(continuation).toBeVisible();
     } finally {
       await second.close();
     }

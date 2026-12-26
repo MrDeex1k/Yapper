@@ -513,6 +513,7 @@ h1 {
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .self-row small {
   color: var(--muted);
@@ -675,9 +676,6 @@ h1 {
 .message-row[data-grouped="true"] .person-avatar {
   visibility: hidden;
 }
-.message-row[data-grouped="true"] .message-author {
-  order: 1;
-}
 .message-content {
   min-width: 0;
   flex: 1;
@@ -812,6 +810,19 @@ h1 {
   min-width: 0;
 }
 @media (hover: hover) and (pointer: fine) {
+  .message-author {
+    display: contents;
+  }
+  .message-author button {
+    order: 1;
+    margin-block: -6px;
+  }
+  .message-content header {
+    column-gap: 8px;
+  }
+  .message-content .reaction-trigger {
+    order: 2;
+  }
   .message-row:not(:hover):not(:focus-within) .message-author button:not([aria-expanded="true"]),
   .message-row:not(:hover):not(:focus-within) .reaction-trigger:not([data-popup-open]) {
     opacity: 0;
@@ -1452,7 +1463,19 @@ output.composer-hint:empty {
   }
   .mobile-workspace-language {
     display: inline-flex;
-    flex: none;
+    flex: 1;
+    order: 1;
+  }
+  .channels-drawer .self-row {
+    flex-wrap: wrap;
+  }
+  .channels-drawer .self-row > div {
+    flex: 0 0 calc(100% - 41px);
+  }
+  .channels-drawer .self-row > button {
+    order: 2;
+    width: 44px;
+    height: 44px;
   }
   .channels-backdrop {
     position: fixed;
