@@ -113,6 +113,18 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
     var microphoneOnJoin by mutableStateOf(store.readSetting("microphone-on-join") == "true")
         private set
 
+    var denseChat by mutableStateOf(store.readSetting("denseChat") == "true")
+        private set
+    var neutralAvatars by mutableStateOf(store.readSetting("neutralAvatars") == "true")
+        private set
+
+    fun changeAppearance(dense: Boolean, neutral: Boolean) {
+        denseChat = dense
+        neutralAvatars = neutral
+        store.saveSetting("denseChat", dense.toString())
+        store.saveSetting("neutralAvatars", neutral.toString())
+    }
+
     fun changeMicrophoneOnJoin(enabled: Boolean) {
         microphoneOnJoin = enabled
         store.saveSetting("microphone-on-join", enabled.toString())

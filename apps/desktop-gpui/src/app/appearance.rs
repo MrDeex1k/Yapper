@@ -6,11 +6,27 @@ use gpui::{
 use gpui_component::{
     Theme, ThemeMode,
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    input::{Copy, Cut, Paste, SelectAll},
+    native_menu::NativeMenu,
 };
 use std::{
     borrow::Cow,
     sync::{Arc, LazyLock},
 };
+
+/// The right-click menu of a text field. The component library has no Polish labels.
+pub(super) fn text_menu(
+    menu: NativeMenu,
+    editable: bool,
+    copyable: bool,
+    copy: &crate::copy::Copy,
+) -> NativeMenu {
+    menu.menu_with_disabled(copy.cut_text, !(editable && copyable), Box::new(Cut))
+        .menu_with_disabled(copy.copy_text, !copyable, Box::new(Copy))
+        .menu_with_disabled(copy.paste_text, !editable, Box::new(Paste))
+        .separator()
+        .menu(copy.select_all_text, Box::new(SelectAll))
+}
 
 // Keep these values aligned with the desktop Web palette in apps/web/src/style.css.
 pub(super) const TEXT: u32 = 0xf1_f1_f3;
@@ -29,6 +45,14 @@ pub(super) const DANGER: u32 = 0xff_b4_b9;
 pub(super) const DANGER_SURFACE: u32 = 0x48_28_2d;
 pub(super) const SIDEBAR_WIDTH: f32 = 254.;
 pub(super) const COMPACT_WIDTH: f32 = 700.;
+
+pub(super) fn avatar_color(id: &str) -> u32 {
+    let tones = [0x39_43_56, 0x31_50_4b, 0x57_41_39, 0x51_3e_50];
+    id.chars()
+        .next_back()
+        .and_then(|c| c.to_digit(16))
+        .map_or(SELECTED, |digit| tones[digit as usize % 4])
+}
 
 const ASSETS: &[(&str, &[u8])] = &[
     (
@@ -50,6 +74,10 @@ const ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/ellipsis.svg",
         include_bytes!("../../assets/icons/ellipsis.svg"),
+    ),
+    (
+        "icons/archive.svg",
+        include_bytes!("../../assets/icons/archive.svg"),
     ),
     (
         "icons/hash.svg",
@@ -255,5 +283,7 @@ pub(super) fn voice_button(
     Button::new(id)
         .custom(style)
         .tooltip(label)
+        // The default side padding leaves less width than the icon needs.
+        .p_0()
         .child(icon(glyph, 17., foreground).into_any_element())
 }

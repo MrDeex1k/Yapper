@@ -36,6 +36,12 @@
 "copy" = "Copy";
 "create" = "Create";
 "currentServer" = "Current server";
+"soundOff" = "Sound off";
+"listeningOnly" = "Listening only";
+"appearance" = "Appearance";
+"denseChat" = "Compact messages";
+"neutralAvatars" = "Neutral avatars";
+"resetAppearance" = "Reset appearance";
 "deafen" = "Deafen";
 "delete" = "Delete";
 "deleteMessage" = "Delete message";

@@ -7,8 +7,11 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { Hash, Pencil, Trash2 } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import { Ellipsis, Hash } from "lucide-react";
 import { Button } from "@yapper/ui";
+import { animate } from "./motion";
+import { avatarTone } from "./avatar";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Message } from "@yapper/api";
 import { api } from "./api";
@@ -19,6 +22,22 @@ import { MessageAttachments } from "./message-attachments";
 import { MessageReactions, ReactionPicker, useReactions } from "./message-reactions";
 import { MessageText } from "./message-text";
 import type { Drafts, Edit } from "./drafts";
+
+export function continuesGroup(
+  previous: Pick<Message, "authorId" | "createdAt" | "channelId"> | undefined,
+  current: Pick<Message, "authorId" | "createdAt" | "channelId">,
+) {
+  if (
+    !previous ||
+    previous.authorId !== current.authorId ||
+    previous.channelId !== current.channelId
+  )
+    return false;
+  const start = new Date(previous.createdAt);
+  const end = new Date(current.createdAt);
+  const gap = end.getTime() - start.getTime();
+  return gap >= 0 && gap <= 300_000 && start.toDateString() === end.toDateString();
+}
 
 const timeFormatters = {
   en: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }),
@@ -56,6 +75,22 @@ function topMessage(node: HTMLElement) {
 /** Older messages load by themselves when this little is left above the visible ones. */
 const loadOlderPx = 300;
 
+/** Messages missed during an interruption arrive within this time after reconnecting. */
+const catchUpMs = 2000;
+
+/** Focuses the nearest other message, or the composer, before a deleted message leaves the page. */
+function focusBeside(row: HTMLElement | null | undefined) {
+  const triggers = [
+    ...(row?.parentElement?.querySelectorAll<HTMLElement>("[data-message-menu]") ?? []),
+  ];
+  const index = triggers.findIndex((trigger) => row?.contains(trigger));
+  const next =
+    triggers[index + 1] ??
+    triggers[index - 1] ??
+    row?.closest("main")?.querySelector<HTMLElement>(".composer textarea");
+  next?.focus({ preventScroll: true });
+}
+
 /** Memoized, because speaking changes in a call redraw the workspace several times a second. */
 export const MessageHistory = memo(function MessageHistory({
   items,
@@ -64,6 +99,7 @@ export const MessageHistory = memo(function MessageHistory({
   drafts,
   archived,
   locked,
+  live,
   historyReady,
   loadingHistory,
   hasOlder,
@@ -80,6 +116,7 @@ export const MessageHistory = memo(function MessageHistory({
   drafts: Drafts;
   archived: boolean;
   locked: boolean;
+  live: boolean;
   historyReady: boolean;
   loadingHistory: boolean;
   hasOlder: boolean;
@@ -92,12 +129,72 @@ export const MessageHistory = memo(function MessageHistory({
 }) {
   const t = messages[locale];
   const history = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const node = history.current;
+    if (!node) return;
+    // Safari selects the word under a right click before it asks for a menu, so only a
+    // selection made earlier keeps the browser's own menu.
+    let selected: string | undefined;
+    const selection = () => window.getSelection()?.toString() ?? "";
+    function press() {
+      selected = selection();
+    }
+    function context(event: MouseEvent) {
+      const target = event.target;
+      const kept = selected ?? selection();
+      selected = undefined;
+      if (
+        !(target instanceof Element) ||
+        target.closest("a,button,input,textarea,img,video") ||
+        kept
+      )
+        return;
+      const trigger = target
+        .closest("[data-message]")
+        ?.querySelector<HTMLButtonElement>("[data-message-menu]");
+      if (!trigger) return;
+      event.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      trigger.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        }),
+      );
+    }
+    node.addEventListener("pointerdown", press);
+    node.addEventListener("contextmenu", context);
+    return () => {
+      node.removeEventListener("pointerdown", press);
+      node.removeEventListener("contextmenu", context);
+    };
+  }, []);
   const followLatest = useRef(true);
   const viewHeight = useRef(0);
   const anchor = useRef({ id: "", top: 0 });
+  const liveSince = useRef(Infinity);
+  const newest = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    liveSince.current = live && historyReady ? performance.now() : Infinity;
+  }, [live, historyReady]);
   useLayoutEffect(() => {
     const node = history.current;
     if (!node) return;
+    const previous = newest.current;
+    newest.current = items.at(-1)?.id;
+    // Only a message that arrives while it is watched moves. History and catching up do not.
+    if (
+      previous &&
+      previous === items.at(-2)?.id &&
+      followLatest.current &&
+      performance.now() - liveSince.current > catchUpMs
+    )
+      animate(node.querySelector(`[data-message="${CSS.escape(newest.current ?? "")}"]`), [
+        { opacity: 0, transform: "translateY(6px)" },
+        { opacity: 1, transform: "none" },
+      ]);
     const { id, top } = anchor.current;
     if (followLatest.current) node.scrollTop = node.scrollHeight;
     else if (id) {
@@ -153,19 +250,21 @@ export const MessageHistory = memo(function MessageHistory({
           </Button>
         </div>
       )}
+      {loadingHistory && items.length === 0 && <p className="composer-hint">{t.loadingHistory}</p>}
       {historyReady && items.length === 0 && !hasOlder && (
         <div className="empty-chat">
           <div className="empty-symbol">
             <Hash size={32} />
           </div>
           <h2>{t.emptyChat}</h2>
-          <p>{t.emptyChatDescription}</p>
+          {!archived && <p>{t.emptyChatDescription}</p>}
         </div>
       )}
       {items.map((message, index) => (
         <Fragment key={message.id}>
           {days[index] !== days[index - 1] && <p className="message-day">{days[index]}</p>}
           <MessageRow
+            grouped={continuesGroup(items[index - 1], message)}
             message={message}
             locale={locale}
             drafts={drafts}
@@ -192,6 +291,7 @@ function validEdit(body: string, mayBeEmpty: boolean) {
 }
 
 const MessageRow = memo(function MessageRow({
+  grouped,
   message,
   locale,
   drafts,
@@ -204,6 +304,7 @@ const MessageRow = memo(function MessageRow({
   onModerationError,
   onModerationNotice,
 }: {
+  grouped: boolean;
   message: Message;
   locale: Locale;
   drafts: Drafts;
@@ -225,8 +326,12 @@ const MessageRow = memo(function MessageRow({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [reactionError, setReactionError] = useState<unknown>(null);
-  const reactions = useReactions(message, actor.id, onChanged, setReactionError);
+  const row = useRef<HTMLElement>(null);
+  const reactions = useReactions(message, actor.id, row, onChanged, setReactionError);
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
+  const menu = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const previousTrigger = useRef<HTMLElement | null>(null);
   const actionKind = action?.kind;
@@ -268,6 +373,13 @@ const MessageRow = memo(function MessageRow({
         });
       } else {
         await api.deleteMessage(message.channelId, message.id);
+        const { activeElement } = document;
+        if (activeElement === document.body || form.current?.contains(activeElement))
+          focusBeside(row.current);
+        // The row stays until the history is refreshed, and no longer has anything to confirm.
+        change(null);
+        onChanged(message.channelId);
+        return;
       }
       onChanged(message.channelId);
       cancel();
@@ -279,12 +391,21 @@ const MessageRow = memo(function MessageRow({
     }
   }
   return (
-    <article className="message-row" data-message={message.id}>
-      <span className="person-avatar">{message.nickname.slice(0, 1).toUpperCase()}</span>
+    <article ref={row} className="message-row" data-grouped={grouped} data-message={message.id}>
+      <span aria-hidden="true" className="person-avatar" data-tone={avatarTone(message.authorId)}>
+        {message.nickname.slice(0, 1).toUpperCase()}
+      </span>
       <div className="message-content">
         <header>
-          <div className="message-author">
-            <strong>{message.nickname}</strong>
+          <div className="message-meta">
+            <strong className={grouped ? "sr-only" : undefined}>{message.nickname}</strong>
+            {own && !grouped && <span className="you-label">{t.you}</span>}
+            <time dateTime={message.createdAt}>
+              {timeFormatters[locale].format(new Date(message.createdAt))}
+            </time>
+            {message.editedAt && <small>{t.messageEdited}</small>}
+          </div>
+          <div className="message-tools">
             {staff && !own && (
               <MemberMenu
                 actor={actor}
@@ -296,46 +417,94 @@ const MessageRow = memo(function MessageRow({
                 onModerate={() => onModerate(message.authorId)}
               />
             )}
-            {own && !archived && (
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={t.editMessage}
-                disabled={locked || busy}
-                onClick={(e) =>
-                  open(
-                    { kind: "edit", body: message.body, bodyRevision: message.bodyRevision },
-                    e.currentTarget,
-                  )
-                }
-              >
-                <Pencil size={14} aria-hidden="true" />
-              </Button>
-            )}
-            {(own || staff) && (
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={t.deleteMessage}
-                disabled={locked || busy}
-                onClick={(e) => open({ kind: "delete" }, e.currentTarget)}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-              </Button>
+            <ReactionPicker
+              message={message}
+              locale={locale}
+              readOnly={archived}
+              disabled={locked}
+              {...reactions}
+            />
+            {(message.body || own || staff) && (
+              <Menu.Root>
+                <Menu.Trigger
+                  data-message-menu=""
+                  ref={menu}
+                  render={<Button size="icon" variant="ghost" />}
+                  aria-label={t.messageActions}
+                  title={t.messageActions}
+                  onClick={(event) =>
+                    // Only the history's own click for the right button carries a place of its own.
+                    // Assistive tools can also click by script, and those clicks carry none.
+                    setPointer(
+                      event.isTrusted || !(event.clientX || event.clientY)
+                        ? null
+                        : { x: event.clientX, y: event.clientY },
+                    )
+                  }
+                >
+                  <Ellipsis size={16} aria-hidden="true" />
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Positioner
+                    anchor={
+                      pointer
+                        ? { getBoundingClientRect: () => new DOMRect(pointer.x, pointer.y) }
+                        : undefined
+                    }
+                    sideOffset={4}
+                    align={pointer ? "start" : "end"}
+                    className="catalog-menu-position"
+                  >
+                    <Menu.Popup className="catalog-menu">
+                      {message.body && (
+                        <Menu.Item
+                          onClick={async () => {
+                            try {
+                              setCopyFailed(false);
+                              await navigator.clipboard.writeText(message.body);
+                            } catch {
+                              setCopyFailed(true);
+                            }
+                          }}
+                        >
+                          {t.copy}
+                        </Menu.Item>
+                      )}
+                      {own && !archived && (
+                        <Menu.Item
+                          disabled={locked || busy}
+                          onClick={() => {
+                            if (menu.current)
+                              open(
+                                {
+                                  kind: "edit",
+                                  body: message.body,
+                                  bodyRevision: message.bodyRevision,
+                                },
+                                menu.current,
+                              );
+                          }}
+                        >
+                          {t.editMessage}
+                        </Menu.Item>
+                      )}
+                      {(own || staff) && (
+                        <Menu.Item
+                          className="catalog-menu-danger"
+                          disabled={locked || busy}
+                          onClick={() => {
+                            if (menu.current) open({ kind: "delete" }, menu.current);
+                          }}
+                        >
+                          {t.deleteMessage}
+                        </Menu.Item>
+                      )}
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              </Menu.Root>
             )}
           </div>
-          {own && <span className="you-label">{t.you}</span>}
-          <time dateTime={message.createdAt}>
-            {timeFormatters[locale].format(new Date(message.createdAt))}
-          </time>
-          {message.editedAt && <small>{t.messageEdited}</small>}
-          <ReactionPicker
-            message={message}
-            locale={locale}
-            readOnly={archived}
-            disabled={locked}
-            {...reactions}
-          />
         </header>
         {action?.kind !== "edit" && message.body && <MessageText body={message.body} />}
         {hasFiles && <MessageAttachments files={message.attachments} locale={locale} />}
@@ -346,6 +515,11 @@ const MessageRow = memo(function MessageRow({
             disabled={archived || locked}
             {...reactions}
           />
+        )}
+        {copyFailed && (
+          <p role="alert" className="error-message">
+            {t.copyFailed}
+          </p>
         )}
         {reactionError !== null && (
           <p className="error-message" role="alert">

@@ -196,6 +196,7 @@ impl Render for FileStorageForm {
                 self.state == FormState::Saving,
                 window,
                 cx,
+                copy,
             ))
             .children(failure.map(|failure| {
                 div()

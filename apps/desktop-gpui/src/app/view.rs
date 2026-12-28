@@ -4,12 +4,13 @@ use super::{
     appearance::{
         ACCENT, BACKGROUND, COMPACT_WIDTH, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE,
         MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon,
-        outline_button, status_dot, voice_button,
+        outline_button, status_dot, text_menu, voice_button,
     },
+    chat_view::message_icon_button,
     global_key::{self, GlobalKey},
 };
 use crate::{
-    copy::Language,
+    copy::{Copy, Language},
     server::{Admission, Channel, Session},
     voice::{self, Command},
 };
@@ -171,6 +172,7 @@ impl Yapper {
                         self.session_request_pending,
                         window,
                         cx,
+                        copy,
                     ))
                     .child(field(
                         copy.password,
@@ -178,6 +180,7 @@ impl Yapper {
                         self.session_request_pending,
                         window,
                         cx,
+                        copy,
                     ))
                     .children(self.render_error())
                     .child(
@@ -193,6 +196,7 @@ impl Yapper {
                             self.session_request_pending,
                             window,
                             cx,
+                            copy,
                         ))
                         .when(!installation.open_admission, |form| {
                             form.child(field(
@@ -201,6 +205,7 @@ impl Yapper {
                                 self.session_request_pending,
                                 window,
                                 cx,
+                                copy,
                             ))
                         })
                     })
@@ -266,6 +271,7 @@ impl Yapper {
                     self.session_request_pending,
                     window,
                     cx,
+                    copy,
                 ))
                 .children(self.render_error())
                 .child(
@@ -367,7 +373,7 @@ impl Yapper {
                 .flex()
                 .flex_col()
                 .child(self.topbar(admission, WorkspaceLayout::Compact, width, cx))
-                .children(self.render_error())
+                .children(self.workspace_error(width, cx))
                 .when(self.channels_open, |workspace| {
                     workspace
                         .child(self.sidebar(name, admission, WorkspaceLayout::Compact, cx))
@@ -408,7 +414,7 @@ impl Yapper {
                         .flex_1()
                         .min_w(px(0.))
                         .child(self.topbar(admission, WorkspaceLayout::Desktop, width, cx))
-                        .children(self.render_error())
+                        .children(self.workspace_error(width, cx))
                         .child(body),
                 )
         }
@@ -746,7 +752,11 @@ impl Yapper {
                     .justify_center()
                     .size(px(32.))
                     .rounded_full()
-                    .bg(rgb(SELECTED))
+                    .bg(rgb(if self.preferences.neutral_avatars {
+                        SELECTED
+                    } else {
+                        super::appearance::avatar_color(&admission.membership.participant.id)
+                    }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(text_length(13.))
                     .child(initial),
@@ -900,8 +910,7 @@ impl Yapper {
                                 .line_height(text_length(20.))
                                 .child(copy.unsaved),
                         )
-                    })
-                    .children(self.render_error()),
+                    }),
             )
     }
 
@@ -917,14 +926,15 @@ impl Yapper {
             CallState::Joining => copy.connecting,
             CallState::Reconnecting => copy.reconnecting,
             CallState::Leaving => copy.disconnecting,
+            CallState::Connected if call.deafened => copy.sound_off,
             CallState::Connected if !call.can_publish => copy.listening_only,
-            CallState::Connected if call.deafened => copy.deafen,
             CallState::Connected if call.microphone_active => copy.microphone_on_status,
             CallState::Connected => copy.microphone_muted_status,
         };
         let summary = div()
             .flex()
-            .flex_1()
+            .when(compact, |row| row.flex_1())
+            .when(!compact, |row| row.w_full())
             .min_w(px(0.))
             .items_center()
             .gap(px(8.))
@@ -961,8 +971,9 @@ impl Yapper {
             .flex_none()
             .w_full()
             .flex()
-            .items_center()
-            .gap(px(if compact { 12. } else { 4. }))
+            .when(compact, |dock| dock.items_center())
+            .when(!compact, |dock| dock.flex_col().items_start())
+            .gap(px(if compact { 12. } else { 8. }))
             .px(px(12.))
             .py(px(9.))
             .bg(rgb(NAVIGATION))
@@ -1187,6 +1198,8 @@ impl Yapper {
     fn display_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let copy = self.language.copy();
         let current_size = self.preferences.message_size();
+        let dense = self.preferences.dense_chat;
+        let neutral = self.preferences.neutral_avatars;
         let message_notifications = self.preferences.message_notifications;
         let owner = cx.entity().downgrade();
         let settings = outline_button("display-settings", cx)
@@ -1194,7 +1207,44 @@ impl Yapper {
             .child(icon("icons/sliders-horizontal.svg", 16., TEXT).into_any_element())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let app = owner.clone();
+                let density = owner.clone();
+                let colors = owner.clone();
+                let reset = owner.clone();
                 let menu = menu
+                    .item(PopupMenuItem::new(copy.dense_chat).checked(dense).on_click(
+                        move |_, _, cx| {
+                            let _ = density.update(cx, |app, cx| {
+                                app.preferences.dense_chat = !app.preferences.dense_chat;
+                                app.preferences.save();
+                                app.remeasure_history();
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new(copy.neutral_avatars)
+                            .checked(neutral)
+                            .on_click(move |_, _, cx| {
+                                let _ = colors.update(cx, |app, cx| {
+                                    app.preferences.neutral_avatars =
+                                        !app.preferences.neutral_avatars;
+                                    app.preferences.save();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(copy.reset_appearance).on_click(move |_, _, cx| {
+                            let _ = reset.update(cx, |app, cx| {
+                                app.preferences.neutral_avatars = false;
+                                app.preferences.dense_chat = false;
+                                app.preferences.save();
+                                app.remeasure_history();
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .separator()
                     .item(
                         PopupMenuItem::new(copy.message_notifications)
                             .checked(message_notifications)
@@ -1268,6 +1318,13 @@ impl Yapper {
                                                 cx,
                                             );
                                         });
+                                        app.staff_search.update(cx, |input, cx| {
+                                            input.set_placeholder(
+                                                language.copy().search_roles,
+                                                window,
+                                                cx,
+                                            );
+                                        });
                                         cx.notify();
                                     });
                                 }),
@@ -1289,7 +1346,35 @@ impl Yapper {
             .child(settings)
     }
 
-    pub(super) fn render_error(&self) -> Option<Div> {
+    /// Shows the error above every workspace view, aligned with the page margin.
+    fn workspace_error(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let error = self.render_error()?;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px((width * 0.03).clamp(18., 34.)))
+                .py(px(8.))
+                .child(error.flex_1().min_w(px(0.)))
+                .child(
+                    message_icon_button(
+                        "dismiss-error".to_owned(),
+                        "icons/x.svg",
+                        self.language.copy().dismiss_chat_action_error,
+                        ACCENT,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.error = None;
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+
+    fn render_error(&self) -> Option<Div> {
         self.error.map(|error| {
             div()
                 .text_size(text_length(13.))
@@ -1412,7 +1497,9 @@ pub(super) fn field(
     pending: bool,
     window: &Window,
     cx: &App,
+    copy: &'static Copy,
 ) -> impl IntoElement {
+    let menu_state = state.clone();
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()
         .flex()
@@ -1436,7 +1523,12 @@ pub(super) fn field(
                 .child(
                     Input::new(state)
                         .appearance(false)
+                        .min_h_full()
                         .px(px(14.))
+                        .context_menu(move |menu, _, cx| {
+                            let able = menu_state.read(cx).context_menu_capabilities();
+                            text_menu(menu, able.is_editable(), able.is_copyable(), copy)
+                        })
                         .disabled(pending),
                 ),
         )

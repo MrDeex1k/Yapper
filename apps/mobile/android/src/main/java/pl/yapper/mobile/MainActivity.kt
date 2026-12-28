@@ -14,7 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,7 +39,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -84,7 +83,9 @@ import yapper.voiceStaffActions
 import yapper.StaffPage
 import java.time.Instant
 import java.time.ZoneId
+import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
 import java.time.format.FormatStyle
 import java.util.Locale
 
@@ -97,6 +98,7 @@ internal val ControlLine = Color(0xFF5D5D65)
 internal val Foreground = Color(0xFFF1F1F3)
 internal val Muted = Color(0xFFA6A6AE)
 internal val Accent = Color(0xFFAC89FC)
+private val AvatarColors = listOf(Color(0xFF394356), Color(0xFF31504B), Color(0xFF574139), Color(0xFF513E50))
 internal val Danger = Color(0xFFFFB4B9)
 internal val LocalCopy = compositionLocalOf { "en" }
 
@@ -274,7 +276,8 @@ private fun Entry(model: MobileModel) {
 private fun Workspace(model: MobileModel) {
     val state = model.state
     val member = state.membership ?: return
-    var drawer by rememberSaveable { mutableStateOf(false) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
     var audioPanel by rememberSaveable { mutableStateOf(false) }
     var voiceStaffTarget by remember { mutableStateOf<VoiceStaffTarget?>(null) }
     val context = LocalContext.current
@@ -286,57 +289,73 @@ private fun Workspace(model: MobileModel) {
     BoxWithConstraints(Modifier.fillMaxSize().then(if (state.voice != null) Modifier.keepScreenOn() else Modifier)) {
         val expanded = maxWidth >= 760.dp
         val sidebarWidth = (maxWidth * 0.24f).coerceIn(240.dp, 320.dp)
-        val drawerHeight = minOf(310.dp, maxHeight * 0.46f)
-        LaunchedEffect(expanded) { if (expanded) drawer = false }
-        BackHandler(enabled = !expanded && drawer) { drawer = false }
-        Row(Modifier.fillMaxSize()) {
-            if (expanded) {
-                WorkspaceChannels(model, member, Modifier.width(sidebarWidth).fillMaxHeight(),
-                    openStaffPanel = model::openStaffPanel, onChannelSelected = { focus.clearFocus() })
-                VerticalDivider(color = Line)
-            }
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                WorkspaceHeader(state, expanded, drawer) { focus.clearFocus(); drawer = !drawer }
-                val connectionProblem = state.connectionProblem
-                if (connectionProblem != null) {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(copy(connectionProblem), Modifier.weight(1f), color = Danger, fontSize = 12.sp)
-                        TextButton(onClick = model.client::reconnect, enabled = !state.busy) { Text(copy("reconnect")) }
+        LaunchedEffect(expanded) { if (expanded) drawer.close() }
+        BackHandler(enabled = !expanded && drawer.isOpen) { scope.launch { drawer.close() } }
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = !expanded,
+            drawerContent = {
+                if (!expanded) ModalDrawerSheet(
+                    modifier = Modifier.width(minOf(350.dp, maxWidth * 0.88f)),
+                    drawerContainerColor = Navigation,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(copy("channels"), Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                        TextButton(onClick = { scope.launch { drawer.close() } }) { Text(copy("close")) }
                     }
-                } else if (!state.connected) {
-                    Text(copy("connecting"), color = Muted, fontSize = 12.sp,
-                        modifier = Modifier.padding(start = 16.dp, bottom = 5.dp))
+                    WorkspaceChannels(model, member, Modifier.fillMaxSize(),
+                        openStaffPanel = model::openStaffPanel, onChannelSelected = { scope.launch { drawer.close() } })
                 }
-                HorizontalDivider(color = Line)
-                AnimatedVisibility(!expanded && drawer) {
-                    Column {
-                        WorkspaceChannels(model, member, Modifier.fillMaxWidth().heightIn(max = drawerHeight),
-                            openStaffPanel = model::openStaffPanel, onChannelSelected = { drawer = false })
-                        HorizontalDivider(color = Line)
-                    }
+            },
+        ) {
+            Row(Modifier.fillMaxSize()) {
+                if (expanded) {
+                    WorkspaceChannels(model, member, Modifier.width(sidebarWidth).fillMaxHeight(),
+                        openStaffPanel = model::openStaffPanel, onChannelSelected = { focus.clearFocus() })
+                    VerticalDivider(color = Line)
                 }
-                Chat(model, Modifier.weight(1f))
-                state.voice?.let { voice ->
-                    HorizontalDivider(color = Line)
-                    Row(Modifier.fillMaxWidth().background(Navigation).padding(horizontal = 12.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(voice.channel.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(copy(if (!voice.connected) "connecting" else if (voice.microphone) "micActive" else "micMuted"),
-                                color = Muted, fontSize = 12.sp, maxLines = 1)
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    WorkspaceHeader(state, expanded) { focus.clearFocus(); scope.launch { drawer.open() } }
+                    val connectionProblem = state.connectionProblem
+                    if (connectionProblem != null) {
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(copy(connectionProblem), Modifier.weight(1f), color = Danger, fontSize = 12.sp)
+                            TextButton(onClick = model.client::reconnect, enabled = !state.busy) { Text(copy("reconnect")) }
                         }
-                        IconButton(enabled = voice.connected && voice.canPublish && !voice.deafened, onClick = {
-                            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                model.toggleMic()
-                            } else if (model.prepareMicrophonePermission()) {
-                                microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                    } else if (!state.connected) {
+                        Text(copy("connecting"), color = Muted, fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 16.dp, bottom = 5.dp))
+                    }
+                    HorizontalDivider(color = Line)
+                    Chat(model, Modifier.weight(1f))
+                    state.voice?.let { voice ->
+                        HorizontalDivider(color = Line)
+                        Row(Modifier.fillMaxWidth().background(Navigation).padding(horizontal = 12.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(voice.channel.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(copy(when {
+                                    !voice.connected -> "connecting"
+                                    voice.deafened -> "soundOff"
+                                    !voice.canPublish -> "listeningOnly"
+                                    voice.microphone -> "micActive"
+                                    else -> "micMuted"
+                                }), color = Muted, fontSize = 12.sp)
                             }
-                        }) { Glyph(if (voice.microphone) R.drawable.yapper_mic else R.drawable.yapper_mic_off,
-                            color = if (voice.microphone) Accent else Foreground, label = copy(if (voice.microphone) "micOn" else "micOff")) }
-                        IconButton(onClick = model::toggleDeafen) { Glyph(R.drawable.yapper_headphones,
-                            color = if (voice.deafened) Accent else Muted, label = copy(if (voice.deafened) "undeafen" else "deafen")) }
-                        IconButton(onClick = { audioPanel = true }) { Glyph(R.drawable.yapper_sliders_horizontal, label = copy("audioSettings")) }
-                        IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, color = Danger, label = copy("leaveVoice")) }
+                            IconButton(enabled = voice.connected && voice.canPublish && !voice.deafened, onClick = {
+                                if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    model.toggleMic()
+                                } else if (model.prepareMicrophonePermission()) {
+                                    microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }) { Glyph(if (voice.microphone) R.drawable.yapper_mic else R.drawable.yapper_mic_off,
+                                color = if (voice.microphone) Accent else Foreground, label = copy(if (voice.microphone) "micOn" else "micOff")) }
+                            IconButton(onClick = model::toggleDeafen) { Glyph(R.drawable.yapper_headphones,
+                                color = if (voice.deafened) Accent else Muted, label = copy(if (voice.deafened) "undeafen" else "deafen")) }
+                            IconButton(onClick = { audioPanel = true }) { Glyph(R.drawable.yapper_sliders_horizontal, label = copy("audioSettings")) }
+                            IconButton(onClick = model::leaveVoice) { Glyph(R.drawable.yapper_phone_off, color = Danger, label = copy("leaveVoice")) }
+                        }
                     }
                 }
             }
@@ -417,7 +436,7 @@ private fun Workspace(model: MobileModel) {
 }
 
 @Composable
-private fun WorkspaceHeader(state: MobileState, expanded: Boolean, drawer: Boolean, toggleDrawer: () -> Unit) {
+private fun WorkspaceHeader(state: MobileState, expanded: Boolean, toggleDrawer: () -> Unit) {
     val navigationAction = if (expanded) Modifier else Modifier.clickable(onClick = toggleDrawer)
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).then(navigationAction).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -434,7 +453,6 @@ private fun WorkspaceHeader(state: MobileState, expanded: Boolean, drawer: Boole
         }
         Box(Modifier.size(7.dp).background(statusColor, CircleShape)
             .semantics { contentDescription = statusLabel })
-        if (!expanded) Glyph(R.drawable.yapper_chevron_down, size = 17, modifier = Modifier.rotate(if (drawer) 180f else 0f))
     }
 }
 
@@ -462,6 +480,15 @@ private fun WorkspaceChannels(
                         Glyph(R.drawable.yapper_sliders_horizontal, label = copy("preferences"))
                     }
                     DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+                        DropdownMenuItem(text = { Text(copy("denseChat")) },
+                            trailingIcon = { Checkbox(checked = model.denseChat, onCheckedChange = null) },
+                            onClick = { model.changeAppearance(!model.denseChat, model.neutralAvatars) })
+                        DropdownMenuItem(text = { Text(copy("neutralAvatars")) },
+                            trailingIcon = { Checkbox(checked = model.neutralAvatars, onCheckedChange = null) },
+                            onClick = { model.changeAppearance(model.denseChat, !model.neutralAvatars) })
+                        DropdownMenuItem(text = { Text(copy("resetAppearance")) },
+                            enabled = model.denseChat || model.neutralAvatars, onClick = { model.changeAppearance(false, false) })
+                        HorizontalDivider(color = Line)
                         if (member.participant.role in setOf("owner", "moderator")) {
                             DropdownMenuItem(text = { Text(copy("admissionSettings")) }, onClick = { options = false; openStaffPanel() })
                         }
@@ -558,8 +585,16 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         previousLatest = latest
     }
     val actionsAllowed = !state.busy && state.connectionProblem == null
+    val context = LocalContext.current
     val times = remember(model.locale) {
         DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+            .withLocale(Locale.forLanguageTag(model.locale)).withZone(ZoneId.systemDefault())
+    }
+    val shortTimes = remember(model.locale) {
+        val pattern = DateTimeFormatterBuilder.getLocalizedDateTimePattern(
+            null, FormatStyle.SHORT, IsoChronology.INSTANCE, Locale.forLanguageTag(model.locale),
+        )
+        DateTimeFormatter.ofPattern(if ('H' in pattern) "HH:mm" else "h:mm")
             .withLocale(Locale.forLanguageTag(model.locale)).withZone(ZoneId.systemDefault())
     }
     val days = remember(model.locale) {
@@ -573,8 +608,8 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             list.canScrollBackward && (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) >= layout.totalItemsCount - 5
         }.collect { nearOldest -> if (nearOldest) model.client.loadOlder() }
     }
-    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val actionsLabel = copy("actions")
     val copyLabel = copy("copyMessage")
     val copiedLabel = copy("messageCopied")
     fun copyMessage(message: Message) {
@@ -605,7 +640,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                     }
                     Text(copy(if (channel == null) "noChannels" else if (messages == null) "loadingHistory" else "emptyChat"),
                         fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    if (channel != null && messages != null) Text(copy("emptyChatDescription"), color = Muted, fontSize = 13.sp)
+                    if (channel != null && messages != null && !channel.archived) Text(copy("emptyChatDescription"), color = Muted, fontSize = 13.sp)
                 }
             }
         } else {
@@ -614,49 +649,90 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                 val newestFirst = messages.asReversed()
                 itemsIndexed(newestFirst, key = { _, message -> message.id }) { index, message ->
                     // Each day starts with its date, in the reader's time zone.
-                    val older = newestFirst.getOrNull(index + 1)?.createdAt
+                    val previous = newestFirst.getOrNull(index + 1)
+                    val older = previous?.createdAt
                     val day = remember(message.createdAt, older, days) {
                         days.dayOf(message.createdAt)?.takeIf { it != older?.let(days::dayOf) }
                     }
+                    val grouped = previous?.authorId == message.authorId && day == null && older != null &&
+                        remember(older, message.createdAt) {
+                            runCatching {
+                                val start = Instant.parse(older)
+                                val end = Instant.parse(message.createdAt)
+                                end >= start && end <= start.plusSeconds(300)
+                            }.getOrDefault(false)
+                        }
                     val own = message.authorId == me?.id
+                    var actionsOpen by remember { mutableStateOf(false) }
                     val mayDelete = own || me?.role in setOf("owner", "moderator")
                     Column {
                         if (day != null) Text(day, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).semantics { heading() },
                             color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (model.denseChat) 1.dp else 5.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(34.dp).clip(CircleShape).background(Selected), contentAlignment = Alignment.Center) {
+                            val avatar = message.authorId.lastOrNull()?.digitToIntOrNull(16)?.let { AvatarColors[it % 4] } ?: Selected
+                            val time = remember(message.createdAt, times) {
+                                runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
+                            }
+                            // The gutter keeps the time, so a continued message needs no line of its own for it.
+                            if (grouped) Text(remember(message.createdAt, shortTimes) {
+                                runCatching { shortTimes.format(Instant.parse(message.createdAt)) }.getOrDefault("")
+                            }, Modifier.width(34.dp).padding(top = 4.dp).semantics { contentDescription = "${message.nickname} $time" },
+                                color = Muted, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                            else Box(Modifier.size(34.dp).clip(CircleShape).background(if (model.neutralAvatars) Selected else avatar), contentAlignment = Alignment.Center) {
                                 Text(message.nickname.take(1).uppercase(), color = Foreground, fontWeight = FontWeight.SemiBold)
                             }
                             Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                if (!grouped) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                     Text(message.nickname, Modifier.weight(1f, fill = false), fontSize = 13.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                                    if (own && !channel.archived) IconButton(enabled = actionsAllowed, onClick = { model.openMessageEdit(message) }, modifier = Modifier.size(44.dp)) {
-                                        Glyph(R.drawable.yapper_pencil, label = copy("editMessage"), size = 16)
-                                    }
-                                    if (mayDelete) IconButton(enabled = actionsAllowed, onClick = { delete = message }, modifier = Modifier.size(44.dp)) {
-                                        Glyph(R.drawable.yapper_trash_2, label = copy("deleteMessage"), size = 16)
-                                    }
-                                    if (!channel.archived || message.reactions.isNotEmpty()) IconButton(enabled = channel.archived || state.connectionProblem == null,
-                                        onClick = { reacting = message.id }, modifier = Modifier.size(44.dp)) {
-                                        Glyph(R.drawable.yapper_smile_plus, label = copy(if (channel.archived) "whoReacted" else "addReaction"), size = 16)
-                                    }
-                                    val time = remember(message.createdAt, times) {
-                                        runCatching { times.format(Instant.parse(message.createdAt)) }.getOrNull()
-                                    }
-                                    if (time != null) Text(time, color = Muted, fontSize = 11.sp, maxLines = 1)
+                                    if (time != null) Text(time, modifier = Modifier.semantics { contentDescription = "${message.nickname} $time" }, color = Muted, fontSize = 11.sp, maxLines = 1)
                                     if (message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 }
                                 if (message.body.isNotEmpty()) Text(remember(message.body) { linkedText(message.body) }, Modifier.fillMaxWidth()
-                                    .pointerInput(message) { detectTapGestures(onLongPress = { copyMessage(message) }) }
-                                    .semantics { onLongClick(copyLabel) { copyMessage(message); true } },
+                                    .pointerInput(message) { detectTapGestures(onLongPress = { actionsOpen = true }) }
+                                    .semantics { onLongClick(actionsLabel) { actionsOpen = true; true } },
                                     color = Foreground, fontSize = 15.sp)
+                                if (grouped && message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 message.attachments.forEach { file ->
                                     MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })
                                 }
                                 MessageReactions(message, me?.id, readOnly = channel.archived, enabled = state.connectionProblem == null,
-                                    toggle = { model.client.toggleReaction(message, it) }, showPeople = { reacting = message.id })
+                                    toggle = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                        model.client.toggleReaction(message, it)
+                                    }, showPeople = { reacting = message.id })
+                            }
+                            val mayReact = !channel.archived || message.reactions.isNotEmpty()
+                            if (mayDelete || message.body.isNotEmpty() || mayReact) Box {
+                                // The button keeps its full size for a finger without making a one-line message taller.
+                                IconButton(onClick = { actionsOpen = true }, modifier = Modifier.size(24.dp, 22.dp).requiredSize(44.dp)) {
+                                    Glyph(R.drawable.yapper_ellipsis_vertical, label = actionsLabel, size = 18, color = Muted)
+                                }
+                                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                    if (mayReact) DropdownMenuItem(enabled = channel.archived || state.connectionProblem == null,
+                                        leadingIcon = { Glyph(R.drawable.yapper_smile_plus) },
+                                        text = { Text(copy(if (channel.archived) "whoReacted" else "addReaction")) }, onClick = {
+                                            actionsOpen = false
+                                            reacting = message.id
+                                        })
+                                    if (message.body.isNotEmpty()) DropdownMenuItem(
+                                        leadingIcon = { Glyph(R.drawable.yapper_copy) }, text = { Text(copyLabel) }, onClick = {
+                                            actionsOpen = false
+                                            copyMessage(message)
+                                        })
+                                    if (own && !channel.archived) DropdownMenuItem(enabled = actionsAllowed,
+                                        leadingIcon = { Glyph(R.drawable.yapper_pencil) }, text = { Text(copy("editMessage")) }, onClick = {
+                                            actionsOpen = false
+                                            model.openMessageEdit(message)
+                                        })
+                                    if (mayDelete) DropdownMenuItem(enabled = actionsAllowed,
+                                        leadingIcon = { Glyph(R.drawable.yapper_trash_2, color = Danger) },
+                                        text = { Text(copy("deleteMessage"), color = Danger) }, onClick = {
+                                            actionsOpen = false
+                                            delete = message
+                                        })
+                                }
                             }
                         }
                     }

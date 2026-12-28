@@ -192,18 +192,29 @@ impl Yapper {
         let invitation = cx.new(|cx| InputState::new(window, cx).masked(true));
         let username = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        cx.subscribe_in(&password, window, |app, _, event, window, cx| {
-            if matches!(
-                event,
-                InputEvent::PressEnter {
-                    secondary: false,
-                    ..
+        // Enter does what the button below the field does.
+        type Submit = fn(&mut Yapper, &mut Window, &mut Context<Yapper>);
+        for (input, submit) in [
+            (&address, Self::connect as Submit),
+            (&nickname, Self::admit),
+            (&invitation, Self::admit),
+            (&username, Self::sign_in),
+            (&password, Self::sign_in),
+        ] {
+            cx.subscribe_in(input, window, move |app, _, event, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        ..
+                    }
+                ) && !app.session_request_pending
+                {
+                    submit(app, window, cx);
                 }
-            ) {
-                app.sign_in(window, cx);
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
         let message_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 6)

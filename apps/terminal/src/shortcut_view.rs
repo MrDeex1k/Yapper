@@ -25,11 +25,13 @@ pub(crate) fn footer(
     lang: Language,
     area: Rect,
     staff: bool,
+    in_call: bool,
 ) -> Vec<Line<'static>> {
     let settings = ("F2".to_owned(), lang.label(Label::Shortcuts));
     let mut entries: Vec<_> = Shortcut::ALL
         .into_iter()
         .filter(|action| staff || *action != Shortcut::Staff)
+        .filter(|action| in_call || !matches!(action, Shortcut::Microphone | Shortcut::Leave))
         .map(|action| (shortcuts.key(action).to_string(), lang.shortcut(action)))
         .collect();
     entries.push(settings.clone());

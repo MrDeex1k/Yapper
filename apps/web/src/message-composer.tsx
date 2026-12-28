@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
   type FormEvent,
 } from "react";
-import { File, Paperclip, RotateCw, Send, X } from "lucide-react";
+import { ArrowRight, File, Paperclip, RotateCw, X } from "lucide-react";
 import { Button } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { Message } from "@yapper/api";
@@ -206,7 +206,7 @@ export function MessageComposer({
           disabled={!canSend}
           aria-label={sending ? t.sending : pending ? t.retrySend : t.send}
         >
-          <Send size={19} />
+          <ArrowRight size={19} />
         </Button>
       </form>
     </>

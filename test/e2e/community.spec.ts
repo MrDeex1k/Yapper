@@ -454,7 +454,10 @@ test("opens staff sign-in for guests and verifies a newly provisioned moderator 
     await dialog.getByRole("button", { name: en.cancel }).click();
     await expect(dialog).toBeHidden();
     await expect(signIn).toBeFocused();
+    await guest.keyboard.press("Escape");
+    await expect(drawer).toBeFocused();
     await expect(draft).toHaveValue("Guest draft");
+    await drawer.click();
 
     // AUTH limits username sign-ins for the shared loopback address.
     if (browserName !== "chromium") return;
@@ -568,10 +571,44 @@ test("delivers a message between sessions and restores history after reload", as
       await expect(composer).toHaveValue("");
       await expect(sender.getByText(message, { exact: true })).toBeVisible();
       await expect(recipient.getByText(message, { exact: true })).toBeVisible();
+      const followUp = unique("Jeszcze jedno");
+      await composer.fill(followUp);
+      await composer.press("Enter");
+      const continuation = recipient.getByRole("article").filter({ hasText: followUp });
+      await expect(continuation).toHaveAttribute("data-grouped", "true");
       await recipient.reload();
       await expect(recipient.getByText(message, { exact: true })).toBeVisible();
+      await expect(continuation).toHaveAttribute("data-grouped", "true");
       await recipient.getByRole("combobox", { name: en.language }).selectOption("pl");
       await expect(recipient.getByRole("textbox", { name: pl.messagePlaceholder })).toBeVisible();
+      await recipient.setViewportSize({ width: 320, height: 640 });
+      await recipient.getByRole("button", { name: pl.channels + ": general" }).click();
+      await recipient.getByRole("button", { name: pl.appearance, exact: true }).click();
+      await expect(recipient.getByRole("checkbox", { name: pl.denseChat })).toBeVisible();
+      await recipient.getByRole("checkbox", { name: pl.denseChat }).check();
+      await recipient.keyboard.press("Escape");
+      await expect(recipient.getByRole("dialog", { name: pl.channels })).toBeVisible();
+      await recipient.keyboard.press("Escape");
+      await expect(recipient.locator(".chat-workspace")).toHaveAttribute("data-dense", "true");
+      await expect(continuation).toBeVisible();
+
+      // The right button opens the menu at the pointer, and deleting moves the focus on.
+      const sent = sender.getByRole("article").filter({ hasText: followUp });
+      const box = (await sent.boundingBox())!;
+      const pointer = { x: 200, y: 8 };
+      await sent.click({ button: "right", position: pointer });
+      const remove = sender.getByRole("menuitem", { name: en.deleteMessage });
+      const menu = (await remove.boundingBox())!;
+      expect(Math.abs(menu.x - box.x - pointer.x)).toBeLessThan(24);
+      await remove.click();
+      await sent.locator("form").getByRole("button", { name: en.deleteMessage }).click();
+      await expect(sent).toBeHidden();
+      await expect(
+        sender
+          .getByRole("article")
+          .filter({ hasText: message })
+          .getByRole("button", { name: en.messageActions }),
+      ).toBeFocused();
     } finally {
       await second.close();
     }
@@ -655,7 +692,8 @@ test("sends, previews and downloads files, and recovers from a failed upload", a
     }
 
     const row = sender.getByRole("article").filter({ hasText: notes });
-    await row.getByRole("button", { name: en.deleteMessage }).click();
+    await row.getByRole("button", { name: en.messageActions }).click();
+    await sender.getByRole("menuitem", { name: en.deleteMessage }).click();
     await expect(row.getByText(en.confirmMessageDeleteFiles)).toBeVisible();
     await row.locator("form").getByRole("button", { name: en.deleteMessage }).click();
     await expect(page.getByText(notes, { exact: true })).toBeHidden();
@@ -696,7 +734,8 @@ test("adds, shows and withdraws reactions, and keeps them in an archived channel
     ) as [Locator, Locator];
 
     // An edit that is open keeps its text when somebody reacts.
-    await ownerRow.getByRole("button", { name: en.editMessage }).click();
+    await ownerRow.getByRole("button", { name: en.messageActions }).click();
+    await page.getByRole("menuitem", { name: en.editMessage }).click();
     await readerRow.hover();
     await readerRow.getByRole("button", { name: en.addReaction }).click();
     await reader.getByRole("button", { name: "Heart", exact: true }).click();
@@ -896,6 +935,15 @@ test("joins voice muted, switches microphone modes and leaves", async ({ page, b
     await expect(mute).toBeEnabled({ timeout: 20_000 });
     const pushToTalk = guest.getByRole("checkbox", { name: new RegExp(en.pushToTalk, "i") });
     await expect(pushToTalk).toBeHidden();
+    await expect(guest.locator(".voice-controls button").last()).toHaveAttribute(
+      "aria-label",
+      en.leaveVoice,
+    );
+    const leave = guest.getByRole("button", { name: en.leaveVoice });
+    const wide = guest.viewportSize()!;
+    await guest.setViewportSize({ width: 320, height: 640 });
+    await expect(leave).toBeInViewport({ ratio: 1 });
+    await guest.setViewportSize(wide);
     await guest.getByRole("button", { name: en.voiceDetails }).click();
     // Stage 7 moves the switch inside the Audio settings disclosure.
     const audioSettings = guest.locator("summary").getByText("Audio settings", { exact: true });
@@ -906,7 +954,6 @@ test("joins voice muted, switches microphone modes and leaves", async ({ page, b
     await pushToTalk.press("Space");
     await expect(pushToTalk).not.toBeChecked();
     await expect(mute).toBeVisible();
-    const leave = guest.getByRole("button", { name: en.leaveVoice });
     await Promise.all([
       guest.waitForResponse(apiResponse("POST", "/api/v1/voice/leave", 200)),
       leave.click(),
@@ -950,4 +997,20 @@ test("shows muted participants joining and leaving voice without delay", async (
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }
+});
+
+test("persists local chat appearance and restores defaults", async ({ page }) => {
+  await openOwner(page);
+  const trigger = page.getByRole("button", { name: en.appearance, exact: true });
+  const workspace = page.locator(".chat-workspace");
+  await trigger.click();
+  await page.getByRole("checkbox", { name: en.denseChat }).check();
+  await page.getByRole("checkbox", { name: en.neutralAvatars }).check();
+  await page.reload();
+  await expect(workspace).toHaveAttribute("data-dense", "true");
+  await expect(workspace).toHaveAttribute("data-neutral", "true");
+  await trigger.click();
+  await page.getByRole("button", { name: en.resetAppearance }).click();
+  await expect(workspace).toHaveAttribute("data-dense", "false");
+  await expect(workspace).toHaveAttribute("data-neutral", "false");
 });

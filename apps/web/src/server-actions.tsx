@@ -1,5 +1,5 @@
 import { Menu } from "@base-ui/react/menu";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, UserCog } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { messages, type Locale } from "@yapper/i18n";
 import type { CurrentUser, Member } from "@yapper/api";
@@ -12,10 +12,12 @@ import type { ModerationNotice } from "./staff";
 
 function RowMenu({
   label,
+  icon: Icon = MoreHorizontal,
   children,
   onOpen,
 }: {
   label: string;
+  icon?: typeof MoreHorizontal;
   children: ReactNode;
   onOpen?: () => void;
 }) {
@@ -29,7 +31,7 @@ function RowMenu({
         render={<Button size="icon" variant="ghost" className="row-actions-trigger" />}
         aria-label={label}
       >
-        <MoreHorizontal size={15} aria-hidden="true" />
+        <Icon size={15} aria-hidden="true" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner sideOffset={4} align="end" className="catalog-menu-position">
@@ -111,7 +113,12 @@ export function MemberMenu({
     }
   }
   return (
-    <RowMenu label={`${t.participantActions}: ${name}`} onOpen={() => void open()}>
+    <RowMenu
+      label={`${t.participantActions}: ${name}`}
+      // Beside a message its own menu already uses the ellipsis.
+      icon={channelId ? undefined : UserCog}
+      onOpen={() => void open()}
+    >
       {eligible ? (
         <>
           <Menu.Item disabled={busy} title={t.forcedMuteScope} onClick={() => void apply(false)}>

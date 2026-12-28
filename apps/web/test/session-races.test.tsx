@@ -13,6 +13,12 @@ Object.assign(globalThis, {
   HTMLElement: browser.HTMLElement,
   HTMLMediaElement: browser.HTMLMediaElement,
   ResizeObserver: browser.ResizeObserver,
+  requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+  cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+  getComputedStyle: browser.getComputedStyle.bind(browser),
+  MutationObserver: browser.MutationObserver,
+  Document: browser.Document,
+  ShadowRoot: browser.ShadowRoot,
   location: browser.location,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
@@ -254,7 +260,21 @@ const { createVoiceController } = await import("../src/voice-controller");
 const { initialVoiceState } = await import("../src/voice-state");
 
 const { ModerationPanel } = await import("../src/moderation-panel");
-const { MessageHistory } = await import("../src/message-history");
+const { MessageHistory, continuesGroup } = await import("../src/message-history");
+
+test("group adjacent messages by participant, channel, local day and elapsed time", () => {
+  const first = { authorId: "a", channelId: "chat", createdAt: "2026-03-16T12:00:00" };
+  const at = (time: string) => ({ ...first, createdAt: time });
+  expect(continuesGroup(undefined, first)).toBe(false);
+  expect(continuesGroup(first, first)).toBe(true);
+  expect(continuesGroup(first, at("2026-03-16T12:05:00"))).toBe(true);
+  expect(continuesGroup(first, at("2026-03-16T12:05:00.001"))).toBe(false);
+  expect(continuesGroup(first, at("2026-03-16T11:59:59"))).toBe(false);
+  expect(continuesGroup(first, { ...first, authorId: "b" })).toBe(false);
+  expect(continuesGroup(first, { ...first, channelId: "other" })).toBe(false);
+  expect(continuesGroup(at("2026-03-16T23:59:59"), at("2026-03-17T00:00:00"))).toBe(false);
+  expect(continuesGroup(first, at("invalid"))).toBe(false);
+});
 const { createDrafts } = await import("../src/drafts");
 const { MessageComposer } = await import("../src/message-composer");
 
@@ -417,8 +437,13 @@ test("an edit in progress returns with its channel without taking the focus", as
   try {
     await act(async () => root.render(history()));
     await act(async () =>
-      container.querySelector<HTMLElement>('[aria-label="Edit message"]')?.click(),
+      container.querySelector<HTMLElement>('[aria-label="Message actions"]')?.click(),
     );
+    const edit = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent === "Edit message",
+    );
+    expect(edit).toBeDefined();
+    await act(async () => edit?.click());
     expect(document.activeElement).toBe(field());
     // Happy DOM does not support the input events React listens for, so call the handler.
     await act(async () => {

@@ -3,10 +3,11 @@ use super::{
     Yapper,
     appearance::{
         ACCENT, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE, MUTED, NAVIGATION, PANEL,
-        SELECTED, icon, outline_button,
+        SELECTED, icon, outline_button, text_menu,
     },
     chat::{Chat, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
 };
+use crate::copy::Language;
 use crate::server::{Admission, Channel, Message, attachments::MAX_FILES};
 use gpui::prelude::*;
 use gpui::{
@@ -18,7 +19,7 @@ use gpui_component::{
     Disableable, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Textarea,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use yapper_message_text::Day;
@@ -59,6 +60,10 @@ impl Yapper {
                             .when(unread, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(channel.name.clone()),
                     )
+                    .when(channel.archived, |row| {
+                        row.child(div().flex_1())
+                            .child(icon("icons/archive.svg", 14., MUTED).flex_none())
+                    })
                     .when(unread, |row| {
                         row.child(
                             div()
@@ -70,6 +75,9 @@ impl Yapper {
                     })
                     .into_any_element(),
             )
+            .when(channel.archived, |button| {
+                button.tooltip(self.language.copy().archived_chat)
+            })
             .when(unread, |button| button.tooltip(self.language.copy().unread))
             .on_click(
                 cx.listener(move |app, _, window, cx| app.select_text(id.clone(), window, cx)),
@@ -187,7 +195,6 @@ impl Yapper {
                                 ),
                         )
                     })
-                    .children(self.render_error())
                     .when(!admission.credential_saved, |area| {
                         area.child(status(copy.unsaved))
                     })
@@ -220,7 +227,14 @@ impl Yapper {
         let Some(index) = index.checked_sub(HISTORY_HEADER) else {
             return item
                 .pt(px(16.))
-                .children(self.history_header(chat, cx))
+                .children(
+                    self.history_header(
+                        chat,
+                        self.selected_text(admission)
+                            .is_some_and(|channel| channel.archived),
+                        cx,
+                    ),
+                )
                 .into_any_element();
         };
         let messages = chat.messages.as_deref().unwrap_or_default();
@@ -231,18 +245,27 @@ impl Yapper {
             .selected_text(admission)
             .is_none_or(|channel| channel.archived);
         let sent = message.created_at.map(local_time);
-        let previous = index
-            .checked_sub(1)
-            .and_then(|index| messages[index].created_at)
-            .map(local_time);
+        let older = index.checked_sub(1).map(|index| &messages[index]);
+        let previous = older.and_then(|entry| entry.created_at).map(local_time);
         let new_day = sent
             .as_ref()
             .filter(|sent| previous.is_none_or(|previous| previous.date() != sent.date()));
+        let grouped = new_day.is_none()
+            && older.is_some_and(|entry| {
+                entry.author_id == message.author_id
+                    && entry
+                        .created_at
+                        .zip(message.created_at)
+                        .is_some_and(|(a, b)| {
+                            (0..=300_000_000_000).contains(&(b.as_nanosecond() - a.as_nanosecond()))
+                        })
+            });
         item.when(index + 1 == messages.len(), |item| item.pb(px(12.)))
             .children(new_day.map(|sent| day_heading(day(sent).heading(self.language.into()))))
             .child(self.message_row(
                 message,
                 sent.as_ref(),
+                grouped,
                 admission,
                 chat,
                 archived,
@@ -252,7 +275,12 @@ impl Yapper {
             .into_any_element()
     }
 
-    fn history_header(&self, chat: &Chat, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn history_header(
+        &self,
+        chat: &Chat,
+        archived: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let copy = self.language.copy();
         let Some(messages) = &chat.messages else {
             return chat
@@ -288,7 +316,9 @@ impl Yapper {
                         .text_size(text_length(24.))
                         .child(copy.empty_chat),
                 )
-                .child(status(copy.empty_chat_description).mt(px(6.)))
+                .when(!archived, |empty| {
+                    empty.child(status(copy.empty_chat_description).mt(px(6.)))
+                })
                 .into_any_element()
         })
     }
@@ -307,6 +337,7 @@ impl Yapper {
             .disabled(!chat.can_submit(body))
             .on_click(cx.listener(|app, _, window, cx| app.send_chat(window, cx)));
         let app = cx.weak_entity();
+        let menu_state = self.message_input.clone();
         let field = div()
             .flex()
             .items_end()
@@ -336,6 +367,10 @@ impl Yapper {
                         .on_paste(move |item, _, cx| {
                             app.update(cx, |app, cx| app.paste_files(item, cx))
                                 .unwrap_or(false)
+                        })
+                        .context_menu(move |menu, _, cx| {
+                            let able = menu_state.read(cx).context_menu_capabilities();
+                            text_menu(menu, able.is_editable(), able.is_copyable(), copy)
                         })
                         .aria_label(copy.message_placeholder)
                         .appearance(false)
@@ -397,12 +432,13 @@ impl Yapper {
         &self,
         message: &Message,
         sent: Option<&ZonedDateTime>,
+        grouped: bool,
         admission: &Admission,
         chat: &Chat,
         archived: bool,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> impl IntoElement + use<> {
         let own = admission.membership.participant.id == message.author_id;
         let staff = matches!(
             admission.membership.participant.role.as_str(),
@@ -411,94 +447,131 @@ impl Yapper {
         let copy = self.language.copy();
         let editing = !archived && chat.edit.as_ref().is_some_and(|edit| edit.id == message.id);
         let deleting = chat.delete_confirmation.as_ref() == Some(&message.id);
-        let header = div()
+        let time = sent.map(|sent| clock(sent, self.language));
+        // The button and a right click open the same menu.
+        let actions = {
+            let body = message.body.clone();
+            let id = message.id.clone();
+            let owner = cx.weak_entity();
+            let sending = chat.sending;
+            move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                if !body.is_empty() {
+                    let body = body.clone();
+                    menu = menu.item(PopupMenuItem::new(copy.copy_message).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
+                        },
+                    ));
+                }
+                if own && !archived && !sending {
+                    let id = id.clone();
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(copy.edit_message).on_click(
+                        move |_, window, cx| {
+                            let _ = owner.update(cx, |app, cx| app.edit_message(&id, window, cx));
+                        },
+                    ));
+                }
+                if (own || staff) && !sending {
+                    let id = id.clone();
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(copy.delete_message).on_click(
+                        move |_, window, cx| {
+                            let _ = owner.update(cx, |app, cx| {
+                                let Some(chat) = &app.chat else { return };
+                                if chat.sending
+                                    || !chat
+                                        .messages
+                                        .as_ref()
+                                        .is_some_and(|items| items.iter().any(|item| item.id == id))
+                                {
+                                    return;
+                                }
+                                app.cancel_edit(window, cx);
+                                if let Some(chat) = &mut app.chat {
+                                    chat.delete_confirmation = Some(id.clone());
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ));
+                }
+                menu
+            }
+        };
+        let controls = div()
             .flex()
+            .flex_none()
             .items_center()
+            .h(px(22.))
             .gap(px(2.))
-            .min_w(px(0.))
-            .min_h(px(24.))
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .text_size(text_length(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(message.nickname.clone()),
-            )
-            .children(sent.map(|sent| {
-                div()
-                    .flex_none()
-                    .mx(px(6.))
-                    .text_size(text_length(12.))
-                    .text_color(rgb(MUTED))
-                    .child(sent.strftime("%H:%M").to_string())
-            }))
-            .when(!message.body.is_empty(), |header| {
-                let body = message.body.clone();
-                header.child(
-                    message_icon_button(
-                        format!("message-copy-{}", message.id),
-                        "icons/copy.svg",
-                        copy.copy_message,
-                        ACCENT,
-                        false,
-                        cx,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
-                    }),
-                )
+            .when(staff && !own, |controls| {
+                controls.child(self.moderation_button(message, cx))
             })
-            .when(staff && !own, |header| {
-                header.child(self.moderation_button(message, cx))
-            })
-            .when(own && !archived, |header| {
-                let id = message.id.clone();
-                header.child(
-                    message_icon_button(
-                        format!("message-edit-{id}"),
-                        "icons/pencil.svg",
-                        copy.edit_message,
-                        ACCENT,
-                        chat.sending,
-                        cx,
+            .when(
+                !message.body.is_empty() || ((own || staff) && !chat.sending),
+                |controls| {
+                    controls.child(
+                        message_icon_button(
+                            format!("message-actions-{}", message.id),
+                            "icons/ellipsis.svg",
+                            copy.message_actions,
+                            ACCENT,
+                            false,
+                            cx,
+                        )
+                        .dropdown_menu(actions.clone()),
                     )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.edit_message(&id, window, cx);
-                    })),
+                },
+            );
+        let controls = match self.reaction_button(message, chat, archived, cx) {
+            Some(button) => controls.child(button),
+            // Keeps the other controls in the same column as in rows with the button.
+            None => controls.child(div().flex_none().w(px(32.))),
+        };
+        let header = (!grouped).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .min_w(px(0.))
+                .min_h(px(24.))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .text_size(text_length(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(message.nickname.clone()),
                 )
-            })
-            .when(own || staff, |header| {
-                let id = message.id.clone();
-                header.child(
-                    message_icon_button(
-                        format!("message-delete-{id}"),
-                        "icons/trash-2.svg",
-                        copy.delete_message,
-                        DANGER,
-                        chat.sending,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.cancel_edit(window, cx);
-                        if let Some(chat) = &mut app.chat {
-                            chat.delete_confirmation = Some(id.clone());
-                            cx.notify();
-                        }
-                    })),
-                )
-            });
-        let header = header.children(self.reaction_button(message, chat, archived, cx));
+                .children(time.clone().map(|time| {
+                    div()
+                        .flex_none()
+                        .mx(px(6.))
+                        .text_size(text_length(12.))
+                        .text_color(rgb(MUTED))
+                        .child(time)
+                }))
+        });
         message_row(
             message,
+            // The gutter keeps the time of a continued message, which has no header.
+            // The day period after the space does not fit there.
+            grouped.then(|| {
+                time.as_deref()
+                    .and_then(|time| time.split(' ').next())
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+            &self.preferences,
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .child(header)
+                .children(header)
                 .when(!editing && !message.body.is_empty(), |content| {
                     content.child(
                         div()
-                            .mt(px(5.))
+                            .when(!grouped, |body| body.mt(px(2.)))
+                            .max_w(px(720.))
                             .text_size(text_length(14.))
                             .line_height(text_length(22.))
                             .child(message_body(message)),
@@ -518,7 +591,17 @@ impl Yapper {
                 .when(deleting, |content| {
                     content.child(self.delete_panel(message, cx))
                 }),
+            controls,
         )
+        .id(SharedString::from(format!("message-{}", message.id)))
+        // The text field opens its own menu while the message is edited.
+        .map(|row| {
+            if editing {
+                row.into_any_element()
+            } else {
+                row.context_menu(actions).into_any_element()
+            }
+        })
     }
 
     fn delete_panel(&self, message: &Message, cx: &mut Context<Self>) -> Div {
@@ -697,6 +780,15 @@ fn message_action_panel(accent: u32) -> Div {
         )
 }
 
+/// The time of a message in the clock format of the chosen language.
+fn clock(sent: &ZonedDateTime, language: Language) -> String {
+    let format = match language {
+        Language::English => "%-I:%M %p",
+        Language::Polish => "%H:%M",
+    };
+    sent.strftime(format).to_string()
+}
+
 fn local_time(sent: Timestamp) -> ZonedDateTime {
     sent.to_zoned_datetime(TimeZone::system())
 }
@@ -746,7 +838,13 @@ fn message_body(message: &Message) -> InteractiveText {
     .on_click(links, move |index, _, cx| cx.open_url(&addresses[index]))
 }
 
-fn message_row(message: &Message, content: Div) -> Div {
+fn message_row(
+    message: &Message,
+    continued: Option<String>,
+    preferences: &super::Preferences,
+    content: Div,
+    controls: Div,
+) -> Div {
     let initial: String = message
         .nickname
         .chars()
@@ -756,19 +854,50 @@ fn message_row(message: &Message, content: Div) -> Div {
     div()
         .flex()
         .gap(px(13.))
-        .py(px(10.))
-        .child(
-            div()
+        .py(px(if preferences.dense_chat {
+            2.
+        } else if continued.is_some() {
+            3.
+        } else {
+            10.
+        }))
+        .child(match continued {
+            Some(time) => div()
+                .flex_none()
+                .w(px(34.))
+                .text_center()
+                .text_size(text_length(10.))
+                .line_height(text_length(22.))
+                .text_color(rgb(MUTED))
+                .child(time),
+            None => div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(34.))
                 .rounded_full()
-                .bg(rgb(SELECTED))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(text_length(13.))
+                .bg(rgb(if preferences.neutral_avatars {
+                    SELECTED
+                } else {
+                    super::appearance::avatar_color(&message.author_id)
+                }))
                 .child(initial),
-        )
+        })
         .child(content)
+        .child(controls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_follows_the_language() {
+        let sent = "2026-12-26T13:05:00[UTC]".parse().unwrap();
+        assert_eq!(clock(&sent, Language::English), "1:05 PM");
+        assert_eq!(clock(&sent, Language::Polish), "13:05");
+    }
 }
