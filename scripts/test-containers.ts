@@ -780,7 +780,7 @@ assert.deepEqual(
   foundByFile.data.results.map((result) => result.sequence),
   [history[0]!.sequence],
 );
-const around = await call<Schemas["TimelinePage"]>(
+const around = await call<{ messages: Schemas["Message"][] }>(
   `/api/v1/channels/${channel}/timeline?around=${history[0]!.sequence}`,
   { cookie: secondGuest.cookie },
 );
