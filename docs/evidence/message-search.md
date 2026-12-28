@@ -80,6 +80,12 @@ The check found three defects:
 
 They are fixed in `00ddeb3`, which also places the hint and the empty state directly below the search scope. With these changes, clippy and the tests passed in the macOS harness (72 passed, one ignored). A new test covers the choice of when to load more messages. It does not reproduce the crash, which needs a real scroll event.
 
+A second check on Windows at `96db769` confirmed the three fixes. The build, formatting, and clippy passed, with 72 tests passed and one ignored. With more than 150 messages, the wheel loaded pages in both directions, in a normal channel and in an opened result. The texts fit at 560 × 480 and 1200 × 800 in both languages.
+
+That check found one more defect: with the panel open and the focus outside its field, Ctrl+K did not return to the field. The fix passed clippy and the tests in the macOS harness. It was not checked on screen.
+
+One limit remains: when a single large wheel movement lands exactly at the top, the older page loads on the next movement.
+
 ### Remaining checks
 
 `scripts/check-rust.sh` without arguments returned its usage (exit 2). All four documented modes were attempted: `geiger`, `mutants`, and `kani` could not run because their Cargo tools are absent; `miri` could not run because the pinned nightly lacks its Miri component. The complete script verification therefore did not pass. Linux, screen readers, and native accessibility focus were not checked. The local harness does not establish support for macOS or replace Windows and Linux acceptance.
@@ -139,7 +145,11 @@ The application ran in a pseudo-terminal against a disposable server built from 
 
 In English at 50 × 18, the texts fit, "Show more results" added the second page, and sending from an opened result returned to the newest messages.
 
-Not verified: Windows, Linux, screen readers, and the notice about a missing message on screen.
+On Windows, at `96db769`, the build, formatting, and clippy passed, and so did the 61 tests. In Windows Terminal at 80 × 24, searching, opening a result, loading newer pages, returning with Esc, changing the scope, and typing Polish letters worked. Input was sent by a program, so AltGr and the shortcuts of Windows Terminal were not tested. The mouse wheel was not tested either.
+
+The dot appears only while newer messages are not loaded. When a result is already in the loaded history, a new message enters that history as usual and shows no dot.
+
+Not verified: Linux, screen readers, and the notice about a missing message on screen.
 
 ## Update, backup, and logs
 

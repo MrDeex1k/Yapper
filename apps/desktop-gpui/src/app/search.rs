@@ -107,6 +107,8 @@ impl Yapper {
             self.release_push_to_talk(cx);
             window.focus(&self.search_input.focus_handle(cx), cx);
             cx.notify();
+        } else if self.search.open && !blocked {
+            window.focus(&self.search_input.focus_handle(cx), cx);
         }
     }
 
