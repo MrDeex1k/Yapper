@@ -145,9 +145,10 @@ export function createTimeline(channelId: string, observer: TimelineObserver, ar
   return {
     sync,
     show() {
+      const wasOpen = open;
       open = true;
       publish();
-      sync();
+      if (!wasOpen) sync();
     },
     hide() {
       open = false;
@@ -161,17 +162,22 @@ export function createTimeline(channelId: string, observer: TimelineObserver, ar
     },
     /** Adds an announced message, and reads the changes only if some of them are missing here. */
     receive(message: Message, previousRevision: number) {
-      if (queued || revision === null || revision !== previousRevision) {
+      if (
+        queued ||
+        loadingOlder ||
+        loadingNewer ||
+        revision === null ||
+        revision !== previousRevision
+      ) {
         sync();
         return;
       }
-      if (
+      const inRange =
         message.sequence >= olderPageBeforeSequence &&
-        (newerPageAfterSequence === 0 || message.sequence <= newerPageAfterSequence)
-      )
-        insert(message);
+        (newerPageAfterSequence === 0 || message.sequence <= newerPageAfterSequence);
+      if (inRange) insert(message);
       revision = message.revision;
-      publish();
+      if (inRange) publish();
     },
     /** Shows a sent message without waiting for the event that announces it. */
     add(message: Message) {
@@ -190,9 +196,11 @@ export function createTimeline(channelId: string, observer: TimelineObserver, ar
       enqueue(async () => {
         try {
           const page = await api.timeline(channelId, { after: newerPageAfterSequence }, signal);
+          reportError(null);
           for (const message of page.messages) insert(message);
           newerPageAfterSequence = page.after;
-          if (page.after === 0) {
+          const staleRevision = revision !== null && page.revision < revision;
+          if (page.after === 0 || staleRevision) {
             revision = Math.min(revision ?? page.revision, page.revision);
             // Synchronization also tries again after a failed read.
             sync();
@@ -210,6 +218,7 @@ export function createTimeline(channelId: string, observer: TimelineObserver, ar
       enqueue(async () => {
         try {
           await readPage(olderPageBeforeSequence);
+          reportError(null);
         } finally {
           loadingOlder = false;
           publish();

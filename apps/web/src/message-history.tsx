@@ -197,9 +197,14 @@ export const MessageHistory = memo(function MessageHistory({
   const liveSince = useRef(Infinity);
   const newest = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
+    const targetCleared = previousTarget.current !== target && !target;
     if (previousTarget.current !== target) followLatest.current = !target;
     if (hasNewer) followLatest.current = false;
     previousTarget.current = target;
+    if (targetCleared && !hasNewer && history.current) {
+      history.current.scrollTop = history.current.scrollHeight;
+      anchor.current = topMessage(history.current);
+    }
   }, [hasNewer, target]);
   useEffect(() => {
     liveSince.current = live && historyReady ? performance.now() : Infinity;
@@ -253,6 +258,7 @@ export const MessageHistory = memo(function MessageHistory({
     row.dataset.searchTarget = "true";
     const timer = setTimeout(() => {
       delete row.dataset.searchTarget;
+      if (highlight.current?.timer === timer) highlight.current = null;
     }, 1800);
     highlight.current = { row, timer };
   }, [target, historyReady, items]);

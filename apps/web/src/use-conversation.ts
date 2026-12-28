@@ -65,7 +65,14 @@ export function useConversation(
     (changedChannelId: string) => session.current?.refresh(changedChannelId),
     [],
   );
+  const sent = useCallback((message: Message) => session.current?.sent(message), []);
   const loadOlder = useCallback(() => session.current?.loadOlder(), []);
+  const loadNewer = useCallback(() => session.current?.loadNewer(), []);
+  const openMessage = useCallback(
+    (channel: string, sequence: number) => session.current?.openMessage(channel, sequence),
+    [],
+  );
+  const backToNewest = useCallback(() => session.current?.backToNewest(), []);
   const historyReady = history !== null || channelId === "";
   return {
     ...(history ?? emptyHistory),
@@ -78,12 +85,11 @@ export function useConversation(
     unread,
     reconnect: () => setStatus("connecting"),
     refresh,
-    sent: (message: Message) => session.current?.sent(message),
+    sent,
     loadOlder,
-    loadNewer: () => session.current?.loadNewer(),
-    openMessage: (channel: string, sequence: number) =>
-      session.current?.openMessage(channel, sequence),
-    backToNewest: () => session.current?.backToNewest(),
+    loadNewer,
+    openMessage,
+    backToNewest,
     target,
     newerArrived,
   };
@@ -269,18 +275,22 @@ function openSession(
         return;
       }
       unread.suspend();
+      let sawNewer = false;
       const opened = createTimeline(
         channelId,
         {
           onHistory(page) {
             if (current?.timeline !== opened) return;
             observer.setHistory(page);
-            if (!page.hasNewer) {
+            if (page.hasNewer) {
+              sawNewer = true;
+            } else {
               if (window === opened) {
                 timelines.get(channelId)?.dispose();
                 cache(channelId, opened);
                 window = undefined;
                 observer.setNewerArrived(false);
+                if (sawNewer) observer.setTarget(null);
               }
               unread.show(channelId);
               unread.seen(channelId, page.messages);

@@ -1,10 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { Button, Dialog, Input } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
 import type { Channel, SearchPage, SearchResult, Segment } from "@yapper/api";
 import { api, APIError } from "./api";
 import { errorText } from "./errors";
+
+const timeFormatters = new Map<Locale, Intl.DateTimeFormat>();
+function formatSearchTime(iso: string, locale: Locale): string {
+  let formatter = timeFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+    timeFormatters.set(locale, formatter);
+  }
+  return formatter.format(new Date(iso));
+}
 
 type SearchState = {
   open: boolean;
@@ -43,7 +56,7 @@ export function createMessageSearch(changed: () => void) {
     if (!more) {
       submitted = {
         query: state.query.trim(),
-        ...(state.scope === "channel" ? { channelId } : {}),
+        ...(state.scope === "channel" && channelId ? { channelId } : {}),
       };
     }
     const request = ++generation;
@@ -83,7 +96,28 @@ export function createMessageSearch(changed: () => void) {
     query: (query: string) => update({ query }),
     scope: (scope: SearchState["scope"]) => update({ scope }),
     open: () => update({ open: true }),
-    close: () => update({ open: false }),
+    close: () => {
+      generation++;
+      controller?.abort();
+      update({
+        open: false,
+        ...(state.status === "searching" || state.status === "more" ? { status: "idle" } : {}),
+      });
+    },
+    channelChanged: (nextChannelId: string) => {
+      if (state.scope !== "channel") return;
+      if (submitted?.channelId === nextChannelId && nextChannelId) return;
+      generation++;
+      controller?.abort();
+      submitted = undefined;
+      update({
+        ...(nextChannelId ? {} : { scope: "all" }),
+        results: [],
+        before: 0,
+        status: "idle",
+        error: null,
+      });
+    },
     submit: (channelId: string) => read(false, channelId),
     more: () => read(true),
     dispose() {
@@ -121,10 +155,19 @@ export function MessageSearch({
   const results = useRef<HTMLUListElement>(null);
   const chosen = useRef(false);
   const state = model.state();
-  const channelNames = new Map(channels.map((channel) => [channel.id, channel.name]));
+  const channelNames = useMemo(
+    () => new Map(channels.map((channel) => [channel.id, channel.name])),
+    [channels],
+  );
   // A channel can be deleted while its results are still kept here.
-  const found = state.results.filter((result) => channelNames.has(result.channelId));
+  const found = useMemo(
+    () => state.results.filter((result) => channelNames.has(result.channelId)),
+    [state.results, channelNames],
+  );
   useEffect(() => () => model.dispose(), [model]);
+  useEffect(() => {
+    model.channelChanged(channelId);
+  }, [channelId, model]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (
@@ -134,9 +177,9 @@ export function MessageSearch({
         event.key.toLowerCase() === "k" &&
         !event.defaultPrevented
       ) {
-        event.preventDefault();
         // Another dialog keeps the keyboard until it closes.
         if (document.querySelector('[role="dialog"],[role="alertdialog"]')) return;
+        event.preventDefault();
         chosen.current = false;
         model.open();
       }
@@ -197,11 +240,11 @@ export function MessageSearch({
             <label className="search-scope">
               <span className="sr-only">{t.channels}</span>
               <select
-                value={state.scope}
+                value={channelId ? state.scope : "all"}
                 onChange={(event) => model.scope(event.target.value === "all" ? "all" : "channel")}
               >
                 <option value="all">{t.searchAllChannels}</option>
-                <option value="channel">{t.searchThisChannel}</option>
+                {channelId && <option value="channel">{t.searchThisChannel}</option>}
               </select>
             </label>
             <Button type="submit">{t.searchMessages}</Button>
@@ -249,13 +292,13 @@ export function MessageSearch({
                       <strong>{result.nickname}</strong>
                       <span>#{channelNames.get(result.channelId)}</span>
                       <time dateTime={result.createdAt}>
-                        {new Date(result.createdAt).toLocaleString(locale)}
+                        {formatSearchTime(result.createdAt, locale)}
                       </time>
                     </span>
                     <span>
                       <Segments segments={result.excerpt} />
                     </span>
-                    {result.fileName && (
+                    {result.fileName && result.fileName.length > 0 && (
                       <span>
                         <Segments segments={result.fileName} />
                       </span>
