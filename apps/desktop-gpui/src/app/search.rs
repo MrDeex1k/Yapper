@@ -93,7 +93,7 @@ impl Search {
 }
 
 impl Yapper {
-    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let has_channel = self.admission.is_some() && self.chat.is_some();
         let blocked = self.channels_open
             || self.roles.is_some()
@@ -107,8 +107,12 @@ impl Yapper {
             self.release_push_to_talk(cx);
             window.focus(&self.search_input.focus_handle(cx), cx);
             cx.notify();
+            true
         } else if self.search.open && !blocked {
             window.focus(&self.search_input.focus_handle(cx), cx);
+            true
+        } else {
+            false
         }
     }
 
@@ -145,7 +149,8 @@ impl Yapper {
         };
         let before = if more { self.search.before } else { 0 };
         let token = self.search.begin(query.clone(), channel.clone(), more);
-        if query.chars().count() < 3 {
+        let len = query.chars().count();
+        if !(3..=100).contains(&len) {
             self.search.finish(token, Err(Failure::Refused));
             cx.notify();
             return;
@@ -193,8 +198,6 @@ impl Yapper {
         self.search.open = false;
         self.target_pending = true;
         self.highlight_target = true;
-        self.install_history_scroll(cx);
-        self.chat_refresh.notify_one();
         cx.notify();
     }
 
@@ -205,10 +208,13 @@ impl Yapper {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
-        if key.key == "k" && key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform
+        if key.key == "k"
+            && key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.platform
+            && !key.modifiers.shift
         {
-            self.open_search(window, cx);
-            return true;
+            return self.open_search(window, cx);
         }
         // A dialog opened above the panel handles its own keys.
         if !self.search.open || window.has_active_dialog(cx) || window.has_active_sheet(cx) {
@@ -239,7 +245,7 @@ impl Yapper {
                 let len = self.visible_results().len();
                 if len > 0 {
                     self.search.selected = Some(match (self.search.selected, key.key.as_str()) {
-                        (Some(i), "up") => i.saturating_sub(1),
+                        (Some(i), "up") => i.min(len - 1).saturating_sub(1),
                         (Some(i), _) => (i + 1).min(len - 1),
                         (None, "up") => len - 1,
                         _ => 0,
@@ -250,10 +256,7 @@ impl Yapper {
                     cx.notify();
                 }
             }
-            "enter"
-                if self.search.selected.is_some()
-                    && self.search_input.focus_handle(cx).is_focused(window) =>
-            {
+            "enter" if self.search.selected.is_some() => {
                 if let Some(result) = self.visible_results().get(self.search.selected.unwrap()) {
                     let (channel, sequence) = (result.channel_id.clone(), result.sequence);
                     self.choose_result(channel, sequence, window, cx);
@@ -268,6 +271,18 @@ impl Yapper {
     pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let copy = self.language.copy();
         let results = self.visible_results();
+        let channel_names: std::collections::HashMap<&str, &str> = self
+            .admission
+            .as_ref()
+            .map(|a| {
+                a.membership
+                    .channels
+                    .iter()
+                    .map(|c| (c.id.as_str(), c.name.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tz = jiff::tz::TimeZone::system();
         div()
             .id("message-search-panel")
             .role(gpui::Role::Dialog)
@@ -363,11 +378,9 @@ impl Yapper {
                     .overflow_y_scroll()
                     .children(results.iter().enumerate().map(|(i, result)| {
                         let (channel, sequence) = (result.channel_id.clone(), result.sequence);
-                        let name = self
-                            .admission
-                            .as_ref()
-                            .and_then(|a| a.membership.channels.iter().find(|c| c.id == channel))
-                            .map(|c| c.name.clone())
+                        let name = channel_names
+                            .get(channel.as_str())
+                            .copied()
                             .unwrap_or_default();
                         div()
                             .id(SharedString::from(format!("search-result-{sequence}")))
@@ -398,7 +411,7 @@ impl Yapper {
                                     .child(format!(
                                         "# {name} · {} · {}",
                                         result.nickname,
-                                        result_time(&result.created_at, self.language)
+                                        result_time(result.created_at, &tz, self.language)
                                     )),
                             )
                             .child(segments(&result.excerpt))
@@ -423,7 +436,7 @@ impl Yapper {
             .when(self.search.retryable(), |panel| {
                 panel.child(
                     outline_button("retry-search", cx)
-                        .label(copy.retry_membership)
+                        .label(copy.retry_search)
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.submit_search(app.search.before != 0, cx)
                         })),
@@ -443,12 +456,15 @@ impl Yapper {
     }
 }
 
-fn result_time(value: &str, language: crate::copy::Language) -> String {
+fn result_time(
+    value: Option<jiff::Timestamp>,
+    tz: &jiff::tz::TimeZone,
+    language: crate::copy::Language,
+) -> String {
     value
-        .parse::<jiff::Timestamp>()
         .map(|timestamp| {
             timestamp
-                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .to_zoned_datetime(tz.clone())
                 .strftime(match language {
                     crate::copy::Language::English => "%b %-d, %Y, %-I:%M %p",
                     crate::copy::Language::Polish => "%d.%m.%Y, %H:%M",
@@ -491,7 +507,7 @@ mod tests {
             sequence,
             channel_id: "channel".into(),
             nickname: "Ada".into(),
-            created_at: "now".into(),
+            created_at: None,
             excerpt: vec![],
             file_name: None,
         }

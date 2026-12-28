@@ -171,16 +171,26 @@ impl Chat {
 
     pub(super) fn open_target(&mut self, sequence: i64) -> Uuid {
         self.target = Some(sequence);
-        self.id = Uuid::new_v4();
-        if !self
+        if self
+            .live
             .messages
             .iter()
             .flatten()
             .any(|m| m.sequence == sequence)
         {
+            self.opened = None;
+            self.newer_arrived = false;
+            self.live.id = Uuid::new_v4();
+        } else if !self
+            .opened
+            .as_ref()
+            .is_some_and(|w| w.messages.iter().flatten().any(|m| m.sequence == sequence))
+        {
             let next = Window::new();
             next.history.set_follow_mode(FollowMode::Normal);
             self.opened = Some(next);
+        } else {
+            self.id = Uuid::new_v4();
         }
         self.history.set_follow_mode(FollowMode::Normal);
         self.reveal_target();
@@ -375,9 +385,12 @@ impl Window {
                 for message in page.messages {
                     upsert(messages, message);
                 }
-                if self.after == 0 {
+                let stale = self.revision.is_some_and(|rev| page.revision < rev);
+                if self.after == 0 || stale {
                     self.revision = Some(self.revision.unwrap_or(page.revision).min(page.revision));
-                    self.catching_up = true;
+                    if self.after == 0 {
+                        self.catching_up = true;
+                    }
                     read_more = true;
                 }
             }
@@ -587,7 +600,9 @@ impl Yapper {
                 });
             }
         }
-        self.unread.show(None);
+        if self.chat.as_ref().is_some_and(|chat| chat.opened.is_some()) {
+            self.unread.show(None);
+        }
         self.install_history_scroll(cx);
         self.chat_refresh.notify_one();
     }
@@ -656,7 +671,7 @@ impl Yapper {
                                 let initial = matches!(&update, HistoryRead::Page(0, _));
                                 let Some(more) = chat.apply_for(window_id, update) else { return Some((true, app.refresh_interval())); };
                                 if initial { chat.reveal_target(); }
-                                chat.promote();
+                                if changed { chat.promote(); }
                                 if chat.error.take().is_some() || changed { cx.notify(); }
                                 let pending_page = chat.loading_older || chat.loading_newer;
                                 app.note_read(cx);
@@ -1056,6 +1071,13 @@ impl Yapper {
                         && admission.membership != membership
                     {
                         admission.membership = membership;
+                        if app
+                            .admission
+                            .as_ref()
+                            .is_none_or(|admission| app.selected_text(admission).is_none())
+                        {
+                            app.search.open = false;
+                        }
                         app.open_default_text(cx);
                         cx.notify();
                     }
@@ -1077,7 +1099,10 @@ impl Yapper {
     }
 
     pub(super) fn send_chat(&mut self, window: &mut AppWindow, cx: &mut Context<Self>) {
-        let (Some(chat), Some(admission)) = (&mut self.chat, &self.admission) else {
+        let Some(admission) = &self.admission else {
+            return;
+        };
+        let Some(chat) = &self.chat else {
             return;
         };
         let writable = admission
@@ -1089,9 +1114,13 @@ impl Yapper {
         if !writable || !chat.can_submit(&body) {
             return;
         }
-        chat.close_window();
-        self.target_pending = false;
-        self.highlight_target = false;
+        let is_new_message = chat.edit.is_none();
+        if is_new_message && (chat.opened.is_some() || chat.target.is_some()) {
+            self.back_to_newest(cx);
+        }
+        let (Some(chat), Some(admission)) = (&mut self.chat, &self.admission) else {
+            return;
+        };
         let submission = chat.begin_submission(&body);
         let session = admission.session.clone();
         let channel = chat.channel_id.clone();
