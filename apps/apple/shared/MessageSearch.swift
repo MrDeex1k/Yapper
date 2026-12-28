@@ -24,17 +24,16 @@ struct MessageSearch: View {
             model.client.updateSearch(query: search.query, channelId: $0 ? model.state.channel?.id : nil)
         })
     }
-    private var channelNames: [String: String] {
-        Dictionary(
+    /// The results with the names of their channels. A channel that was removed after the
+    /// search takes its results with it.
+    private var found: [(result: SearchResult, channel: String)] {
+        let names = Dictionary(
             (model.state.membership?.channels ?? []).map { ($0.id, $0.name) },
             uniquingKeysWith: { first, _ in first }
         )
+        return search.results.compactMap { result in names[result.channelId].map { (result, $0) } }
     }
-    /// A channel that was removed after the search takes its results with it.
-    private var results: [SearchResult] {
-        let names = channelNames
-        return search.results.filter { names[$0.channelId] != nil }
-    }
+    private var results: [SearchResult] { found.map(\.result) }
 
     #if os(iOS)
     var body: some View {
@@ -44,8 +43,8 @@ struct MessageSearch: View {
                 List {
                     if !search.submitted { Text(model.text("searchHint")).foregroundStyle(muted) }
                     if search.loading { ProgressView(model.text("searchLoading")) }
-                    ForEach(results, id: \.messageId) { result in
-                        Button { open(result) } label: { row(result) }
+                    ForEach(found, id: \.result.messageId) { result, channel in
+                        Button { open(result) } label: { row(result, in: channel) }
                             .buttonStyle(.plain).foregroundStyle(foreground)
                     }
                     if nothingFound { Text(model.text("searchEmpty")) }
@@ -125,8 +124,8 @@ struct MessageSearch: View {
 
     private var list: some View {
         List(selection: $selected) {
-            ForEach(results, id: \.messageId) { result in
-                Button { open(result) } label: { row(result, selected: result.messageId == selected).padding(.vertical, 4) }
+            ForEach(found, id: \.result.messageId) { result, channel in
+                Button { open(result) } label: { row(result, in: channel, selected: result.messageId == selected).padding(.vertical, 4) }
                     .buttonStyle(.plain)
             }
         }
@@ -161,9 +160,9 @@ struct MessageSearch: View {
         search.submitted && !search.loading && search.error == nil && results.isEmpty
     }
 
-    private func row(_ result: SearchResult, selected: Bool = false) -> some View {
+    private func row(_ result: SearchResult, in channel: String, selected: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("#\(channelNames[result.channelId] ?? "") · \(result.nickname)").yapperFont(.subheadline.weight(.semibold))
+            Text("#\(channel) · \(result.nickname)").yapperFont(.subheadline.weight(.semibold))
             if let date = serverDate(result.createdAt) {
                 Text(date.formatted(
                     .dateTime.year().month(.abbreviated).day().hour().minute()

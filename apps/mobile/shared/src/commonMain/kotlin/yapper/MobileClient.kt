@@ -439,7 +439,10 @@ class MobileClient internal constructor(
         searchGeneration++
         searchJob?.cancel()
         history?.cancel()
-        set(state.copy(connected = false, connectionProblem = problem, loadingOlder = false, loadingNewer = false))
+        val search = state.search
+        set(state.copy(connected = false, connectionProblem = problem, loadingOlder = false, loadingNewer = false,
+            // An interrupted search can be tried again after the person reconnects.
+            search = if (search.loading || search.loadingMore) search.copy(loading = false, loadingMore = false, error = problem) else search))
         socket?.cancel()
     }
 

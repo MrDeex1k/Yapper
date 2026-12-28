@@ -413,6 +413,14 @@ final class CommunityClient {
         stopMemberSync()
         stopVerification()
         stopSearch()
+        if state.search.loading || state.search.loadingMore {
+            // An interrupted search can be tried again after the person reconnects.
+            var search = state.search
+            search.loading = false
+            search.loadingMore = false
+            search.error = problem
+            state.search = search
+        }
         history?.cancel()
         state.loadingOlder = false
         state.loadingNewer = false

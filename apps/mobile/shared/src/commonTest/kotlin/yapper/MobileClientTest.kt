@@ -1352,6 +1352,43 @@ class MobileClientTest {
 
     private fun guest() = MemoryStore().apply { saveSecret("guest:$ORIGIN", "guest-session") }
 
+    @Test
+    fun pauseEndsAnInterruptedSearchPageAndKeepsItsResultsForARetry() = runTest {
+        val backend = Fixture()
+        val held = CompletableDeferred<Unit>()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        var reads = 0
+        var denied = false
+        backend.onEvents = { notify -> notify(Event(1, "ready")); for (event in events) notify(event) }
+        backend.intercept = { path -> when {
+            path == "/api/v1/me" && denied -> throw ServerError("access_denied", 403)
+            path == "/api/v1/messages/search" -> {
+                reads++
+                if (reads == 2) held.await()
+                if (reads == 1) searchPage(2, 2) else searchPage(1, 0)
+            }
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.search("needle", null); runCurrent()
+            client.searchMore(); runCurrent()
+            assertTrue(client.state.search.loadingMore)
+            denied = true
+            events.send(Event(1, "members.changed")); runCurrent()
+            assertEquals("access_denied", client.state.connectionProblem)
+            assertFalse(client.state.search.loadingMore)
+            assertEquals("access_denied", client.state.search.error)
+            assertEquals("2", client.state.search.results.single().messageId)
+            denied = false
+            client.reconnect(); runCurrent()
+            client.searchMore(); runCurrent()
+            assertEquals(listOf("2", "1"), client.state.search.results.map { it.messageId })
+            assertNull(client.state.search.error)
+        } finally { held.complete(Unit); client.dispose(); events.close() }
+    }
+
     private class Fixture : MobileTransport {
         var intercept: suspend (String) -> Reply? = { null }
         var bearer: String? = null
