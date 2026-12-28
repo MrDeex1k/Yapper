@@ -166,3 +166,26 @@ Not verified: a large installation, a deployment host, and an external S3 servic
 ## Full check
 
 `pnpm check:full` passed on 2026-12-28 on macOS arm64 at `96db769`. It covers `pnpm check`, the static analysis of Go, the Go tests with PostgreSQL, LiveKit, and RustFS, the AUTH integration, and the container stack with the API contract. Its first run failed because the container check did not call the search operation. The check now searches for a message with different letter case and confirms that a request without access is refused.
+
+## Review on 2026-12-29
+
+A review of the commits after `e509cdc` led to further changes. They were checked on macOS arm64.
+
+**Server.** `search_text` now folds case with the `pg_c_utf8` collation. Over all Unicode characters, the previous version differed from the folding in Go for 124 of them, and the new one for none. File names also use the bounded probe of 2,000 messages. On a separate database with 200,000 messages and 20,000 files, a file-name read took these times (best of five, both scopes within 5 ms of each other):
+
+| File names that match | Complete query | Probe |
+| --------------------- | -------------: | ----: |
+| 99%                   |          44 ms | 20 ms |
+| 1%                    |          21 ms | 19 ms |
+| 0.05%                 |          19 ms | 18 ms |
+| none                  |          18 ms | 19 ms |
+
+When the probe finds fewer than 26 files, both reads run. A common name is therefore about 24 ms faster, and a rare one about 18 ms slower. All searches together use at most half of the database connections, and a search takes its place only after its request has been read.
+
+**Web.** Reaching the newest page from an opened result jumped to the end and skipped the messages that had just loaded. The browser test now checks that the last message read stays on screen. It also checks that Ctrl+K in an open search does not reach the browser.
+
+**Mobile and macOS.** A loss of access during a search left it loading after the return. The search now ends with an error and can be tried again. A shared mobile test covers this. The macOS change was built but not run.
+
+**GPUI.** The client compiles again. An opened result becomes the live history when its last read has no changes, so the new-message dot does not stay. Enter on a button of the panel presses that button. These two changes have no test of their own.
+
+**Checks.** `pnpm check:full` (which now also runs gofmt), `pnpm lint`, and `pnpm format:check` passed. `pnpm test:e2e` passed all 45 cases in Chromium, Firefox, and WebKit. The shared mobile tests passed on Android and on the iOS simulator, and the Android, iOS, and macOS applications built. The GPUI harness passed clippy and 72 tests, with one ignored. Not verified: the GPUI changes on Windows and Linux, and any of these changes on the screen of a native client.
