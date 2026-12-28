@@ -59,7 +59,9 @@ impl Yapper {
                             let from_other = author.is_some_and(|author| app.is_other(&author));
                             if from_other {
                                 if let Some(chat) = app.chat.as_mut().filter(|chat| {
-                                    chat.channel_id == channel && !chat.can_report_read()
+                                    chat.channel_id == channel
+                                        && chat.opened.is_some()
+                                        && !chat.can_report_read()
                                 }) {
                                     chat.newer_arrived = true;
                                     cx.notify();

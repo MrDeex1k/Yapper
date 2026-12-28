@@ -65,6 +65,7 @@ impl Yapper {
                         move |_, _, cx| {
                             let _ = app.update(cx, |app, cx| {
                                 if app.roles.is_none() {
+                                    app.search.open = false;
                                     app.roles = Some(Roles::default());
                                     app.load_roles("", cx);
                                 }

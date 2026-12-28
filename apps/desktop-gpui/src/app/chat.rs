@@ -191,7 +191,11 @@ impl Chat {
             .then(|| messages.partition_point(|m| m.sequence < target))
     }
 
+    /// Returns to the live history. Without an opened result, the reading position stays.
     pub(super) fn close_window(&mut self) {
+        if self.opened.is_none() && self.target.is_none() {
+            return;
+        }
         self.opened = None;
         self.target = None;
         self.newer_arrived = false;
@@ -209,6 +213,7 @@ impl Chat {
 
     fn promote(&mut self) {
         if self.opened.is_some() && self.can_report_read() {
+            self.newer_arrived = false;
             self.live = Window {
                 history: ListState::new(
                     HISTORY_HEADER + self.messages.as_ref().map_or(0, Vec::len),
@@ -512,6 +517,7 @@ impl Yapper {
         cx: &mut Context<Self>,
     ) {
         self.channels_open = false;
+        self.search.open = false;
         self.target_pending = false;
         self.highlight_target = false;
         window.focus(&self.workspace_focus, cx);
@@ -1366,6 +1372,38 @@ mod tests {
         assert_eq!(chat.edit.as_ref().unwrap().draft, "original");
         assert!(chat.history.is_following_tail());
         assert_ne!(chat.id, second);
+    }
+
+    #[test]
+    fn leaving_a_channel_without_an_opened_result_keeps_the_reading_position() {
+        let mut chat = Chat::new("general".into());
+        chat.apply(HistoryRead::Page(0, page(50..=100, 50)));
+        chat.history.set_follow_mode(FollowMode::Normal);
+        chat.history.scroll_to(ListOffset {
+            item_ix: 10,
+            offset_in_item: px(0.),
+        });
+        chat.close_window();
+        assert_eq!(chat.history.logical_scroll_top().item_ix, 10);
+        chat.open_target(70);
+        chat.close_window();
+        assert!(chat.history.is_following_tail());
+    }
+
+    #[test]
+    fn reaching_the_newest_end_clears_the_new_message_dot() {
+        let mut chat = Chat::new("general".into());
+        chat.open_target(50);
+        let mut around = page(26..=75, 26);
+        around.after = 75;
+        chat.apply(HistoryRead::Page(0, around));
+        chat.newer_arrived = true;
+        chat.apply(HistoryRead::Newer(page(76..=100, 26)));
+        chat.promote();
+        assert!(chat.newer_arrived, "changes are still pending");
+        chat.apply(HistoryRead::Changes(Vec::new()));
+        chat.promote();
+        assert!(!chat.newer_arrived);
     }
 
     #[test]

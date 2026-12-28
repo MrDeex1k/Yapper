@@ -208,7 +208,8 @@ impl Yapper {
             self.open_search(window, cx);
             return true;
         }
-        if !self.search.open {
+        // A dialog opened above the panel handles its own keys.
+        if !self.search.open || window.has_active_dialog(cx) || window.has_active_sheet(cx) {
             return false;
         }
         match key.key.as_str() {
@@ -247,7 +248,10 @@ impl Yapper {
                     cx.notify();
                 }
             }
-            "enter" if self.search.selected.is_some() => {
+            "enter"
+                if self.search.selected.is_some()
+                    && self.search_input.focus_handle(cx).is_focused(window) =>
+            {
                 if let Some(result) = self.visible_results().get(self.search.selected.unwrap()) {
                     let (channel, sequence) = (result.channel_id.clone(), result.sequence);
                     self.choose_result(channel, sequence, window, cx);
@@ -441,8 +445,8 @@ fn result_time(value: &str, language: crate::copy::Language) -> String {
             timestamp
                 .to_zoned_datetime(jiff::tz::TimeZone::system())
                 .strftime(match language {
-                    crate::copy::Language::English => "%b %-d, %-I:%M %p",
-                    crate::copy::Language::Polish => "%d.%m, %H:%M",
+                    crate::copy::Language::English => "%b %-d, %Y, %-I:%M %p",
+                    crate::copy::Language::Polish => "%d.%m.%Y, %H:%M",
                 })
                 .to_string()
         })
