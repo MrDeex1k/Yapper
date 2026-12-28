@@ -304,13 +304,19 @@ async fn interact(
     work: &mut Workspace,
     search: &mut Search,
 ) -> io::Result<Outcome> {
-    let open = work.selected;
     let mut updates = true;
     loop {
         let snapshot = work.snapshot.borrow_and_update().clone();
         if matches!(snapshot.link, Link::Removed(_)) {
             return Ok(Outcome::Closed);
         }
+        let open = work.selected.filter(|id| {
+            snapshot
+                .membership
+                .channels
+                .iter()
+                .any(|c| c.id == *id && c.kind == crate::api::Kind::Text)
+        });
         search.settle(search.shown(&snapshot).len());
         terminal.draw(|frame| search.draw(frame, &snapshot, open, lang))?;
         let event = tokio::select! {
@@ -330,6 +336,15 @@ async fn interact(
             Some(Event::Paste(text)) => {
                 search.field.paste(&text, QUERY_LIMIT);
                 search.list.select(None);
+                continue;
+            }
+            Some(Event::FocusGained) => {
+                work.focused.send_replace(true);
+                work.wake.notify_one();
+                continue;
+            }
+            Some(Event::FocusLost) => {
+                work.focused.send_replace(false);
                 continue;
             }
             Some(_) => continue,
@@ -362,6 +377,7 @@ async fn interact(
                 }
             }
             _ if shortcuts.action(key) == Some(Shortcut::Search) => return Ok(Outcome::Closed),
+            _ if shortcuts.action(key) == Some(Shortcut::Quit) => return Ok(Outcome::Quit),
             _ => {
                 let before = search.field.text.clone();
                 search.field.edit(key, QUERY_LIMIT);

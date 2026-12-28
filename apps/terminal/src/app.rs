@@ -326,6 +326,8 @@ impl App {
                 }
             }
             Some(Shortcut::Refresh) => {
+                self.requested = None;
+                self.requested_newer = None;
                 let _ = work.actions.send(Action::Refresh);
                 work.wake.notify_one();
             }
