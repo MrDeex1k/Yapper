@@ -177,9 +177,10 @@ export function MessageSearch({
         event.key.toLowerCase() === "k" &&
         !event.defaultPrevented
       ) {
+        // The browser would move the cursor to its own search field.
+        event.preventDefault();
         // Another dialog keeps the keyboard until it closes.
         if (document.querySelector('[role="dialog"],[role="alertdialog"]')) return;
-        event.preventDefault();
         chosen.current = false;
         model.open();
       }

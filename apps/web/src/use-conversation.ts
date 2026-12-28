@@ -275,22 +275,18 @@ function openSession(
         return;
       }
       unread.suspend();
-      let sawNewer = false;
       const opened = createTimeline(
         channelId,
         {
           onHistory(page) {
             if (current?.timeline !== opened) return;
             observer.setHistory(page);
-            if (page.hasNewer) {
-              sawNewer = true;
-            } else {
+            if (!page.hasNewer) {
               if (window === opened) {
                 timelines.get(channelId)?.dispose();
                 cache(channelId, opened);
                 window = undefined;
                 observer.setNewerArrived(false);
-                if (sawNewer) observer.setTarget(null);
               }
               unread.show(channelId);
               unread.seen(channelId, page.messages);

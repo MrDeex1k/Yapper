@@ -1068,6 +1068,14 @@ test("searches an old message in another channel and extends its window to reply
       const dialog = page.getByRole("dialog", { name: t.searchMessages });
       const input = dialog.getByRole("textbox", { name: t.searchMessages });
       await expect(input).toBeFocused();
+      // Without this, the browser moves the cursor to its own search field.
+      const taken = await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }),
+          ),
+      );
+      expect(taken).toBe(true);
       expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
       const previousSearches = searches;
       await input.fill(target);
@@ -1094,11 +1102,22 @@ test("searches an old message in another channel and extends its window to reply
           })
           .toBe(0);
       } else {
-        while (await page.getByRole("button", { name: t.loadNewer, exact: true }).count()) {
-          await page.getByRole("button", { name: t.loadNewer, exact: true }).click();
-          await expect(
-            page.getByRole("button", { name: t.loadingHistory, exact: true }),
-          ).toHaveCount(0);
+        const articles = page.getByRole("article");
+        const loadNewer = page.getByRole("button", { name: t.loadNewer, exact: true });
+        const opened = await articles.count();
+        await loadNewer.click();
+        await expect.poll(() => articles.count()).toBeGreaterThan(opened);
+        // Reaching the newest page must not skip the messages that were just loaded.
+        while (await loadNewer.count()) {
+          const loaded = await articles.count();
+          const lastRead = await page.evaluate(() => {
+            const history = document.querySelector(".message-history")!;
+            const last = [...history.querySelectorAll<HTMLElement>("[data-message]")].at(-1)!;
+            history.scrollTop = history.scrollHeight;
+            return last.dataset.message;
+          });
+          await expect.poll(() => articles.count()).toBeGreaterThan(loaded);
+          await expect(page.locator(`[data-message="${lastRead}"]`)).toBeInViewport();
         }
       }
       await expect(page.getByRole("button", { name: t.backToNewest, exact: true })).toHaveCount(0);
