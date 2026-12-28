@@ -61,7 +61,7 @@ CREATE TABLE channel_purges (
 
 CREATE FUNCTION search_text(value text) RETURNS text
   LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-  RETURN lower(translate(normalize(value, NFC), 'ĄĆĘŁŃÓŚŹŻąćęłńóśźż', 'ACELNOSZZacelnoszz'));
+  RETURN lower(translate(normalize(value, NFC), 'ĄĆĘŁŃÓŚŹŻąćęłńóśźż', 'ACELNOSZZacelnoszz') COLLATE "pg_c_utf8");
 
 CREATE SEQUENCE message_revisions;
 CREATE TABLE messages (

@@ -44,10 +44,26 @@ type SearchPage struct {
 
 func foldSearch(text string) string {
 	return strings.Map(func(r rune) rune {
-		if i := strings.IndexRune("ĄĆĘŁŃÓŚŹŻąćęłńóśźż", r); i >= 0 {
-			r = []rune("ACELNOSZZacelnoszz")[utf8.RuneCountInString("ĄĆĘŁŃÓŚŹŻąćęłńóśźż"[:i])]
+		switch r {
+		case 'Ą', 'ą':
+			return 'a'
+		case 'Ć', 'ć':
+			return 'c'
+		case 'Ę', 'ę':
+			return 'e'
+		case 'Ł', 'ł':
+			return 'l'
+		case 'Ń', 'ń':
+			return 'n'
+		case 'Ó', 'ó':
+			return 'o'
+		case 'Ś', 'ś':
+			return 's'
+		case 'Ź', 'ź', 'Ż', 'ż':
+			return 'z'
+		default:
+			return unicode.ToLower(r)
 		}
-		return unicode.ToLower(r)
 	}, norm.NFC.String(text))
 }
 func searchWords(query string) ([]string, error) {
@@ -59,8 +75,12 @@ func searchWords(query string) ([]string, error) {
 	if len(words) > 8 {
 		return nil, ErrInvalidQuery
 	}
+	unique := make([]string, 0, len(words))
 	eligible := false
 	for _, word := range words {
+		if !slices.Contains(unique, word) {
+			unique = append(unique, word)
+		}
 		run := 0
 		for _, r := range word {
 			if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -74,7 +94,7 @@ func searchWords(query string) ([]string, error) {
 	if !eligible {
 		return nil, ErrInvalidQuery
 	}
-	return words, nil
+	return unique, nil
 }
 
 // SearchMessages reads both sources in one snapshot. Each source yields unique messages,
@@ -93,10 +113,7 @@ func (s *Store) searchMessages(ctx context.Context, query, channel string, befor
 		merged := map[int64]SearchResult{}
 		for _, files := range []bool{false, true} {
 			read := func(probe int) ([]SearchResult, error) {
-				query, args := messageSearchSQL(words, channel, before, files)
-				if probe > 0 {
-					query = messageSearchProbeSQL(query, channel, before, probe)
-				}
+				query, args := messageSearchSQL(words, channel, before, files, probe)
 				rows, err := tx.Query(ctx, query, args...)
 				if err != nil {
 					return nil, err
@@ -115,7 +132,7 @@ func (s *Store) searchMessages(ctx context.Context, query, channel string, befor
 			}
 			var results []SearchResult
 			var err error
-			if !files && probeSize > 0 {
+			if probeSize > 0 {
 				results, err = read(probeSize)
 			}
 			if err == nil && len(results) < 26 {
@@ -202,6 +219,9 @@ func searchSegments(text string, words []string, limit int) []Segment {
 		for end > start && !boundary(end) {
 			end--
 		}
+		if end == start {
+			end = min(len(runes), start+limit)
+		}
 	}
 	segments := []Segment{}
 	if start > 0 {
@@ -222,15 +242,20 @@ func searchSegments(text string, words []string, limit int) []Segment {
 }
 
 // Separate SQL shapes preserve the sequence and channel index bounds in generic plans.
-func messageSearchSQL(words []string, channel string, before int64, files bool) (string, []any) {
+// When probe > 0, a bounded, ordered index read keeps the text predicate outside the
+// scan; if it yields fewer than 26 matches, the complete GIN query supplies the result.
+func messageSearchSQL(words []string, channel string, before int64, files bool, probe int) (string, []any) {
 	args := []any{}
 	bound := func(value any) string { args = append(args, value); return fmt.Sprintf("$%d", len(args)) }
+	var channelArg, beforeArg string
 	where := "m.body IS NOT NULL"
 	if channel != "" {
-		where += " AND m.channel_id=" + bound(channel)
+		channelArg = bound(channel)
+		where += " AND m.channel_id=" + channelArg
 	}
 	if before != 0 {
-		where += " AND m.sequence<" + bound(before)
+		beforeArg = bound(before)
+		where += " AND m.sequence<" + beforeArg
 	}
 	source, name, distinct, join, order := "m.body", "NULL::text", "", "", "m.sequence DESC"
 	if files {
@@ -245,21 +270,17 @@ func messageSearchSQL(words []string, channel string, before int64, files bool) 
 	for _, word := range words {
 		where += " AND search_text(" + source + ") LIKE " + bound("%"+escape.Replace(word)+"%") + ` ESCAPE '\'`
 	}
-	return "SELECT " + distinct + "m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,m.created_at,m.body," + name + messageRows + join + " JOIN channels c ON c.id=m.channel_id WHERE " + where + " ORDER BY " + order + " LIMIT 26", args
-}
-
-// LIMIT keeps the text predicate outside this bounded, ordered index read. If it
-// yields fewer than 26 matches, the complete GIN query supplies the result instead.
-func messageSearchProbeSQL(query, channel string, before int64, size int) string {
-	where := "body IS NOT NULL"
-	position := 1
-	if channel != "" {
-		where += " AND channel_id=$1"
-		position++
+	from := messageRows
+	if probe > 0 {
+		probeWhere := "body IS NOT NULL"
+		if channelArg != "" {
+			probeWhere += " AND channel_id=" + channelArg
+		}
+		if beforeArg != "" {
+			probeWhere += " AND sequence<" + beforeArg
+		}
+		probeFrom := fmt.Sprintf("FROM (SELECT * FROM messages WHERE %s ORDER BY sequence DESC LIMIT %d) m", probeWhere, probe)
+		from = strings.Replace(from, "FROM messages m", probeFrom, 1)
 	}
-	if before != 0 {
-		where += fmt.Sprintf(" AND sequence<$%d", position)
-	}
-	source := fmt.Sprintf("FROM (SELECT * FROM messages WHERE %s ORDER BY sequence DESC LIMIT %d) m", where, size)
-	return strings.Replace(query, "FROM messages m", source, 1)
+	return "SELECT " + distinct + "m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,m.created_at,m.body," + name + from + join + " JOIN channels c ON c.id=m.channel_id WHERE " + where + " ORDER BY " + order + " LIMIT 26", args
 }

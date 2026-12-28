@@ -242,6 +242,15 @@ func TestSearchGraphemeBoundaries(t *testing.T) {
 			}
 		}
 	}
+	giant := "a" + strings.Repeat("\u0301", 200)
+	segs := searchSegments(giant, []string{"needle"}, 160)
+	if len(segs) < 2 || segs[0].Text == "…" || len(segs[0].Text) == 0 {
+		t.Fatalf("empty excerpt for oversized cluster: %#v", segs)
+	}
+	words, err := searchWords("alpha ALPHA alpha beta")
+	if err != nil || !reflect.DeepEqual(words, []string{"alpha", "beta"}) {
+		t.Fatalf("unexpected deduplicated words: %#v err=%v", words, err)
+	}
 }
 
 func TestSearchProbeMatchesCompleteSearch(t *testing.T) {

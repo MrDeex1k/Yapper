@@ -71,9 +71,9 @@ type CommunityAPI struct {
 	fileLimit                  requestLimit
 	reactionLimit              requestLimit
 	searchLimit                requestLimit
-	uploads                    map[string]*activeUpload // guarded by mu
-	uploadSlots, downloadSlots slots
-	traffic                    traffic
+	uploads                                 map[string]*activeUpload // guarded by mu
+	uploadSlots, downloadSlots, searchSlots slots
+	traffic                                 traffic
 }
 
 const eventsPath = "/api/v1/events"

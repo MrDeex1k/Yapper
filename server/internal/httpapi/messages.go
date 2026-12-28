@@ -25,17 +25,28 @@ func (a *CommunityAPI) messageRoutes() {
 	a.mux.HandleFunc("POST /api/v1/message-retention", a.setMessageRetention)
 }
 
+func parseCursor(query url.Values, name string, minValue int64) (int64, bool) {
+	if len(query[name]) > 1 {
+		return 0, false
+	}
+	if !query.Has(name) {
+		return 0, true
+	}
+	cursor, err := strconv.ParseInt(query.Get(name), 10, 64)
+	if err != nil || cursor < minValue {
+		return 0, false
+	}
+	return cursor, true
+}
+
 func historyCursor(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query[name]) > 1 {
+	if err != nil || !validID(r.PathValue("id")) {
 		fail(w, 400, "invalid_request")
 		return 0, false
 	}
-	var cursor int64
-	if query.Has(name) {
-		cursor, err = strconv.ParseInt(query.Get(name), 10, 64)
-	}
-	if !validID(r.PathValue("id")) || err != nil || cursor < 0 {
+	cursor, ok := parseCursor(query, name, 0)
+	if !ok {
 		fail(w, 400, "invalid_request")
 		return 0, false
 	}
@@ -53,22 +64,25 @@ func (a *CommunityAPI) timeline(w http.ResponseWriter, r *http.Request) {
 			count++
 		}
 	}
-	if err != nil || count > 1 {
+	channelID := r.PathValue("id")
+	if err != nil || count > 1 || !validID(channelID) {
 		fail(w, 400, "invalid_request")
 		return
 	}
 	cursor := community.HistoryCursor{}
 	for _, field := range []struct {
-		name  string
-		value *int64
-	}{{"before", &cursor.Before}, {"after", &cursor.After}, {"around", &cursor.Around}} {
-		value, ok := historyCursor(w, r, field.name)
+		name     string
+		minValue int64
+		value    *int64
+	}{{"before", 0, &cursor.Before}, {"after", 1, &cursor.After}, {"around", 1, &cursor.Around}} {
+		value, ok := parseCursor(query, field.name, field.minValue)
 		if !ok {
+			fail(w, 400, "invalid_request")
 			return
 		}
 		*field.value = value
 	}
-	result, err := a.store.HistoryPage(r.Context(), r.PathValue("id"), cursor)
+	result, err := a.store.HistoryPage(r.Context(), channelID, cursor)
 	if err != nil {
 		resultError(w, err)
 		return
