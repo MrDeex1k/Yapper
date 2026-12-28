@@ -264,6 +264,15 @@ impl Yapper {
         Self::watch_activity(window, cx);
         let workspace_focus = cx.focus_handle();
         window.focus(&workspace_focus, cx);
+        // Shortcuts need a focused element, also after the focused one disappears.
+        cx.on_focus_lost(window, |app, window, cx| {
+            if app.search.open {
+                window.focus(&gpui::Focusable::focus_handle(&app.search_input, cx), cx);
+            } else {
+                window.focus(&app.workspace_focus, cx);
+            }
+        })
+        .detach();
         Self {
             runtime,
             language,

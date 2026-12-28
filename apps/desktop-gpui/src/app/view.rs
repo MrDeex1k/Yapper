@@ -883,6 +883,9 @@ impl Yapper {
                         )
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.channels_open = !app.channels_open;
+                            if app.channels_open {
+                                app.search.open = false;
+                            }
                             cx.notify();
                         })),
                 )

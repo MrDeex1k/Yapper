@@ -4,7 +4,10 @@ use super::{
     reactions::{self, ReactionPicker},
 };
 use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
-use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window as AppWindow, px};
+use gpui::{
+    Context, FollowMode, ListAlignment, ListOffset, ListScrollEvent, ListState,
+    Window as AppWindow, px,
+};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -85,6 +88,17 @@ pub(super) struct Window {
     pub(super) loading_newer: bool,
     revision: Option<i64>,
     pub(super) catching_up: bool,
+}
+
+/// Tells whether the oldest and the newest loaded messages are near the visible ones.
+///
+/// Uses only the event: the list is borrowed while it calls its scroll handler, so reading
+/// its state there panics.
+fn near_edges(event: &ListScrollEvent) -> (bool, bool) {
+    (
+        event.visible_range.start <= OLDER_THRESHOLD,
+        event.visible_range.end + OLDER_THRESHOLD >= event.count,
+    )
 }
 
 impl std::ops::Deref for Chat {
@@ -771,12 +785,11 @@ impl Yapper {
             }
             let _ = app.update(cx, |app, cx| {
                 if app.chat.as_ref().is_some_and(|chat| chat.error.is_none()) {
-                    if event.visible_range.start <= OLDER_THRESHOLD {
+                    let (oldest, newest) = near_edges(event);
+                    if oldest {
                         app.load_older(cx);
                     }
-                    if app.chat.as_ref().is_some_and(|chat| {
-                        event.visible_range.end + OLDER_THRESHOLD >= chat.history.item_count()
-                    }) {
+                    if newest {
                         app.load_newer(cx);
                     }
                 }
@@ -1157,6 +1170,21 @@ impl Yapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_near_an_edge_asks_for_more_messages() {
+        let edges = |visible_range| {
+            near_edges(&ListScrollEvent {
+                visible_range,
+                count: 50,
+                is_scrolled: true,
+                is_following_tail: false,
+            })
+        };
+        assert_eq!(edges(5..15), (true, false));
+        assert_eq!(edges(6..44), (false, false));
+        assert_eq!(edges(35..45), (false, true));
+    }
 
     fn message(sequence: i64, revision: i64) -> Message {
         Message {

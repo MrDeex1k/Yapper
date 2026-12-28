@@ -338,6 +338,20 @@ impl Yapper {
                     }),
                 ),
             )
+            .when(
+                !self.search.submitted || self.search.error == Some(Failure::Refused),
+                |panel| panel.child(copy.search_hint),
+            )
+            .when(self.search.loading && results.is_empty(), |panel| {
+                panel.child(copy.search_loading)
+            })
+            .when(
+                self.search.submitted
+                    && !self.search.loading
+                    && self.search.error.is_none()
+                    && results.is_empty(),
+                |panel| panel.child(copy.search_empty),
+            )
             .child(
                 div()
                     .id("search-results")
@@ -394,20 +408,6 @@ impl Yapper {
                             }))
                     })),
             )
-            .when(
-                !self.search.submitted || self.search.error == Some(Failure::Refused),
-                |panel| panel.child(copy.search_hint),
-            )
-            .when(self.search.loading, |panel| {
-                panel.child(copy.search_loading)
-            })
-            .when(
-                self.search.submitted
-                    && !self.search.loading
-                    && self.search.error.is_none()
-                    && results.is_empty(),
-                |panel| panel.child(copy.search_empty),
-            )
             .when_some(
                 self.search.error.filter(|error| *error != Failure::Refused),
                 |panel, error| {
@@ -426,6 +426,9 @@ impl Yapper {
                             app.submit_search(app.search.before != 0, cx)
                         })),
                 )
+            })
+            .when(self.search.loading && !results.is_empty(), |panel| {
+                panel.child(copy.search_loading)
             })
             .when(self.search.before != 0, |panel| {
                 panel.child(
