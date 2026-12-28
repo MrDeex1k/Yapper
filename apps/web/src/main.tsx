@@ -35,6 +35,7 @@ import { useConversation } from "./use-conversation";
 import { useVoice } from "./use-voice";
 import { VoicePanel, subscribeToCompactLayout, isCompactLayout } from "./voice-panel";
 import { errorText } from "./errors";
+import { MessageSearch } from "./message-search";
 import { MessageHistory } from "./message-history";
 import { createDrafts } from "./drafts";
 import { MessageComposer } from "./message-composer";
@@ -439,7 +440,10 @@ function Conversation({
   }, []);
   function switchChannel(nextChannelId: string) {
     closeChannels();
-    if (nextChannelId === channelId) return;
+    if (nextChannelId === channelId) {
+      conversation.backToNewest();
+      return;
+    }
     void navigate({ search: { channel: nextChannelId } });
     setError(null);
   }
@@ -506,6 +510,17 @@ function Conversation({
           <strong>{channelName}</strong>
         </div>
         <div className="topbar-tools">
+          <MessageSearch
+            channelId={channelId}
+            channels={user.channels}
+            locale={locale}
+            onMessage={(nextChannelId, sequence) => {
+              closeChannels();
+              conversation.openMessage(nextChannelId, sequence);
+              if (nextChannelId !== channelId)
+                void navigate({ search: { channel: nextChannelId } });
+            }}
+          />
           <ConnectionStatus conversation={conversation} locale={locale} />
           {language}
         </div>
@@ -563,6 +578,10 @@ function Conversation({
           hasOlder={conversation.hasOlder}
           loadingOlder={conversation.loadingOlder}
           onLoadOlder={conversation.loadOlder}
+          hasNewer={conversation.hasNewer}
+          loadingNewer={conversation.loadingNewer}
+          onLoadNewer={conversation.loadNewer}
+          target={conversation.target}
           onChanged={conversation.refresh}
           archived={selectedTextChannel?.archived ?? false}
           locked={conversation.status === "kicked"}
@@ -574,6 +593,12 @@ function Conversation({
           onModerationNotice={updateModerationNotice}
         />
         <div className="composer-area">
+          {conversation.hasNewer && (
+            <Button variant="outline" size="sm" onClick={conversation.backToNewest}>
+              {conversation.newerArrived && <span className="newer-dot" aria-hidden="true" />}
+              {t.backToNewest}
+            </Button>
+          )}
           <output className="composer-hint">{moderationNotice && t[moderationNotice]}</output>
           {(error ?? conversation.error) !== null && (
             <p role="alert" className="error-message">

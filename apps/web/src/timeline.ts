@@ -2,7 +2,13 @@ import type { Message } from "@yapper/api";
 import { api, APIError } from "./api";
 import { retryDelay } from "./events";
 
-export type HistoryState = { messages: Message[]; hasOlder: boolean; loadingOlder: boolean };
+export type HistoryState = {
+  messages: Message[];
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  hasNewer: boolean;
+  loadingNewer: boolean;
+};
 type TimelineObserver = {
   onHistory: (page: HistoryState) => void;
   onError: (error: unknown) => void;
@@ -15,7 +21,7 @@ export type Timeline = ReturnType<typeof createTimeline>;
  */
 // Page reads and change reads share a queue. A late page response cannot restore
 // a message whose deletion was already applied by the same timeline.
-export function createTimeline(channelId: string, observer: TimelineObserver) {
+export function createTimeline(channelId: string, observer: TimelineObserver, around?: number) {
   const controller = new AbortController();
   const { signal } = controller;
   const messages = new Map<string, Message>();
@@ -24,6 +30,8 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
   let revision: number | null = null;
   let olderPageBeforeSequence = 0;
   let loadingOlder = false;
+  let loadingNewer = false;
+  let newerPageAfterSequence = 0;
   let open = false;
   let dirty = false;
   let queued = false;
@@ -61,6 +69,8 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
       messages: snapshot(),
       hasOlder: olderPageBeforeSequence !== 0,
       loadingOlder,
+      hasNewer: newerPageAfterSequence !== 0,
+      loadingNewer,
     });
   }
   function reportError(error: unknown) {
@@ -74,11 +84,18 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
       .catch(reportError);
   }
   async function readPage(beforeSequence: number) {
-    const page = await api.timeline(channelId, beforeSequence, signal);
+    const page = await api.timeline(
+      channelId,
+      beforeSequence === 0 && around !== undefined ? { around } : beforeSequence,
+      signal,
+    );
     ordered = undefined;
     for (const message of page.messages) messages.set(message.id, message);
     olderPageBeforeSequence = page.before;
-    if (beforeSequence === 0) revision = page.revision;
+    if (beforeSequence === 0) {
+      revision = page.revision;
+      newerPageAfterSequence = page.after ?? 0;
+    }
   }
   async function readChanges(afterRevision: number) {
     while (!signal.aborted) {
@@ -86,7 +103,10 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
       if (changes.length) ordered = undefined;
       for (const change of changes) {
         if (!change.message) messages.delete(change.id);
-        else if (change.message.sequence >= olderPageBeforeSequence)
+        else if (
+          change.message.sequence >= olderPageBeforeSequence &&
+          (newerPageAfterSequence === 0 || change.message.sequence <= newerPageAfterSequence)
+        )
           messages.set(change.id, change.message);
         afterRevision = change.revision;
       }
@@ -145,7 +165,11 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
         sync();
         return;
       }
-      insert(message);
+      if (
+        message.sequence >= olderPageBeforeSequence &&
+        (newerPageAfterSequence === 0 || message.sequence <= newerPageAfterSequence)
+      )
+        insert(message);
       revision = message.revision;
       publish();
     },
@@ -155,6 +179,28 @@ export function createTimeline(channelId: string, observer: TimelineObserver) {
       if (revision === null || message.revision <= revision) return;
       insert(message);
       publish();
+    },
+    contains(sequence: number) {
+      return snapshot().some((message) => message.sequence === sequence);
+    },
+    loadNewer() {
+      if (signal.aborted || loadingNewer || newerPageAfterSequence === 0) return;
+      loadingNewer = true;
+      publish();
+      enqueue(async () => {
+        try {
+          const page = await api.timeline(channelId, { after: newerPageAfterSequence }, signal);
+          for (const message of page.messages) insert(message);
+          newerPageAfterSequence = page.after;
+          if (page.after === 0) {
+            revision = Math.min(revision ?? page.revision, page.revision);
+            await readChanges(revision);
+          }
+        } finally {
+          loadingNewer = false;
+          publish();
+        }
+      });
     },
     loadOlder() {
       if (signal.aborted || loadingOlder || olderPageBeforeSequence === 0) return;

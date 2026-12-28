@@ -5,7 +5,13 @@ import { retryDelay, subscribeEvents, type ConnectionState } from "./events";
 import { createTimeline, type HistoryState, type Timeline } from "./timeline";
 import { createUnread } from "./unread";
 
-const emptyHistory: HistoryState = { messages: [], hasOlder: false, loadingOlder: false };
+const emptyHistory: HistoryState = {
+  messages: [],
+  hasOlder: false,
+  loadingOlder: false,
+  hasNewer: false,
+  loadingNewer: false,
+};
 const keptTimelines = 20;
 type RefreshCommunity = (signal: AbortSignal) => Promise<CurrentUser | undefined>;
 
@@ -21,6 +27,8 @@ export function useConversation(
   const [communityError, setCommunityError] = useState<unknown>(null);
   const [timelineError, setTimelineError] = useState<unknown>(null);
   const [memberRevision, setMemberRevision] = useState(0);
+  const [target, setTarget] = useState<{ sequence: number; request: number } | null>(null);
+  const [newerArrived, setNewerArrived] = useState(false);
   const [unread, setUnread] = useState<ReadonlySet<string>>(new Set());
   const paused = status === "kicked";
   const [previousChannelId, setPreviousChannelId] = useState(channelId);
@@ -39,6 +47,8 @@ export function useConversation(
       setCommunityError,
       setTimelineError,
       setUnread,
+      setTarget,
+      setNewerArrived,
       membersChanged: () => setMemberRevision((revision) => revision + 1),
     });
     session.current = next;
@@ -70,15 +80,23 @@ export function useConversation(
     refresh,
     sent: (message: Message) => session.current?.sent(message),
     loadOlder,
+    loadNewer: () => session.current?.loadNewer(),
+    openMessage: (channel: string, sequence: number) =>
+      session.current?.openMessage(channel, sequence),
+    backToNewest: () => session.current?.backToNewest(),
+    target,
+    newerArrived,
   };
 }
 
 type ConversationObserver = {
-  setHistory: (page: HistoryState) => void;
+  setHistory: (page: HistoryState | null) => void;
   setStatus: (status: ConnectionState) => void;
   setError: (error: unknown) => void;
   setCommunityError: (error: unknown) => void;
   setTimelineError: (error: unknown) => void;
+  setTarget: (target: { sequence: number; request: number } | null) => void;
+  setNewerArrived: (arrived: boolean) => void;
   setUnread: (channelIds: ReadonlySet<string>) => void;
   membersChanged: () => void;
 };
@@ -93,6 +111,8 @@ function openSession(
   // Ordered from the least to the most recently opened channel.
   const timelines = new Map<string, Timeline>();
   let current: { channelId: string; timeline: Timeline } | undefined;
+  let window: Timeline | undefined;
+  let targetRequest = 0;
   let connected = false;
   let communityUpdate = 0;
   let communityFailures = 0;
@@ -162,9 +182,14 @@ function openSession(
           break;
         case "message.created": {
           const { previousRevision, ...message } = event.payload;
-          if (message.channelId === current?.channelId)
+          if (message.channelId === current?.channelId) {
+            if (window) {
+              timelines.get(message.channelId)?.receive(message, previousRevision);
+              unread.announce(message);
+              if (message.authorId !== participantId) observer.setNewerArrived(true);
+            }
             current.timeline.receive(message, previousRevision);
-          else unread.announce(message);
+          } else unread.announce(message);
           break;
         }
         case "channel.read":
@@ -173,44 +198,115 @@ function openSession(
       }
     },
   });
+  function cache(channelId: string, timeline: Timeline) {
+    timelines.delete(channelId);
+    timelines.set(channelId, timeline);
+    const [oldest] = timelines;
+    if (timelines.size > keptTimelines && oldest) {
+      timelines.delete(oldest[0]);
+      oldest[1].dispose();
+    }
+  }
+  function discardWindow() {
+    window?.dispose();
+    window = undefined;
+    observer.setTarget(null);
+    observer.setNewerArrived(false);
+  }
+  function show(channelId: string) {
+    if (current?.channelId === channelId) {
+      current.timeline.show();
+      return;
+    }
+    current?.timeline.hide();
+    discardWindow();
+    current = undefined;
+    unread.show(channelId);
+    events.retryAccess();
+    if (!channelId) return;
+    const timeline =
+      timelines.get(channelId) ??
+      createTimeline(channelId, {
+        onHistory(page) {
+          observer.setHistory(page);
+          unread.seen(channelId, page.messages);
+        },
+        onError: observer.setTimelineError,
+      });
+    cache(channelId, timeline);
+    current = { channelId, timeline };
+    timeline.show();
+  }
+  function backToNewest() {
+    if (!window || !current) {
+      observer.setTarget(null);
+      return;
+    }
+    const channelId = current.channelId;
+    discardWindow();
+    current = undefined;
+    show(channelId);
+  }
   return {
-    show(channelId: string) {
-      if (current?.channelId === channelId) return;
+    show,
+    backToNewest,
+    openMessage(channelId: string, sequence: number) {
+      if (current?.channelId === channelId && current.timeline.contains(sequence)) {
+        observer.setTarget({ sequence, request: ++targetRequest });
+        return;
+      }
+      const live = timelines.get(channelId);
       current?.timeline.hide();
-      current = undefined;
-      unread.show(channelId);
-      events.retryAccess();
-      if (!channelId) return;
-      const timeline =
-        timelines.get(channelId) ??
-        createTimeline(channelId, {
+      discardWindow();
+      observer.setTimelineError(null);
+      observer.setTarget({ sequence, request: ++targetRequest });
+      if (live?.contains(sequence)) {
+        current = undefined;
+        show(channelId);
+        observer.setTarget({ sequence, request: targetRequest });
+        return;
+      }
+      unread.suspend(channelId);
+      const opened = createTimeline(
+        channelId,
+        {
           onHistory(page) {
+            if (current?.timeline !== opened) return;
             observer.setHistory(page);
-            unread.seen(channelId, page.messages);
+            if (!page.hasNewer) {
+              if (window === opened) {
+                timelines.get(channelId)?.dispose();
+                cache(channelId, opened);
+                window = undefined;
+                observer.setNewerArrived(false);
+              }
+              unread.show(channelId);
+              unread.seen(channelId, page.messages);
+            }
           },
           onError: observer.setTimelineError,
-        });
-      timelines.delete(channelId);
-      timelines.set(channelId, timeline);
-      const [oldest] = timelines;
-      if (timelines.size > keptTimelines && oldest) {
-        timelines.delete(oldest[0]);
-        oldest[1].dispose();
-      }
-      current = { channelId, timeline };
-      timeline.show();
+        },
+        sequence,
+      );
+      window = opened;
+      current = { channelId, timeline: opened };
+      observer.setHistory(null);
+      opened.show();
     },
     refresh(channelId: string) {
       if (current?.channelId === channelId) current.timeline.sync();
     },
     sent(message: Message) {
+      if (message.channelId === current?.channelId) backToNewest();
       timelines.get(message.channelId)?.add(message);
       // The event connection announces the message too and reads the changes before it.
       if (!connected && current?.channelId === message.channelId) current.timeline.sync();
     },
     loadOlder: () => current?.timeline.loadOlder(),
+    loadNewer: () => current?.timeline.loadNewer(),
     close() {
       controller.abort();
+      window?.dispose();
       clearTimeout(verification);
       clearTimeout(communityRetry);
       unread.close();

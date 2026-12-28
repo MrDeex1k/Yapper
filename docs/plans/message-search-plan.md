@@ -196,13 +196,13 @@ createTimeline(channelId: string, observer: TimelineObserver, around?: number)
 // useConversation gains openMessage(channelId, sequence), backToNewest(), newerArrived.
 ```
 
-- [ ] Write failing window tests: rules 2 and 3 with a message created during the last `after` read; an edit above `after` is ignored; no read report while `hasNewer`; a second `openMessage` cancels the first; `backToNewest` shows the live history; sending returns to it.
-- [ ] Write failing search tests: Enter sends one request; a late response of an older query is ignored; each state in "Interface" is shown; results remain after closing and opening the dialog.
-- [ ] Run `pnpm test`. Expect these tests to fail.
-- [ ] Implement the window, then the dialog. `followLatest` must stay off while `hasNewer`. Messages added below must not move the ones being read.
-- [ ] Add an E2E case: find a message older than 100 others from a different channel, open it, scroll down to the newest, and send a reply. Repeat with the keyboard only and at 390 px.
-- [ ] Run `pnpm check` and `pnpm test:e2e`. Expect both to pass. Check both languages.
-- [ ] Commit `feat(web): search messages`.
+- [x] Write failing window tests: rules 2 and 3 with a message created during the last `after` read; an edit above `after` is ignored; no read report while `hasNewer`; a second `openMessage` cancels the first; `backToNewest` shows the live history; sending returns to it.
+- [x] Write failing search tests: Enter sends one request; a late response of an older query is ignored; each state in "Interface" is shown; results remain after closing and opening the dialog.
+- [x] Run `pnpm test`. Expect these tests to fail.
+- [x] Implement the window, then the dialog. `followLatest` must stay off while `hasNewer`. Messages added below must not move the ones being read.
+- [x] Add an E2E case: find a message older than 100 others from a different channel, open it, scroll down to the newest, and send a reply. Repeat with the keyboard only and at 390 px.
+- [x] Run `pnpm check` and `pnpm test:e2e`. Expect both to pass. Check both languages.
+- [x] Commit `feat(web): search messages`.
 
 ### Task 4: GPUI
 

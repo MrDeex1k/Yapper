@@ -1014,3 +1014,108 @@ test("persists local chat appearance and restores defaults", async ({ page }) =>
   await expect(workspace).toHaveAttribute("data-dense", "false");
   await expect(workspace).toHaveAttribute("data-neutral", "false");
 });
+
+test("searches an old message in another channel and extends its window to reply", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await openOwner(page);
+  const { token } = (await (await page.request.get("/api/auth/token")).json()) as { token: string };
+  const headers = { Authorization: `Bearer ${token}`, Origin: new URL(page.url()).origin };
+  const channelName = unique("search");
+  const created = await page.request.post(channelsPath, {
+    headers,
+    data: { name: channelName, kind: "text", categoryId: "" },
+  });
+  expect(created.ok()).toBe(true);
+  const catalog = (await (await page.request.get("/api/v1/me", { headers })).json()) as {
+    channels: { id: string; name: string }[];
+  };
+  const channelId = catalog.channels.find((channel) => channel.name === channelName)!.id;
+  const code = await inviteGuests(page, 1);
+  const guest = await browser.newContext({ baseURL: new URL(page.url()).origin, locale: "en-US" });
+  const target = unique("Searchable needle");
+  try {
+    const writer = await guest.newPage();
+    await join(writer, unique("Writer"), code);
+    for (let index = 0; index < 106; index++) {
+      // Respect the participant allowance while seeding more than two pages.
+      if (index >= 18) await new Promise((resolve) => setTimeout(resolve, 510));
+      const sent = await writer.request.post(`${channelsPath}/${channelId}/messages`, {
+        headers: { Origin: new URL(page.url()).origin },
+        data: { requestId: randomUUID(), body: index === 0 ? target : `Later message ${index}` },
+      });
+      expect(sent.status(), `Seed message ${index}`).toBe(200);
+    }
+    let searches = 0;
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/v1/messages/search"
+      )
+        searches++;
+    });
+    for (const narrow of [false, true]) {
+      await page.goto("/");
+      const t = narrow ? pl : en;
+      if (narrow) {
+        await page.getByRole("combobox", { name: en.language }).selectOption("pl");
+        await page.setViewportSize({ width: 390, height: 844 });
+      }
+      if (narrow) await page.keyboard.press("ControlOrMeta+k");
+      else await page.getByRole("button", { name: t.searchMessages, exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: t.searchMessages });
+      const input = dialog.getByRole("textbox", { name: t.searchMessages });
+      await expect(input).toBeFocused();
+      expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      const previousSearches = searches;
+      await input.fill(target);
+      expect(searches).toBe(previousSearches);
+      await input.press("Enter");
+      const result = dialog.getByRole("button").filter({ hasText: target });
+      await expect(result).toHaveCount(1);
+      expect(searches).toBe(previousSearches + 1);
+      if (narrow) {
+        await input.press("ArrowDown");
+        await expect(result).toBeFocused();
+        await page.keyboard.press("Enter");
+      } else await result.click();
+      await expect(dialog).toHaveCount(0);
+      const row = page.getByRole("article").filter({ hasText: target });
+      await expect(row).toBeVisible();
+      await expect(row).toBeFocused();
+      await expect(page.getByRole("button", { name: t.backToNewest, exact: true })).toBeVisible();
+      if (narrow) {
+        await expect
+          .poll(async () => {
+            await page.keyboard.press("PageDown");
+            return page.getByRole("button", { name: t.backToNewest, exact: true }).count();
+          })
+          .toBe(0);
+      } else {
+        while (await page.getByRole("button", { name: t.loadNewer, exact: true }).count()) {
+          await page.getByRole("button", { name: t.loadNewer, exact: true }).click();
+          await expect(
+            page.getByRole("button", { name: t.loadingHistory, exact: true }),
+          ).toHaveCount(0);
+        }
+      }
+      await expect(page.getByRole("button", { name: t.backToNewest, exact: true })).toHaveCount(0);
+      const reply = unique("Found reply");
+      const composer = page.getByRole("textbox", { name: t.messagePlaceholder });
+      if (narrow) {
+        for (let tabs = 0; tabs < 12; tabs++) {
+          if (await composer.evaluate((node) => node === document.activeElement)) break;
+          await page.keyboard.press("Shift+Tab");
+        }
+        await expect(composer).toBeFocused();
+      }
+      await composer.fill(reply);
+      await composer.press("Enter");
+      await expect(page.getByRole("article").filter({ hasText: reply })).toBeVisible();
+    }
+  } finally {
+    await guest.close();
+  }
+});

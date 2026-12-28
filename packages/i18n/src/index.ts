@@ -1,4 +1,14 @@
 export const en = {
+  searchMessages: "Search messages",
+  searchLoading: "Searching…",
+  searchAllChannels: "All channels",
+  searchThisChannel: "This channel",
+  searchHint: "Enter at least 3 letters or digits in a row.",
+  searchEmpty: "No messages found",
+  searchMore: "Show more results",
+  backToNewest: "Back to newest",
+  messageMissing: "This message is no longer available",
+
   currentServer: "Current server",
   join: "Join the conversation",
   joinDescription: "A familiar voice is one nickname away.",
@@ -76,6 +86,7 @@ export const en = {
   send: "Send message",
   messageHistory: "Message history",
   loadOlder: "Load older messages",
+  loadNewer: "Load newer messages",
   unreadMessages: "Unread messages",
   editMessage: "Edit message",
   deleteMessage: "Delete message",
@@ -309,6 +320,15 @@ export const en = {
 } as const;
 export type Locale = "en" | "pl";
 export const pl: Record<keyof typeof en, string> = {
+  searchMessages: "Szukaj wiadomości",
+  searchLoading: "Szukanie…",
+  searchAllChannels: "Wszystkie kanały",
+  searchThisChannel: "Ten kanał",
+  searchHint: "Wpisz co najmniej 3 litery lub cyfry z rzędu.",
+  searchEmpty: "Nie znaleziono wiadomości",
+  searchMore: "Pokaż więcej wyników",
+  backToNewest: "Wróć do najnowszych",
+  messageMissing: "Ta wiadomość nie jest już dostępna",
   currentServer: "Bieżący serwer",
   join: "Dołącz do rozmowy",
   joinDescription: "Od znajomego głosu dzieli Cię tylko nick.",
@@ -388,6 +408,7 @@ export const pl: Record<keyof typeof en, string> = {
   send: "Wyślij wiadomość",
   messageHistory: "Historia wiadomości",
   loadOlder: "Wczytaj starsze wiadomości",
+  loadNewer: "Wczytaj nowsze wiadomości",
   unreadMessages: "Nieprzeczytane wiadomości",
   editMessage: "Edytuj wiadomość",
   deleteMessage: "Usuń wiadomość",
