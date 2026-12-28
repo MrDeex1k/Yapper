@@ -233,8 +233,8 @@ pub struct SearchResult {
     pub sequence: i64,
     pub channel_id: String,
     pub nickname: String,
-    #[serde(default, deserialize_with = "optional_timestamp")]
-    pub created_at: Option<jiff::Timestamp>,
+    #[serde(default, deserialize_with = "timestamp")]
+    pub created_at: Option<Timestamp>,
     pub excerpt: Vec<Segment>,
     pub file_name: Option<Vec<Segment>>,
 }

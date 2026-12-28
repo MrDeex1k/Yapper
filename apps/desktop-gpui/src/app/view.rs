@@ -920,7 +920,9 @@ impl Yapper {
                         self.search.open,
                         cx,
                     )
-                    .on_click(cx.listener(|app, _, window, cx| app.open_search(window, cx))),
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.open_search(window, cx);
+                    })),
                 )
             })
             .child(

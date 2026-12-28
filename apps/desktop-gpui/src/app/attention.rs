@@ -1,6 +1,6 @@
 //! Tells the user about new messages while they look at something else.
 
-use super::Yapper;
+use super::{Yapper, chat::Chat};
 use gpui::{App, Context, FutureExt, SystemNotification, Task, Window};
 use std::{cell::RefCell, collections::HashSet, mem, rc::Rc, time::Duration};
 
@@ -212,13 +212,13 @@ impl Yapper {
         sequence: i64,
         cx: &mut Context<Self>,
     ) {
-        let read =
-            if self.shows_channel(&channel) && self.chat.as_ref().is_some_and(Chat::can_report_read)
-            {
-                self.missed.take_if(|missed| *missed <= sequence).is_some()
-            } else {
-                self.unread.read_elsewhere(channel.clone(), sequence)
-            };
+        let read = if self.shows_channel(&channel)
+            && self.chat.as_ref().is_some_and(Chat::can_report_read)
+        {
+            self.missed.take_if(|missed| *missed <= sequence).is_some()
+        } else {
+            self.unread.read_elsewhere(channel.clone(), sequence)
+        };
         if read {
             self.announced.withdraw(&channel, cx);
             cx.notify();

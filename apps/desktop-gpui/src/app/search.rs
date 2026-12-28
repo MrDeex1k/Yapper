@@ -256,7 +256,12 @@ impl Yapper {
                     cx.notify();
                 }
             }
-            "enter" if self.search.selected.is_some() => {
+            // On a button of the panel, Enter presses that button.
+            "enter"
+                if self.search.selected.is_some()
+                    && (self.search_input.focus_handle(cx).is_focused(window)
+                        || self.search_focus.is_focused(window)) =>
+            {
                 if let Some(result) = self.visible_results().get(self.search.selected.unwrap()) {
                     let (channel, sequence) = (result.channel_id.clone(), result.sequence);
                     self.choose_result(channel, sequence, window, cx);

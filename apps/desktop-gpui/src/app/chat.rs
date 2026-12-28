@@ -600,9 +600,12 @@ impl Yapper {
                 });
             }
         }
-        if self.chat.as_ref().is_some_and(|chat| chat.opened.is_some()) {
-            self.unread.show(None);
-        }
+        self.unread.show(
+            self.chat
+                .as_ref()
+                .filter(|chat| chat.can_report_read())
+                .map(|chat| chat.channel_id.clone()),
+        );
         self.install_history_scroll(cx);
         self.chat_refresh.notify_one();
     }
@@ -667,7 +670,9 @@ impl Yapper {
                             .filter(|chat| chat.generation == generation)?;
                         match result {
                             Ok(update) => {
-                                let changed = !matches!(&update, HistoryRead::Changes(changes) if changes.is_empty());
+                                // The read that ends catching up often has no changes.
+                                let changed = chat.catching_up
+                                    || !matches!(&update, HistoryRead::Changes(changes) if changes.is_empty());
                                 let initial = matches!(&update, HistoryRead::Page(0, _));
                                 let Some(more) = chat.apply_for(window_id, update) else { return Some((true, app.refresh_interval())); };
                                 if initial { chat.reveal_target(); }
