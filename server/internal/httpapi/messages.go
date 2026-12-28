@@ -12,6 +12,7 @@ import (
 )
 
 func (a *CommunityAPI) messageRoutes() {
+	a.mux.HandleFunc("POST /api/v1/messages/search", a.searchMessages)
 	a.mux.HandleFunc("GET /api/v1/channels/{id}/messages", a.history)
 	a.mux.HandleFunc("POST /api/v1/channels/{id}/messages", a.send)
 	a.mux.HandleFunc("GET /api/v1/channels/{id}/timeline", a.timeline)

@@ -70,6 +70,7 @@ type CommunityAPI struct {
 	messageLimit               requestLimit
 	fileLimit                  requestLimit
 	reactionLimit              requestLimit
+	searchLimit                requestLimit
 	uploads                    map[string]*activeUpload // guarded by mu
 	uploadSlots, downloadSlots slots
 	traffic                    traffic
@@ -162,6 +163,8 @@ func resultError(w http.ResponseWriter, err error) {
 		fail(w, 409, "conflict")
 	case errors.Is(err, community.ErrMessageGone):
 		fail(w, 410, "message_gone")
+	case errors.Is(err, community.ErrInvalidQuery):
+		fail(w, 400, "invalid_request")
 	case errors.Is(err, community.ErrEmptyMessage):
 		fail(w, 400, "invalid_message")
 	case errors.Is(err, community.ErrAttachmentGone), errors.Is(err, objects.ErrMissing):

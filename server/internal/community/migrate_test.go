@@ -17,7 +17,8 @@ import (
 // upgradeUnversioned migrates a database as a release without numbered migrations left it.
 func upgradeUnversioned(t *testing.T, s *Store) error {
 	t.Helper()
-	if _, err := s.Pool.Exec(t.Context(), `DROP TABLE schema_migrations,channel_purges,channel_reads,attachments,reactions;
+	if _, err := s.Pool.Exec(t.Context(), `DROP INDEX messages_search; DROP FUNCTION search_text(text) CASCADE;
+ DROP TABLE schema_migrations,channel_purges,channel_reads,attachments,reactions;
 		DROP FUNCTION track_attachment_usage();
 		DROP TABLE attachment_usage;
 		ALTER TABLE messages DROP COLUMN body_revision;
@@ -61,7 +62,8 @@ func TestUsageMigrationCountsExistingAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Return to the schema of version 5, which had attachments but no counter.
-	if _, err := s.Pool.Exec(ctx, `DROP TRIGGER attachment_usage_change ON attachments;
+	if _, err := s.Pool.Exec(ctx, `DROP INDEX messages_search,attachments_search; DROP FUNCTION search_text(text);
+ DROP TRIGGER attachment_usage_change ON attachments;
 		DROP FUNCTION track_attachment_usage();
 		DROP TABLE attachment_usage;
 		DROP INDEX attachments_pending_cleanup;

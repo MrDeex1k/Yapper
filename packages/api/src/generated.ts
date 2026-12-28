@@ -602,6 +602,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/messages/search": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Search all readable channels, including archives. Literal folded substrings, all words in the text or one file name. Newest first, 25 per page. Limited to 60 searches/minute per participant, burst 20. Queries must not be logged. */
+    post: operations["searchMessages"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1079,6 +1096,38 @@ export interface components {
     AttachmentStorageInput: {
       /** Format: int64 */
       limitBytes: number;
+    };
+    Segment: {
+      text: string;
+      match: boolean;
+    };
+    SearchRequest: {
+      /** @description At most eight whitespace-separated words; at least one contains three consecutive Unicode letters or digits. */
+      query: string;
+      /** Format: uuid */
+      channelId?: string;
+      /** Format: int64 */
+      before?: number;
+    };
+    SearchResult: {
+      /** Format: uuid */
+      messageId: string;
+      /** Format: uuid */
+      channelId: string;
+      /** Format: uuid */
+      authorId: string;
+      /** Format: int64 */
+      sequence: number;
+      nickname: string;
+      /** Format: date-time */
+      createdAt: string;
+      excerpt: components["schemas"]["Segment"][];
+      fileName?: components["schemas"]["Segment"][];
+    };
+    SearchPage: {
+      results: components["schemas"]["SearchResult"][];
+      /** Format: int64 */
+      before: number;
     };
   };
   responses: never;
@@ -2690,6 +2739,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AttachmentStorage"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  searchMessages: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SearchRequest"];
+      };
+    };
+    responses: {
+      /** @description Success. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SearchPage"];
         };
       };
       /** @description Stable error code. */

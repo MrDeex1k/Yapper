@@ -125,6 +125,8 @@ Each line has a test in the named task.
 
 **Files:** create `server/internal/community/migrations/0007_message_search.sql`, `server/internal/community/search.go`, `search_test.go`, and `server/internal/httpapi/search.go`. Modify `httpapi/community.go` (limit), `httpapi/messages.go` (route), `packages/api/openapi.json`, and `docs/contracts.md`.
 
+Server verification and measurements: [evidence](../evidence/message-search.md).
+
 **Produces:**
 
 ```go
@@ -133,8 +135,8 @@ func (s *Store) SearchMessages(ctx context.Context, query, channel string, befor
 var ErrInvalidQuery error // mapped to 400 invalid_request
 ```
 
-- [ ] Check assumptions on the pinned `postgres:19.0-alpine` image as the non-superuser `yapper_app`: `pg_trgm` installs, and trigrams include Polish letters. Stop and revise this plan if either fails.
-- [ ] Write the migration:
+- [x] Check assumptions on the pinned `postgres:19.0-alpine` image as the non-superuser `yapper_app`: `pg_trgm` installs, and trigrams include Polish letters. Stop and revise this plan if either fails.
+- [x] Write the migration:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;
@@ -149,7 +151,7 @@ CREATE INDEX attachments_search ON attachments
 
 The tests use one schema each, so the extension must live in `public`. The existing migration lock covers its concurrent creation.
 
-- [ ] Write failing store tests:
+- [x] Write failing store tests:
   - `TestSearchFoldsPolishText`: `kanal`, `KANAŁ`, and `kanał` each find "Nowego kanału"; `glosowy kanal` finds "kanał głosowy".
   - `TestSearchTreatsWildcardsLiterally`: `100%` finds "100% pewne" and not "1000 osób"; `abc_d` does not find "abcxd"; a backslash matches itself.
   - `TestSearchFindsFileNames`: `raport` finds "Raport-ó.pdf" stored decomposed, with `fileName` set and an empty `excerpt`; a message with two matching files appears once; words split between text and file name do not match.
@@ -157,12 +159,12 @@ The tests use one schema each, so the extension must live in `public`. The exist
   - `TestSearchPages`: 60 matches give 25, 25, and 10 without repeats, although a new match arrives between pages.
   - `TestSearchRejectsQueries`: `ab`, `a b c`, `+++`, 101 characters, and 9 words return `ErrInvalidQuery`.
   - `TestSearchExcerpt`: a match at character 1900 is inside the excerpt; joined segments have at most 160 characters without the added `…`; only the original spelling is shown.
-- [ ] Run `pnpm test:server`. Expect these tests to fail.
-- [ ] Implement `SearchMessages`. Build one escaped `LIKE` condition for each word, joined with `AND`, because `LIKE ALL` cannot use the index. Query text and file names separately, each with `ORDER BY sequence DESC LIMIT 26`, then merge. Fold each character in Go the same way to mark matches. If Go finds no match, return the start of the text unmarked.
-- [ ] Add the handler with `POST`, `decode`, and its own `searchLimit`. Test 401 without a session, 400, and 429 in `httpapi`.
-- [ ] Run `pnpm generate:api`, `pnpm check:api`, `pnpm test:server`, and `pnpm check`. Expect all to pass.
-- [ ] Measure 200,000 messages with a rare word, a frequent word, and no match, in one channel and in all. Each must finish under 500 ms, which is the slow-query limit. Record plans, index size, and migration time.
-- [ ] Commit `feat(server): search messages and file names`.
+- [x] Run `pnpm test:server`. Expect these tests to fail.
+- [x] Implement `SearchMessages`. Build one escaped `LIKE` condition for each word, joined with `AND`, because `LIKE ALL` cannot use the index. Query text and file names separately, each with `ORDER BY sequence DESC LIMIT 26`, then merge. First probe the newest 2,000 live messages at the requested channel and `before` boundary through an ordered index read; if fewer than 26 text matches are found, use the complete GIN text query. Measurements showed that a full GIN scan for a frequent word exceeded 500 ms; the bounded probe avoids that scan without changing results or cursors. The 2,000-row size was compared with 256 rows, including a 5% match rate and matches confined to the older half. Fold each character in Go the same way to mark matches. If Go finds no match, return the start of the text unmarked.
+- [x] Add the handler with `POST`, `decode`, and its own `searchLimit`. Test 401 without a session, 400, and 429 in `httpapi`.
+- [x] Run `pnpm generate:api`, `pnpm check:api`, `pnpm test:server`, and `pnpm check`. Expect all to pass.
+- [x] Measure 200,000 messages with a rare word, a frequent word, and no match, in one channel and in all. Each must finish under 500 ms, which is the slow-query limit. Record plans, index size, and migration time.
+- [x] Commit `feat(server): search messages and file names`.
 
 ### Task 2: Timeline in both directions
 
