@@ -37,37 +37,29 @@ func TestMessageLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyID, requestID := uuid.New().String(), uuid.New().String()
-	// Upgrade a populated Stage 2 table with all existing message identifiers.
-	if _, err := s.Pool.Exec(ctx, `ALTER TABLE messages DROP COLUMN original_body_hash,DROP COLUMN edited_at,DROP COLUMN revision;
-		ALTER TABLE messages ALTER COLUMN body SET NOT NULL`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Pool.Exec(ctx, "INSERT INTO messages(id,channel_id,author_id,request_id,body) VALUES($1,$2,$3,$4,'original')",
-		legacyID, channel, author.ID, requestID); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgradeUnversioned(t, s); err != nil {
+	requestID := uuid.New().String()
+	sent, _, err := s.Send(ctx, author.ID, channel, requestID, "original", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	initial, err := s.HistoryPage(ctx, channel, HistoryCursor{})
-	if err != nil || len(initial.Messages) != 1 || initial.Revision != 0 || initial.Messages[0].ID != legacyID {
-		t.Fatalf("legacy page: %+v, %v", initial, err)
+	if err != nil || len(initial.Messages) != 1 || initial.Revision != sent.Revision || initial.Messages[0].ID != sent.ID {
+		t.Fatalf("first page: %+v, %v", initial, err)
 	}
-	if _, err := s.EditMessage(ctx, mod.ID, channel, legacyID, "moderator edit", 0); !errors.Is(err, ErrDenied) {
+	if _, err := s.EditMessage(ctx, mod.ID, channel, sent.ID, "moderator edit", 0); !errors.Is(err, ErrDenied) {
 		t.Fatalf("moderator edit: %v", err)
 	}
-	if _, err := s.DeleteMessage(ctx, guest.ID, channel, legacyID); !errors.Is(err, ErrDenied) {
+	if _, err := s.DeleteMessage(ctx, guest.ID, channel, sent.ID); !errors.Is(err, ErrDenied) {
 		t.Fatalf("guest deletion: %v", err)
 	}
-	if changed, err := s.EditMessage(ctx, author.ID, channel, legacyID, "edited", 0); err != nil || !changed {
+	if changed, err := s.EditMessage(ctx, author.ID, channel, sent.ID, "edited", 0); err != nil || !changed {
 		t.Fatalf("author edit=%v: %v", changed, err)
 	}
-	if _, err := s.EditMessage(ctx, author.ID, channel, legacyID, "stale edit", 0); !errors.Is(err, ErrConflict) {
+	if _, err := s.EditMessage(ctx, author.ID, channel, sent.ID, "stale edit", 0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale edit: %v", err)
 	}
 	current, created, err := s.Send(ctx, author.ID, channel, requestID, "original", nil)
-	if err != nil || created != nil || current.ID != legacyID || current.Body != "edited" || current.EditedAt == nil {
+	if err != nil || created != nil || current.ID != sent.ID || current.Body != "edited" || current.EditedAt == nil {
 		t.Fatalf("retry original send after edit: %+v %v %v", current, created, err)
 	}
 	if _, _, err := s.Send(ctx, author.ID, channel, requestID, "edited", nil); !errors.Is(err, ErrConflict) {
@@ -77,25 +69,25 @@ func TestMessageLifecycle(t *testing.T) {
 	if err != nil || len(delta) != 1 || delta[0].Message == nil || delta[0].Message.Body != "edited" {
 		t.Fatalf("edit reconciliation: %+v, %v", delta, err)
 	}
-	if changed, err := s.DeleteMessage(ctx, mod.ID, channel, legacyID); err != nil || !changed {
+	if changed, err := s.DeleteMessage(ctx, mod.ID, channel, sent.ID); err != nil || !changed {
 		t.Fatalf("moderator deletion: %v %v", changed, err)
 	}
-	if changed, err := s.DeleteMessage(ctx, mod.ID, channel, legacyID); err != nil || changed {
+	if changed, err := s.DeleteMessage(ctx, mod.ID, channel, sent.ID); err != nil || changed {
 		t.Fatalf("deletion retry: %v %v", changed, err)
 	}
 	if _, _, err := s.Send(ctx, author.ID, channel, requestID, "original", nil); !errors.Is(err, ErrMessageGone) {
 		t.Fatalf("deleted send was resurrected: %v", err)
 	}
 	delta, err = s.MessageChanges(ctx, channel, current.Revision)
-	if err != nil || len(delta) != 1 || delta[0].ID != legacyID || delta[0].Message != nil {
+	if err != nil || len(delta) != 1 || delta[0].ID != sent.ID || delta[0].Message != nil {
 		t.Fatalf("deletion reconciliation: %+v, %v", delta, err)
 	}
 	var redacted bool
-	if err := s.Pool.QueryRow(ctx, "SELECT body IS NULL AND original_body_hash IS NULL AND edited_at IS NULL FROM messages WHERE id=$1", legacyID).Scan(&redacted); err != nil || !redacted {
+	if err := s.Pool.QueryRow(ctx, "SELECT body IS NULL AND original_body_hash IS NULL AND edited_at IS NULL FROM messages WHERE id=$1", sent.ID).Scan(&redacted); err != nil || !redacted {
 		t.Fatalf("body or edit metadata survived erasure: %v %v", redacted, err)
 	}
 	audit, err := s.Audit(ctx, mod.ID)
-	if err != nil || len(audit) != 2 || audit[0].Action != "delete_message" || audit[0].MessageID == nil || *audit[0].MessageID != legacyID {
+	if err != nil || len(audit) != 2 || audit[0].Action != "delete_message" || audit[0].MessageID == nil || *audit[0].MessageID != sent.ID {
 		t.Fatalf("deletion audit: %+v %v", audit, err)
 	}
 

@@ -1,5 +1,7 @@
 # Message search evidence
 
+The checks below ran while the search schema was still a separate migration, 0007. The seven migrations were then merged into `0001_schema.sql`, because no installation exists. On 2026-12-28 `pg_dump` of a database from the seven files and of one from the merged file gave the same output, including the initial rows. `pnpm check:full` passed with the merged file. The times and the update from schema version 6 describe the earlier files.
+
 ## Server
 
 Measured on 2026-12-28 on macOS/arm64, with the pinned `postgres:19.0-alpine` (aarch64 Linux musl, GCC 15.2.0), through the non-superuser application connection. A check before implementation confirmed public-schema `pg_trgm` installation, Polish/Cyrillic trigrams, and an indexed `LIKE '%kanal%'`.

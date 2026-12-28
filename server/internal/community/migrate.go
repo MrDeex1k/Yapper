@@ -47,8 +47,7 @@ func loadMigrations(files fs.FS) ([]migration, error) {
 }
 
 // Migrate applies the missing migrations in one transaction, so a failed update
-// leaves the previous schema in place. A database from before numbered migrations
-// starts with the idempotent baseline.
+// leaves the previous schema in place.
 func (s *Store) Migrate(ctx context.Context) error {
 	migrations, err := loadMigrations(migrationFiles)
 	if err != nil {

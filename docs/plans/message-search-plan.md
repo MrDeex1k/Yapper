@@ -149,7 +149,7 @@ CREATE INDEX attachments_search ON attachments
   USING gin (search_text(name) public.gin_trgm_ops) WHERE message_id IS NOT NULL;
 ```
 
-The tests use one schema each, so the extension must live in `public`. The existing migration lock covers its concurrent creation.
+The tests use one schema each, so the extension must live in `public`. The existing migration lock covers its concurrent creation. This migration was later merged into `0001_schema.sql`.
 
 - [x] Write failing store tests:
   - `TestSearchFoldsPolishText`: `kanal`, `KANAŁ`, and `kanał` each find "Nowego kanału"; `glosowy kanal` finds "kanał głosowy".

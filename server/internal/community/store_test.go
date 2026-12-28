@@ -163,28 +163,9 @@ func TestAdmissionControls(t *testing.T) {
 	}
 }
 
-func TestInvitationMigrationRetainsLegacyCodes(t *testing.T) {
+func TestExpiredInvitationIsRejected(t *testing.T) {
 	s, owner := configuredStore(t)
 	ctx := t.Context()
-	if _, err := s.Pool.Exec(ctx, `ALTER TABLE invitations ALTER COLUMN remaining SET NOT NULL,
-		ALTER COLUMN expires_at SET NOT NULL, DROP COLUMN created_at`); err != nil {
-		t.Fatal(err)
-	}
-	token := newSecret()
-	if _, err := s.Pool.Exec(ctx, `INSERT INTO invitations(id,token_hash,remaining,expires_at)
-		VALUES($1,$2,1,now()+interval '24 hours')`, uuid.New().String(), digest(token)); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgradeUnversioned(t, s); err != nil {
-		t.Fatal(err)
-	}
-	items, err := s.Invitations(ctx, owner.ID)
-	if err != nil || len(items) != 1 || items[0].CreatedAt.IsZero() || items[0].ExpiresAt == nil {
-		t.Fatalf("legacy invitation metadata: %v, %v", items, err)
-	}
-	if _, _, err := s.Guest(ctx, "legacy invite", token, netip.Addr{}); err != nil {
-		t.Fatal(err)
-	}
 	expired, err := s.Invite(ctx, owner.ID, InvitationOptions{ExpiresInHours: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -196,6 +177,7 @@ func TestInvitationMigrationRetainsLegacyCodes(t *testing.T) {
 		t.Fatalf("expired invitation allowed admission: %v", err)
 	}
 }
+
 func TestInviteConcurrencyIdentityAndBan(t *testing.T) {
 	s, owner := configuredStore(t)
 	token, err := s.Invite(t.Context(), owner.ID, InvitationOptions{ExpiresInHours: 24, MaxUses: 1})
