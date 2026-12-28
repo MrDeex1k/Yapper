@@ -22,6 +22,7 @@ mod files;
 mod files_view;
 mod launcher;
 mod paste;
+mod search_view;
 mod settings;
 mod shortcut_view;
 mod shortcuts;

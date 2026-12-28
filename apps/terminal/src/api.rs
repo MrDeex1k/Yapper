@@ -216,7 +216,46 @@ fn timestamp<'de, D: Deserializer<'de>>(source: D) -> Result<Option<DateTime<Utc
 pub(crate) struct Timeline {
     pub messages: Vec<Message>,
     pub before: i64,
+    /// Older servers do not know it. They always answer with the newest page.
+    #[serde(default)]
+    pub after: i64,
     pub revision: i64,
+}
+
+/// Which page of a channel to read. The numbers are message sequences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Page {
+    Newest,
+    Before(i64),
+    After(i64),
+    Around(i64),
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SearchPage {
+    pub results: Vec<SearchResult>,
+    /// Where the next page starts, or 0 on the last one.
+    pub before: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchResult {
+    pub sequence: i64,
+    pub channel_id: Uuid,
+    pub nickname: String,
+    #[serde(default, deserialize_with = "timestamp")]
+    pub created_at: Option<DateTime<Utc>>,
+    pub excerpt: Vec<Segment>,
+    pub file_name: Option<Vec<Segment>>,
+}
+
+/// A part of a found text, which either matches the query or surrounds a match.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Segment {
+    pub text: String,
+    #[serde(rename = "match")]
+    pub matched: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -696,13 +735,34 @@ impl Session {
         Ok(ticket.ticket)
     }
 
-    pub async fn timeline(&self, channel: Uuid, before: i64) -> Result<Timeline, Error> {
+    pub async fn timeline(&self, channel: Uuid, page: Page) -> Result<Timeline, Error> {
+        let (cursor, sequence) = match page {
+            Page::Newest => ("before", 0),
+            Page::Before(sequence) => ("before", sequence),
+            Page::After(sequence) => ("after", sequence),
+            Page::Around(sequence) => ("around", sequence),
+        };
         self.request(
             Method::GET,
-            &format!("/api/v1/channels/{channel}/timeline?before={before}"),
+            &format!("/api/v1/channels/{channel}/timeline?{cursor}={sequence}"),
             None,
         )
         .await
+    }
+
+    /// Finds messages in one channel, or in all of them. `before` continues an earlier page.
+    pub async fn search(
+        &self,
+        query: &str,
+        channel: Option<Uuid>,
+        before: i64,
+    ) -> Result<SearchPage, Error> {
+        let mut body = json!({ "query": query, "before": before });
+        if let Some(channel) = channel {
+            body["channelId"] = json!(channel);
+        }
+        self.request(Method::POST, "/api/v1/messages/search", Some(body))
+            .await
     }
 
     pub async fn changes(&self, channel: Uuid, after: i64) -> Result<Vec<Change>, Error> {
@@ -990,6 +1050,23 @@ pub(crate) mod tests {
             assert_eq!(session.leave("identity").await, expected);
             assert_eq!(requests.join().unwrap(), paths);
         }
+    }
+
+    #[tokio::test]
+    async fn a_search_reads_matches_and_reports_a_query_without_words() {
+        const FOUND: &str = "200 OK\n{\"before\":7,\"results\":[{\"messageId\":\"00000000-0000-0000-0000-000000000001\",\"sequence\":7,\"channelId\":\"00000000-0000-0000-0000-000000000002\",\"authorId\":\"00000000-0000-0000-0000-000000000003\",\"nickname\":\"Ada\",\"createdAt\":\"2026-12-28T10:00:00Z\",\"excerpt\":[{\"text\":\"an \",\"match\":false},{\"text\":\"apple\",\"match\":true}]}]}";
+        const REFUSED: &str = "400 Bad Request\n{\"code\":\"invalid_search\"}";
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (origin, requests) = serve(vec![FOUND, REFUSED]);
+        let session = account_session(&origin).await;
+        let page = session.search("apple", None, 0).await.unwrap();
+        assert_eq!((page.before, page.results[0].sequence), (7, 7));
+        assert!(page.results[0].created_at.is_some());
+        assert!(page.results[0].file_name.is_none());
+        assert!(!page.results[0].excerpt[0].matched && page.results[0].excerpt[1].matched);
+        let refused = session.search("a b", None, 0).await;
+        assert_eq!(refused.err(), Some(Error::Invalid));
+        assert_eq!(requests.join().unwrap(), ["/api/v1/messages/search"; 2]);
     }
 
     #[test]

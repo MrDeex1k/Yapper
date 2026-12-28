@@ -108,3 +108,21 @@ In English, the texts fit in the smallest window, and "Show more results" added 
 The check also found that a message arriving behind an open result did not mark its channel as unread in the mobile and GPUI clients. Both are fixed. A shared mobile test covers it, and it was not checked on screen there.
 
 Not verified: VoiceOver, large text, reduced motion, ⌘F over another dialog, the notice about a missing message on screen, and search with a closed window.
+
+## Terminal
+
+Checked on 2026-12-28 on macOS arm64. The 61 tests passed with the pinned Rust 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` passed with the stable toolchain, because the pinned one has neither component. `scripts/check-rust.sh` did not run: it checks `crates/voice-policy` with Cargo tools that are not installed here.
+
+The tests cover the window rules, a second result chosen before the first has loaded, the notice about a missing message, and saved preferences without a search key.
+
+The application ran in a pseudo-terminal against a disposable server built from this branch, with a temporary session. In Polish at 80 × 24, these cases were checked:
+
+- the footer fits with the added shortcut, and a short query shows its hint;
+- a result in another channel opens with the messages around it, highlighted for three seconds;
+- a message from another person stays out of the opened history and shows the dot, and Esc returns to the newest messages and clears it;
+- scrolling down loads newer pages up to the end, and sending works from there;
+- a reopened search keeps its query and results, and Tab changes where it searches.
+
+In English at 50 × 18, the texts fit, "Show more results" added the second page, and sending from an opened result returned to the newest messages.
+
+Not verified: Windows, Linux, screen readers, and the notice about a missing message on screen.

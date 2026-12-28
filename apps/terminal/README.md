@@ -38,6 +38,7 @@ For a local installation, run `cargo install --locked --path .` from this direct
 | Ctrl+U in chat | Clear the draft, or discard an unsent message when it is empty |
 | PgUp, PgDn, F6 | Scroll history or load an older page                           |
 | F5, F7         | Toggle the microphone or leave voice                           |
+| F3             | Search messages                                                |
 | F9             | Open voice settings                                            |
 | F10            | List and save files                                            |
 | F4, F8         | Return to the server prompt, or refresh and reconnect now      |
@@ -46,6 +47,12 @@ For a local installation, run `cargo install --locked --path .` from this direct
 ### Read messages
 
 A `●` marks a text channel with new messages from other people. The mark disappears when you open the channel, and it is not kept after you exit. Older messages load when you scroll to the top. The view stays in place when a message arrives while you read history.
+
+### Search messages
+
+Press F3, type at least three characters, and press Enter. Matches are bold and underlined. Select a result with ↑ or ↓ and press Enter to open it. Tab switches between all channels and the open one, and Esc closes the search. The query and the results stay until you change servers or exit, and they are never saved to disk.
+
+A result from older history opens with the messages around it. While you read there, new messages do not appear in the view, and a `●` shows that some arrived. Scroll down to load newer messages, or press Esc to return to the newest ones. Sending a message also returns you there.
 
 ### Send messages
 

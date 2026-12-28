@@ -241,10 +241,10 @@ createTimeline(channelId: string, observer: TimelineObserver, around?: number)
 
 **Files:** create `apps/terminal/src/search_view.rs`. Modify `api.rs`, `workspace.rs`, `app.rs`, `shortcuts.rs`, and `copy.rs`.
 
-- [ ] Write failing tests in `workspace.rs` for the window rules and the second chosen result. In `shortcuts.rs`, test that saved preferences without `search` load with F3, or with the next free key when F3 is taken.
-- [ ] Implement `Shortcut::Search`, the `after` field of `History`, and the view. Mark matches with bold and underline, not only with color.
+- [x] Write failing tests in `workspace.rs` for the window rules and the second chosen result. In `shortcuts.rs`, test that saved preferences without `search` load with F3, or with the next free key when F3 is taken.
+- [x] Implement `Shortcut::Search`, the `after` field of `History`, and the view. Mark matches with bold and underline, not only with color.
 - [ ] Run `scripts/check-rust.sh`. Expect it to pass. Check an 80 × 24 terminal.
-- [ ] Commit `feat(terminal): search messages`.
+- [x] Commit `feat(terminal): search messages`.
 
 ### Task 8: Operations and evidence
 
