@@ -82,7 +82,7 @@ They are fixed in `00ddeb3`, which also places the hint and the empty state dire
 
 A second check on Windows at `96db769` confirmed the three fixes. The build, formatting, and clippy passed, with 72 tests passed and one ignored. With more than 150 messages, the wheel loaded pages in both directions, in a normal channel and in an opened result. The texts fit at 560 × 480 and 1200 × 800 in both languages.
 
-That check found one more defect: with the panel open and the focus outside its field, Ctrl+K did not return to the field. The fix passed clippy and the tests in the macOS harness. It was not checked on screen.
+That check found one more defect: with the panel open and the focus outside its field, Ctrl+K did not return to the field. It was fixed in `583126e` and checked on screen on Windows, where the build, formatting, clippy, and tests passed again. Esc then returned the focus to the message field.
 
 One limit remains: when a single large wheel movement lands exactly at the top, the older page loads on the next movement.
 
