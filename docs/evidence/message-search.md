@@ -69,3 +69,23 @@ Tests cover bounded changes, a creation during the final forward page, both revi
 The local loopback fixture showed the panel and opened history in English and Polish. Header activation, Ctrl+K, typing followed by Enter, arrow-key selection, target highlighting, retained results, and Escape returning focus to an unchanged composer were checked. The panel occludes the conversation's pointer controls; highlights are static. Later corrections were not checked on screen: the year in result dates, closing the panel when a channel or the role list opens, and leaving keys to a dialog above the panel.
 
 `scripts/check-rust.sh` without arguments returned its usage (exit 2). All four documented modes were attempted: `geiger`, `mutants`, and `kani` could not run because their Cargo tools are absent; `miri` could not run because the pinned nightly lacks its Miri component. The complete script verification therefore did not pass. Windows and Linux builds, rendering, screen readers, native accessibility focus, real-server integration, and physical-device behavior were not checked. The local harness does not establish support for macOS or replace Windows and Linux acceptance.
+
+## Android and iOS
+
+Checked on 2026-12-28 on macOS arm64. The 63 shared tests passed on the Android host and on the iOS simulator. `:android:assembleDebug`, `:android:lintDebug`, and the Debug builds of the `Yapper` and `YapperMac` schemes passed.
+
+The shared tests cover the window rules, a second result chosen before the first has loaded, a target that is already loaded, bounded changes, the retry of a failed final change read, and clearing the search on sign-out.
+
+Both applications ran against a local fixture with 150 messages, Android in English on a Pixel 9 emulator and iOS in Polish on an iPhone 18 Pro simulator. The fixture has no event connection. These cases were checked on both:
+
+- typing sends no request, and submitting sends one;
+- a result in another channel opens with the target highlighted, and the highlight clears;
+- reading up or down loads further pages without moving the visible messages;
+- a deleted target shows the notice between its neighbours;
+- a target near the end stays in view;
+- returning to the newest messages lands at the bottom;
+- an empty result and a rejected query show their texts, the latter without a retry button.
+
+On Android, the reading position also survived a rotation in both directions. On iOS, the check found that the list draws rows before they are visible, which loaded a newer page as soon as a result opened. Page loading now follows the scroll position, in the ordinary history too.
+
+Not verified: TalkBack, VoiceOver, large text, reduced motion, physical phones, a real server, Android in Polish, and iOS in English.

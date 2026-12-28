@@ -1,6 +1,7 @@
 package yapper
 
 import io.ktor.http.HttpMethod
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +58,307 @@ private class MarkedDispatcher(private val target: CoroutineDispatcher) : Corout
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MobileClientTest {
+    @Test
+    fun searchIsMemoryOnlyAndClearsOnSignOut() = runTest {
+        val backend = Fixture()
+        var searches = 0
+        backend.intercept = { path ->
+            if (path == "/api/v1/messages/search") {
+                searches++
+                Reply("""{"results":[],"before":0}""")
+            } else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals(0, searches)
+            client.search("conversation", null)
+            runCurrent()
+            assertEquals(1, searches)
+            assertEquals("conversation", client.state.search.query)
+            client.signOut()
+            runCurrent()
+            assertEquals("", client.state.search.query)
+            assertNull(client.state.targetSequence)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun windowFlushesSeenLiveMessagesThenSuspendsThroughRetriedFinalCatchUp() = runTest {
+        val backend = Fixture()
+        val paths = mutableListOf<String>()
+        val catchUp = CompletableDeferred<Unit>()
+        var final = false
+        var failed = false
+        backend.intercept = { path ->
+            paths += path
+            when {
+                "timeline?before=0" in path -> page(listOf(100), 0, 0, 100)
+                "timeline?around=" in path -> page(listOf(20, 21), 19, 21, 200)
+                "timeline?after=" in path -> { final = true; page(listOf(22, 23), 0, 0, 150) }
+                "/read" in path -> Reply("{}")
+                "changes?after=150" in path && final -> {
+                    if (!failed) { failed = true; throw ServerError("network_error") }
+                    catchUp.await()
+                    Reply("""{"changes":[{"id":"24","revision":201,"message":${searchMessage(24, 201)}}]}""")
+                }
+                else -> null
+            }
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.saveDraft("general", "Unsent")
+            client.openMessage("general", 20); runCurrent()
+            assertTrue(paths.any { it.endsWith("/read") }, "flush already-seen live messages")
+            val reports = paths.count { it.endsWith("/read") }
+            assertEquals(listOf(20L, 21L), client.state.messages!!.map { it.sequence })
+            assertTrue(client.state.hasNewer)
+            client.foregrounded(); advanceTimeBy(1100); runCurrent()
+            assertEquals(reports, paths.count { it.endsWith("/read") })
+            client.loadNewer(); runCurrent()
+            assertTrue(client.state.catchingUp)
+            client.foregrounded(); advanceTimeBy(2100); runCurrent()
+            assertTrue(paths.count { "changes?after=150" in it } >= 2, "failed lower-revision read retries")
+            assertEquals(reports, paths.count { it.endsWith("/read") })
+            catchUp.complete(Unit); runCurrent()
+            assertFalse(client.state.catchingUp)
+            assertFalse(client.state.hasNewer)
+            assertEquals(24, client.state.messages!!.last().sequence)
+            client.backToNewest(); runCurrent()
+            assertEquals(listOf(20L, 21L, 22L, 23L, 24L), client.state.messages!!.map { it.sequence })
+            assertEquals("Unsent", client.draft("general"))
+            assertNull(client.state.targetSequence)
+        } finally { catchUp.complete(Unit); client.dispose() }
+    }
+
+    @Test
+    fun finalPageUsesTheLowerWindowRevisionAndKeepsCreationDuringTheRead() = runTest {
+        val backend = Fixture()
+        val finalPage = CompletableDeferred<Unit>()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        backend.onEvents = { notify -> notify(Event(1, "ready")); for (event in events) notify(event) }
+        backend.intercept = { path -> when {
+            "timeline?around=" in path -> page(listOf(20, 21), 0, 21, 50)
+            "timeline?after=" in path -> { finalPage.await(); page(listOf(22), 0, 0, 100) }
+            "changes?after=50" in path -> if (finalPage.isCompleted) Reply(
+                """{"changes":[{"id":"23","revision":101,"message":${searchMessage(23, 101)}}]}""") else Reply("""{"changes":[]}""")
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.openMessage("general", 20); runCurrent()
+            client.loadNewer(); runCurrent()
+            events.send(Event(1, "message.created", buildJsonObject { put("channelId", "general"); put("authorId", "other"); put("sequence", 23) }))
+            runCurrent()
+            assertTrue(client.state.newerArrived)
+            finalPage.complete(Unit); runCurrent()
+            assertEquals(listOf(20L, 21L, 22L, 23L), client.state.messages!!.map { it.sequence })
+            assertFalse(client.state.newerArrived)
+        } finally { finalPage.complete(Unit); client.dispose(); events.close() }
+    }
+
+    @Test
+    fun secondTargetWinsEvenWhenCancelledTransportReturnsAndBackLoadsUncachedLive() = runTest {
+        val backend = Fixture()
+        val held = CompletableDeferred<Unit>()
+        backend.intercept = { path -> when {
+            "around=20" in path -> withContext(NonCancellable) { held.await(); page(listOf(20), 0, 20, 100) }
+            "around=30" in path -> page(listOf(30, 31), 0, 31, 100)
+            "before=0" in path -> page(listOf(100), 0, 0, 100)
+            "/read" in path -> Reply("{}")
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.openMessage("general", 20); runCurrent()
+            client.openMessage("general", 30); runCurrent()
+            held.complete(Unit); runCurrent()
+            assertEquals(30, client.state.targetSequence)
+            assertEquals(listOf(30L, 31L), client.state.messages!!.map { it.sequence })
+            val navigation = client.state.navigation
+            client.backToNewest(); runCurrent()
+            assertEquals(listOf(100L), client.state.messages!!.map { it.sequence })
+            assertTrue(client.state.navigation > navigation)
+            client.select(client.state.channel!!)
+            assertEquals(navigation + 1, client.state.navigation, "reselecting live leaves reading position alone")
+        } finally { held.complete(Unit); client.dispose() }
+    }
+
+    @Test
+    fun searchIgnoresLateQueriesKeepsResultsOnPageFailureAndShowsHintFor400() = runTest {
+        val backend = Fixture()
+        val held = CompletableDeferred<Unit>()
+        var reads = 0
+        backend.intercept = { path -> if (path == "/api/v1/messages/search") {
+            reads++
+            when (reads) {
+                1 -> withContext(NonCancellable) { held.await(); searchPage(1, 0) }
+                2 -> searchPage(2, 2)
+                3 -> throw ServerError("try_later", 429)
+                else -> throw ServerError("invalid_request", 400)
+            }
+        } else null }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.search("older", null); runCurrent()
+            client.search("newer", "general"); runCurrent()
+            held.complete(Unit); runCurrent()
+            assertEquals("2", client.state.search.results.single().messageId)
+            client.searchMore(); runCurrent()
+            assertEquals("2", client.state.search.results.single().messageId)
+            assertEquals("try_later", client.state.search.error)
+            client.search("+++", null); runCurrent()
+            assertEquals("searchHint", client.state.search.error)
+            client.search("ab", null); runCurrent()
+            assertEquals(4, reads, "short queries stay local")
+        } finally { held.complete(Unit); client.dispose() }
+    }
+
+    @Test
+    fun typingAndScopeChangesCancelOldPagesWithoutSubmittingAndRemovedChannelsDisappear() = runTest {
+        val backend = Fixture()
+        val held = CompletableDeferred<Unit>()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        var searches = 0
+        var removed = false
+        backend.onEvents = { notify -> notify(Event(1, "ready")); for (event in events) notify(event) }
+        backend.intercept = { path -> when {
+            path == "/api/v1/me" && removed -> Reply(MEMBERSHIP.replace("general", "replacement"))
+            path == "/api/v1/messages/search" -> {
+                searches++
+                if (searches == 2) withContext(NonCancellable) { held.await(); searchPage(1, 0) }
+                else searchPage(2, 2)
+            }
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.updateSearch("history", null); runCurrent()
+            assertEquals(0, searches)
+            client.search("history", null); runCurrent()
+            client.searchMore(); runCurrent()
+            client.updateSearch("history", "general"); runCurrent()
+            held.complete(Unit); runCurrent()
+            assertEquals(2, searches)
+            assertFalse(client.state.search.submitted)
+            assertTrue(client.state.search.results.isEmpty())
+            client.search("history", null); runCurrent()
+            assertEquals(1, client.state.search.results.size)
+            removed = true
+            events.send(Event(1, "catalog.changed")); runCurrent()
+            assertTrue(client.state.search.results.isEmpty())
+            assertNull(client.state.targetSequence)
+        } finally { held.complete(Unit); client.dispose(); events.close() }
+    }
+
+    @Test
+    fun loadingWindowDoesNotSetDotAndLeavingDiscardsItWithoutChangingTheLiveCache() = runTest {
+        val backend = Fixture()
+        val held = CompletableDeferred<Unit>()
+        val events = EventQueue<Event>(EventQueue.UNLIMITED)
+        backend.onEvents = { notify -> notify(Event(1, "ready")); for (event in events) notify(event) }
+        backend.intercept = { path -> when {
+            path == "/api/v1/me" -> Reply(MEMBERSHIP.replace("}]}", "},{\"id\":\"alternate\",\"name\":\"alternate\",\"kind\":\"text\"}]}"))
+            "around=" in path -> { held.await(); page(listOf(20, 21), 19, 21, 100) }
+            "before=0" in path -> page(listOf(100), 0, 0, 100)
+            "/read" in path -> Reply("{}")
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.saveDraft("general", "Draft with files")
+            client.addFiles(listOf(PickedFile("notes.txt", 10)))
+            val files = client.state.files
+            client.openMessage("general", 20); runCurrent()
+            events.send(Event(1, "message.created", buildJsonObject { put("channelId", "general"); put("authorId", "other"); put("sequence", 101) }))
+            runCurrent()
+            assertFalse(client.state.newerArrived)
+            held.complete(Unit); runCurrent()
+            assertEquals(files, client.state.files)
+            client.select(client.state.membership!!.channels.last()); runCurrent()
+            assertFalse(client.state.openedWindow)
+            client.select(client.state.membership!!.channels.first()); runCurrent()
+            assertEquals(listOf(100L), client.state.messages!!.map { it.sequence })
+            assertEquals(files, client.state.files)
+            assertEquals("Draft with files", client.draft("general"))
+            val navigation = client.state.navigation
+            client.select(client.state.channel!!)
+            assertEquals(navigation, client.state.navigation)
+            client.openMessage("general", 100); runCurrent()
+            assertFalse(client.state.openedWindow, "loaded targets use the live list")
+            assertEquals(100L, client.state.targetSequence)
+        } finally { held.complete(Unit); client.dispose(); events.close() }
+    }
+
+    @Test
+    fun returningToAnUncachedChannelAndSendingBothLeaveTheOpenedWindow() = runTest {
+        val backend = Fixture()
+        var newestReads = 0
+        backend.intercept = { path -> when {
+            path == "/api/v1/me" -> Reply(MEMBERSHIP.replace("}]}", "},{\"id\":\"alternate\",\"name\":\"alternate\",\"kind\":\"text\"}]}"))
+            "around=" in path -> page(listOf(20, 21), 19, 21, 100)
+            "before=0" in path -> { newestReads++; page(listOf(100), 0, 0, 100) }
+            path.endsWith("/messages") -> Reply(searchMessage(101))
+            "/read" in path -> Reply("{}")
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.openMessage("alternate", 20); runCurrent()
+            val reads = newestReads
+            client.backToNewest(); runCurrent()
+            assertEquals(reads + 1, newestReads)
+            assertEquals(listOf(100L), client.state.messages!!.map { it.sequence })
+            assertNull(client.state.targetSequence)
+            client.openMessage("alternate", 20); runCurrent()
+            client.send("Reply") {}; runCurrent()
+            assertFalse(client.state.openedWindow)
+            assertNull(client.state.targetSequence)
+            assertEquals(101L, client.state.messages!!.last().sequence)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun loadedTargetInTheOpenedWindowNeedsNoRequest() = runTest {
+        val backend = Fixture()
+        var windows = 0
+        backend.intercept = { path -> when {
+            "around=" in path -> { windows++; page(listOf(20, 21), 19, 21, 100) }
+            "before=0" in path -> page(listOf(100), 0, 0, 100)
+            "/read" in path -> Reply("{}")
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.openMessage("general", 20); runCurrent()
+            val navigation = client.state.navigation
+            client.openMessage("general", 21); runCurrent()
+            assertEquals(1, windows)
+            assertTrue(client.state.openedWindow)
+            assertTrue(client.state.hasNewer)
+            assertEquals(21L, client.state.targetSequence)
+            assertEquals(navigation + 1, client.state.navigation)
+        } finally { client.dispose() }
+    }
+
+    private fun searchMessage(sequence: Int, revision: Int = sequence) =
+        """{"id":"$sequence","authorId":"other","nickname":"Friend","body":"Message $sequence","sequence":$sequence,"revision":$revision,"bodyRevision":0}"""
+
+    private fun page(messages: List<Int>, before: Int, after: Int, revision: Int) = Reply(
+        """{"messages":[${messages.joinToString(",") { searchMessage(it) }}],"before":$before,"after":$after,"revision":$revision}""")
+
+    private fun searchPage(sequence: Int, before: Int) = Reply(
+        """{"results":[{"messageId":"$sequence","sequence":$sequence,"channelId":"general","authorId":"other","nickname":"Friend","createdAt":"2026-01-01T00:00:00Z","excerpt":[{"text":"Message","match":true}]}],"before":$before}""")
+
     @Test
     fun aKickPausesEventsUntilExplicitReconnect() = runTest {
         val kick = CompletableDeferred<Unit>()

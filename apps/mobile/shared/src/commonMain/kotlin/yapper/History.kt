@@ -5,12 +5,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlin.random.Random
 
 /** One text channel's loaded messages. They outlive the visit, so returning shows them at once. */
-internal class History(val channelId: String) {
+internal class History(val channelId: String, val around: Long? = null) {
     /** Page reads and change reads take turns, so a late page cannot restore a deleted message. */
     val lock = Mutex()
     var messages: List<Message>? = null
     var revision: Long? = null
     var before = 0L
+    var after = 0L
+    var catchingUp = around != null
+    val suspendsRead get() = messages == null || after != 0L || catchingUp
+    var newer: Job? = null
     var sync: Job? = null
     var older: Job? = null
     var stale = false
@@ -54,6 +58,7 @@ internal class History(val channelId: String) {
     fun cancel() {
         sync?.cancel()
         older?.cancel()
+        newer?.cancel()
         waiting = false
     }
 }

@@ -77,17 +77,24 @@ struct Workspace: View {
                     Divider().overlay(divider)
                 }
                 VStack(spacing: 0) {
-                    if expanded {
-                        channelTitle(expanded: true)
-                    } else {
-                        Button {
-                            composerFocused = false
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { drawer.toggle() }
-                        } label: {
-                            channelTitle(expanded: false)
+                    HStack(spacing: 0) {
+                        if expanded {
+                            channelTitle(expanded: true)
+                        } else {
+                            Button {
+                                composerFocused = false
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { drawer.toggle() }
+                            } label: {
+                                channelTitle(expanded: false)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint(t("channels"))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint(t("channels"))
+                        SymbolButton(symbol: "magnifyingglass", title: t("searchMessages"),
+                                     enabled: state.channel != nil && !drawer && !staffPanel && !passwordForm && !signOutEverywhere && !audioPanel && !model.messageOverlayOpen) {
+                            composerFocused = false
+                            model.searchOpen = true
+                        }.padding(.trailing, 8)
                     }
                     if let problem = state.connectionProblem {
                         HStack {
@@ -153,6 +160,7 @@ struct Workspace: View {
                 if expanded { drawer = false }
             }
         }
+        .sheet(isPresented: $model.searchOpen) { MessageSearch().environmentObject(model) }
         .sheet(isPresented: $staffPanel) { StaffSettings().environmentObject(model) }
         .accountDialogs(passwordForm: $passwordForm, signOutEverywhere: $signOutEverywhere)
         .sheet(isPresented: $audioPanel) { AudioSettings().environmentObject(model) }
@@ -323,9 +331,28 @@ struct Chat: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let channel = state.channel, let messages = state.messages, !messages.isEmpty || state.hasOlder {
+            #if os(iOS)
+            if state.openedWindow || state.targetSequence != nil {
+                HStack {
+                    Button(action: model.client.backToNewest) {
+                        HStack {
+                            Text(t("backToNewest"))
+                            if state.newerArrived { UnreadMark() }
+                        }
+                    }.frame(minHeight: 44)
+                    if state.hasNewer {
+                        Spacer()
+                        Button(t("loadNewer"), action: model.client.loadNewer)
+                            .frame(minHeight: 44).disabled(state.loadingNewer)
+                    }
+                }.frame(maxWidth: .infinity).yapperFont(.subheadline.weight(.medium)).padding(.horizontal, 14)
+            }
+            #endif
+            if let channel = state.channel, let messages = state.messages, !messages.isEmpty || state.hasOlder || searchTarget != nil {
                 Timeline(messages: messages, hasOlder: state.hasOlder, loadingOlder: state.loadingOlder || state.connectionProblem != nil,
-                         olderTitle: t("loadOlder"), sentCount: sentCount, loadOlder: model.client.loadOlder) {
+                         olderTitle: t("loadOlder"), sentCount: sentCount, loadOlder: model.client.loadOlder,
+                         target: searchTarget, navigation: searchNavigation, hasNewer: searchHasNewer,
+                         missingTitle: t("messageMissing"), loadingNewer: searchLoadingNewer, loadNewer: searchLoadNewer) {
                     messageRow($0, after: $1, channel: channel)
                 }.id(channel.id)
             } else {
@@ -371,6 +398,12 @@ struct Chat: View {
         .modifier(DropFiles(enabled: mayAddFiles))
         .modifier(SaveDownloads(active: enlarged == nil))
         #if os(iOS)
+        .onChange(of: editing != nil || confirming != nil || enlarged != nil || reacting != nil, initial: true) {
+            model.messageOverlayOpen = editing != nil || confirming != nil || enlarged != nil || reacting != nil
+        }
+        .onDisappear { model.messageOverlayOpen = false }
+        #endif
+        #if os(iOS)
         .fullScreenCover(item: $enlarged) { ImageViewer(file: $0) }
         #else
         .sheet(item: $enlarged) { ImageViewer(file: $0) }
@@ -382,30 +415,7 @@ struct Chat: View {
             reacting = nil
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            NavigationStack {
-                VStack(spacing: 14) {
-                    TextEditor(text: $editBody).frame(minHeight: 120, maxHeight: 200)
-                        .padding(8).scrollContentBackground(.hidden)
-                        .background(panel, in: .rect(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(controlLine))
-                    if chatMessageLength(editBody) > 2000 {
-                        Text(t("invalid_message")).foregroundStyle(danger)
-                    } else if let error = state.error {
-                        Text(t(error)).foregroundStyle(danger)
-                    }
-                    Primary(title: t("save"), enabled: actionsAllowed && editing.map { canSaveEdit($0, editBody) } == true) {
-                        guard let editing else { return }
-                        model.client.edit(message: editing, body: editBody) { saved in
-                            if appleBool(saved) { self.editing = nil }
-                        }
-                    }
-                    Spacer()
-                }.padding(16).background(appBackground)
-                    .navigationTitle(t("editMessage")).inlineAppleTitle()
-                    .toolbar { ToolbarItem(placement: .cancellationAction) {
-                        Button(t("cancel")) { editing = nil }
-                    } }
-            }.presentationDetents([.medium, .large])
+            editSheet
         }
         .confirmationDialog(t("deleteMessage"),
                             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -416,6 +426,70 @@ struct Chat: View {
         } message: { target in
             Text(t(target.attachments.isEmpty ? "confirmMessageDelete" : "confirmMessageDeleteFiles"))
         }
+    }
+
+    private var editSheet: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
+                TextEditor(text: $editBody).frame(minHeight: 120, maxHeight: 200)
+                    .padding(8).scrollContentBackground(.hidden)
+                    .background(panel, in: .rect(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(controlLine))
+                if chatMessageLength(editBody) > 2000 {
+                    Text(t("invalid_message")).foregroundStyle(danger)
+                } else if let error = state.error {
+                    Text(t(error)).foregroundStyle(danger)
+                }
+                Primary(title: t("save"), enabled: actionsAllowed && editing.map { canSaveEdit($0, editBody) } == true) {
+                    guard let editing else { return }
+                    model.client.edit(message: editing, body: editBody) { saved in
+                        if appleBool(saved) { self.editing = nil }
+                    }
+                }
+                Spacer()
+            }.padding(16).background(appBackground)
+                .navigationTitle(t("editMessage")).inlineAppleTitle()
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button(t("cancel")) { editing = nil }
+                } }
+        }.presentationDetents([.medium, .large])
+    }
+
+    private var searchTarget: Int64? {
+        #if os(iOS)
+        state.targetSequence?.int64Value
+        #else
+        nil
+        #endif
+    }
+    private var searchNavigation: Int64 {
+        #if os(iOS)
+        state.navigation
+        #else
+        0
+        #endif
+    }
+    private var searchHasNewer: Bool {
+        #if os(iOS)
+        state.hasNewer
+        #else
+        false
+        #endif
+    }
+
+    private var searchLoadingNewer: Bool {
+        #if os(iOS)
+        state.loadingNewer
+        #else
+        false
+        #endif
+    }
+    private var searchLoadNewer: () -> Void {
+        #if os(iOS)
+        model.client.loadNewer
+        #else
+        {}
+        #endif
     }
 
     private func updateDraft(_ body: String) {
@@ -638,9 +712,29 @@ private struct Timeline<Row: View>: View {
     let olderTitle: String
     let sentCount: Int
     let loadOlder: () -> Void
+    var target: Int64? = nil
+    var navigation: Int64 = 0
+    var hasNewer = false
+    var missingTitle = ""
+    var loadingNewer = false
+    var loadNewer: () -> Void = {}
     /// Draws a message, given the one before it.
     @ViewBuilder let row: (Message, Message?) -> Row
     @State private var isAtBottom = true
+    /// False until the list has reached its starting place. The places passed on the way must not load pages.
+    @State private var settled = false
+    @State private var highlighted: Int64?
+    @State private var keyboardScroll: Task<Void, Never>?
+    @AccessibilityFocusState private var focusedSequence: Int64?
+
+    private struct Edges: Equatable {
+        let top: Bool
+        let bottom: Bool
+    }
+
+    private var missing: Bool { target != nil && !messages.contains { $0.sequence == target } }
+    private var noticeBefore: String? { messages.first { $0.sequence > (target ?? 0) }?.id }
+    private var followLatest: Bool { target == nil && !hasNewer }
 
     var body: some View {
         GeometryReader { viewport in
@@ -650,44 +744,92 @@ private struct Timeline<Row: View>: View {
                         if hasOlder {
                             Button(olderTitle, action: loadOlder).frame(maxWidth: .infinity, minHeight: 44)
                                 .disabled(loadingOlder)
-                                // Reading upwards continues on its own. The button stays for short histories and retries.
-                                .onAppear { if !isAtBottom && !loadingOlder { loadOlder() } }
                         }
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                            if missing && noticeBefore == message.id { missingNotice }
                             VStack(alignment: .leading, spacing: 9) { row(message, index > 0 ? messages[index - 1] : nil) }
+                                .id(message.id)
+                                .background(message.sequence == highlighted ? selectedSurface : .clear)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityFocused($focusedSequence, equals: message.sequence)
                         }
+                        if missing && noticeBefore == nil { missingNotice }
                         Color.clear.frame(height: 11).id("latest")
                             .onAppear { isAtBottom = true }
                             .onDisappear { isAtBottom = false }
                     }.padding(.horizontal, 14).padding(.top, 10)
                         .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottomLeading)
+                        // Reading to an edge continues on its own. The buttons stay for short histories and retries.
+                        // The list draws rows ahead of time, so only the position tells what is on screen.
+                        .onGeometryChange(for: Edges.self) { content in
+                            let frame = content.frame(in: .scrollView)
+                            return Edges(top: frame.minY > -44, bottom: frame.maxY < (content.bounds(of: .scrollView)?.height ?? 0) + 12)
+                        } action: { edges in
+                            guard settled else { return }
+                            if edges.top && !edges.bottom && hasOlder && !loadingOlder { loadOlder() }
+                            if edges.bottom && hasNewer && !loadingNewer { loadNewer() }
+                        }
                 }
                 // At the bottom, the newest message stays visible when the keyboard or the channel list takes space.
-                .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(target == nil ? .bottom : .center)
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: messages.first?.id) { previous, _ in
                     // Older messages arrive above, so keep the message that was the first one in place.
                     if let previous, messages.contains(where: { $0.id == previous }) { reader.scrollTo(previous, anchor: .top) }
                 }
                 .onChange(of: messages.last?.id, initial: true) { previous, latest in
-                    if previous == latest || isAtBottom { reader.scrollTo("latest", anchor: .bottom) }
+                    if followLatest && (previous == latest || isAtBottom) { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 // The first reaction adds a line under the newest message.
                 .onChange(of: messages.last?.reactions.count) {
-                    if isAtBottom { reader.scrollTo("latest", anchor: .bottom) }
+                    if followLatest && isAtBottom { reader.scrollTo("latest", anchor: .bottom) }
                 }
-                .onChange(of: sentCount) { reader.scrollTo("latest", anchor: .bottom) }
+                .onChange(of: sentCount) { if followLatest { reader.scrollTo("latest", anchor: .bottom) } }
+                .onDisappear { keyboardScroll?.cancel() }
+                .task(id: navigation) {
+                    keyboardScroll?.cancel()
+                    guard let target else {
+                        if navigation > 0 {
+                            isAtBottom = true
+                            reader.scrollTo("latest", anchor: .bottom)
+                        }
+                        try? await Task.sleep(for: .milliseconds(200))
+                        if !Task.isCancelled { settled = true }
+                        return
+                    }
+                    settled = false
+                    highlighted = target
+                    let identifier = messages.first { $0.sequence == target }?.id ?? "missing-target"
+                    reader.scrollTo(identifier, anchor: .center)
+                    // The first scroll uses estimated heights, so it is repeated when the rows are known.
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled else { return }
+                    reader.scrollTo(identifier, anchor: .center)
+                    settled = true
+                    focusedSequence = target
+                    try? await Task.sleep(for: .milliseconds(1600))
+                    guard !Task.isCancelled else { return }
+                    highlighted = nil
+                }
                 .onChange(of: viewport.size.height) {
                     // The default anchor stops following the end after the first scroll to it.
-                    guard isAtBottom else { return }
+                    guard followLatest && isAtBottom else { return }
                     reader.scrollTo("latest", anchor: .bottom)
                     // A scroll during the keyboard animation ends in the wrong place, so it is repeated after it.
-                    Task {
+                    keyboardScroll?.cancel()
+                    keyboardScroll = Task {
                         try? await Task.sleep(for: .milliseconds(400))
+                        guard !Task.isCancelled && followLatest && isAtBottom else { return }
                         reader.scrollTo("latest", anchor: .bottom)
                     }
                 }
             }
         }
+    }
+
+    private var missingNotice: some View {
+        Text(missingTitle).foregroundStyle(muted).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading).id("missing-target")
+            .accessibilityFocused($focusedSequence, equals: target)
     }
 }

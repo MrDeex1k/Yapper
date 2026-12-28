@@ -6,6 +6,16 @@ fun mobileText(locale: String, key: String): String {
 }
 
 private val english = mapOf(
+    "searchMessages" to "Search messages",
+    "searchAllChannels" to "All channels",
+    "searchThisChannel" to "This channel",
+    "searchHint" to "Enter at least 3 letters or digits in a row.",
+    "searchEmpty" to "No messages found",
+    "searchMore" to "Show more results",
+    "backToNewest" to "Back to newest",
+    "messageMissing" to "This message is no longer available",
+    "searchLoading" to "Searching…",
+    "loadNewer" to "Load newer messages",
     "chooseServer" to "Where are your people?",
     "serverAddress" to "Server address",
     "connectServer" to "Connect to server",
@@ -233,6 +243,16 @@ private val english = mapOf(
 )
 
 private val polish = mapOf(
+    "searchMessages" to "Szukaj wiadomości",
+    "searchAllChannels" to "Wszystkie kanały",
+    "searchThisChannel" to "Ten kanał",
+    "searchHint" to "Wpisz co najmniej 3 litery lub cyfry z rzędu.",
+    "searchEmpty" to "Nie znaleziono wiadomości",
+    "searchMore" to "Pokaż więcej wyników",
+    "backToNewest" to "Wróć do najnowszych",
+    "messageMissing" to "Ta wiadomość nie jest już dostępna",
+    "searchLoading" to "Szukanie…",
+    "loadNewer" to "Wczytaj nowsze wiadomości",
     "chooseServer" to "Gdzie są Twoi znajomi?",
     "serverAddress" to "Adres serwera",
     "connectServer" to "Połącz z serwerem",

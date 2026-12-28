@@ -64,6 +64,11 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         didSet { UserDefaults.standard.set(microphoneOnJoin, forKey: "microphoneOnJoin") }
     }
 
+    #if os(iOS)
+    @Published var searchOpen = false
+    @Published var messageOverlayOpen = false
+    #endif
+
     let client: CommunityClient
     #if os(macOS)
     private let attention = Attention()
@@ -113,6 +118,11 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
             #if os(iOS)
             if (self.state.voice != nil) != (state.voice != nil) {
                 UIApplication.shared.isIdleTimerDisabled = state.voice != nil
+            }
+            #endif
+            #if os(iOS)
+            if self.state.channel?.id != state.channel?.id || self.state.origin != state.origin || state.membership == nil {
+                searchOpen = false
             }
             #endif
             self.state = state

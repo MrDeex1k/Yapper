@@ -221,10 +221,10 @@ createTimeline(channelId: string, observer: TimelineObserver, around?: number)
 
 **Produces:** `search(query, channelId)`, `searchMore()`, `openMessage(channelId, sequence)`, `backToNewest()`, and `loadNewer()` on `MobileClient`. `Workspace.swift` and `MessageSearch.swift` use the same names, which Task 6 supplies on macOS. `reconcileMessages` gains `after: Long`.
 
-- [ ] Write failing tests in `MobileClientTest` and `MobileContractTest` for the window rules, the second chosen result, and clearing the search on sign-out.
-- [ ] Implement the shared client, then both interfaces. The Apple `Timeline` view needs the target and must not scroll to `latest` while newer messages exist.
+- [x] Write failing tests in `MobileClientTest` and `MobileContractTest` for the window rules, the second chosen result, and clearing the search on sign-out.
+- [x] Implement the shared client, then both interfaces. The Apple `Timeline` view needs the target and must not scroll to `latest` while newer messages exist.
 - [ ] Run the shared and Android tests and build both applications. Expect success. Check TalkBack, VoiceOver, the keyboard, and large text on both platforms.
-- [ ] Commit `feat(mobile): search messages`.
+- [x] Commit `feat(mobile): search messages`.
 
 ### Task 6: macOS
 
