@@ -331,7 +331,6 @@ struct Chat: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            #if os(iOS)
             if state.openedWindow || state.targetSequence != nil {
                 HStack {
                     Button(action: model.client.backToNewest) {
@@ -347,12 +346,11 @@ struct Chat: View {
                     }
                 }.frame(maxWidth: .infinity).yapperFont(.subheadline.weight(.medium)).padding(.horizontal, 14)
             }
-            #endif
             if let channel = state.channel, let messages = state.messages, !messages.isEmpty || state.hasOlder || searchTarget != nil {
                 Timeline(messages: messages, hasOlder: state.hasOlder, loadingOlder: state.loadingOlder || state.connectionProblem != nil,
                          olderTitle: t("loadOlder"), sentCount: sentCount, loadOlder: model.client.loadOlder,
-                         target: searchTarget, navigation: searchNavigation, hasNewer: searchHasNewer,
-                         missingTitle: t("messageMissing"), loadingNewer: searchLoadingNewer, loadNewer: searchLoadNewer) {
+                         target: searchTarget, navigation: state.navigation, hasNewer: state.hasNewer,
+                         missingTitle: t("messageMissing"), loadingNewer: state.loadingNewer, loadNewer: model.client.loadNewer) {
                     messageRow($0, after: $1, channel: channel)
                 }.id(channel.id)
             } else {
@@ -459,36 +457,7 @@ struct Chat: View {
         #if os(iOS)
         state.targetSequence?.int64Value
         #else
-        nil
-        #endif
-    }
-    private var searchNavigation: Int64 {
-        #if os(iOS)
-        state.navigation
-        #else
-        0
-        #endif
-    }
-    private var searchHasNewer: Bool {
-        #if os(iOS)
-        state.hasNewer
-        #else
-        false
-        #endif
-    }
-
-    private var searchLoadingNewer: Bool {
-        #if os(iOS)
-        state.loadingNewer
-        #else
-        false
-        #endif
-    }
-    private var searchLoadNewer: () -> Void {
-        #if os(iOS)
-        model.client.loadNewer
-        #else
-        {}
+        state.targetSequence
         #endif
     }
 

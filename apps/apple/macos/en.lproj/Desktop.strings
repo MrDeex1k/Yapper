@@ -77,6 +77,16 @@
 "language" = "Language";
 "leaveVoice" = "Leave voice";
 "loadOlder" = "Load older messages";
+"searchMessages" = "Search messages";
+"searchAllChannels" = "All channels";
+"searchThisChannel" = "This channel";
+"searchHint" = "Enter at least 3 letters or digits in a row.";
+"searchEmpty" = "No messages found";
+"searchMore" = "Show more results";
+"backToNewest" = "Back to newest";
+"messageMissing" = "This message is no longer available";
+"searchLoading" = "Searching…";
+"loadNewer" = "Load newer messages";
 "loading" = "Opening your server…";
 "loadingHistory" = "Loading messages…";
 "login_failed" = "Sign-in failed. Check your credentials.";

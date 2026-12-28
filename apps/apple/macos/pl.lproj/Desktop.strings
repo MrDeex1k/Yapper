@@ -77,6 +77,16 @@
 "language" = "Język";
 "leaveVoice" = "Opuść rozmowę";
 "loadOlder" = "Wczytaj starsze wiadomości";
+"searchMessages" = "Szukaj wiadomości";
+"searchAllChannels" = "Wszystkie kanały";
+"searchThisChannel" = "Ten kanał";
+"searchHint" = "Wpisz co najmniej 3 litery lub cyfry z rzędu.";
+"searchEmpty" = "Nie znaleziono wiadomości";
+"searchMore" = "Pokaż więcej wyników";
+"backToNewest" = "Wróć do najnowszych";
+"messageMissing" = "Ta wiadomość nie jest już dostępna";
+"searchLoading" = "Szukanie…";
+"loadNewer" = "Wczytaj nowsze wiadomości";
 "loading" = "Otwieranie serwera…";
 "loadingHistory" = "Wczytywanie wiadomości…";
 "login_failed" = "Logowanie nie powiodło się. Sprawdź dane.";

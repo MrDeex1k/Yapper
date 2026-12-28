@@ -89,3 +89,22 @@ Both applications ran against a local fixture with 150 messages, Android in Engl
 On Android, the reading position also survived a rotation in both directions. On iOS, the check found that the list draws rows before they are visible, which loaded a newer page as soon as a result opened. Page loading now follows the scroll position, in the ordinary history too.
 
 Not verified: TalkBack, VoiceOver, large text, reduced motion, physical phones, a real server, Android in Polish, and iOS in English.
+
+## macOS
+
+Checked on 2026-12-28 on macOS arm64. The smoke test passed against a disposable server built from this branch. It covers the window rules, a second result chosen before the first has loaded, and a message from another person that arrives while an older part of the history is open. The Debug build of the `YapperMac` scheme passed.
+
+The application ran against the same server. These cases were checked in Polish:
+
+- ⌘F opens the search with the cursor in the field, and Escape closes it without moving the conversation;
+- a short query and a query without matches show their texts, and matches are bold and underlined;
+- the arrow keys with Return, and a click, open a result;
+- a target outside the loaded history appears in the middle, highlighted;
+- scrolling down loads newer pages up to the end;
+- a new message shows the dot and marks the channel as unread, and returning to the newest messages clears both.
+
+In English, the texts fit in the smallest window, and "Show more results" added the second page. The check found that result dates followed the language of the system. They now follow the language chosen in Yapper.
+
+The check also found that a message arriving behind an open result did not mark its channel as unread in the mobile and GPUI clients. Both are fixed. A shared mobile test covers it, and it was not checked on screen there.
+
+Not verified: VoiceOver, large text, reduced motion, ⌘F over another dialog, the notice about a missing message on screen, and search with a closed window.

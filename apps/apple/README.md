@@ -29,6 +29,8 @@ Yapper opens the last server again at launch. It keeps the unsent text of each c
 
 To send files, use **Add files** beside the message field, drop them on the conversation, or paste them. A message holds up to 4 files of up to 100 MB each, with or without text. Images open enlarged in the conversation. **Download** asks where to save a file. The sandbox lets Yapper read and write only the files you choose.
 
+To find a message, choose **Search messages** (⌘F) in the **Conversation** menu or the toolbar. The search covers message text and file names, in this channel or in all channels. Opening a result shows the messages around it, and **Back to newest** returns to the end of the conversation. Yapper keeps the last search only until you sign out or change the server.
+
 Message text size is selectable in **Settings** and persists across launches. Local Debug and ad-hoc Release builds have been exercised on Apple Silicon. Clean-machine installation, notarization, and physical two-way audio remain open. See the [Stage 7 verification record](../../docs/evidence/stage-7-macos.md).
 
 ## Distribution build
@@ -55,11 +57,11 @@ The same gear menu lets staff change their own password or sign out everywhere.
 
 ## Local chat smoke test
 
-Use an existing disposable, open-admission loopback server with a writable default text channel and file storage. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, opening the last server again, and sending, downloading, and deleting files. It also checks origin normalization and message limits.
+Use an existing disposable, open-admission loopback server with a writable default text channel, a second text channel, and file storage. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, opening the last server again, and sending, downloading, and deleting files. It also checks origin normalization and message limits. For message search it writes about 150 messages, so it waits when the server limits the rate.
 
 ```sh
 mkdir -p .tmp
-swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread,Attachments,LocalFiles,FileDrafts,FileTransfer,Staff}.swift \
+swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread,Attachments,LocalFiles,FileDrafts,FileTransfer,Reactions,Staff}.swift \
   apps/apple/tests/CommunitySmoke.swift -o .tmp/mac-community-smoke
 .tmp/mac-community-smoke http://127.0.0.1:8090
 ```

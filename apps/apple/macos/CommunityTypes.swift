@@ -28,6 +28,30 @@ struct Message: Decodable {
     let attachments: [Attachment]
     let reactions: [Reaction]
 }
+/// A part of a found text. Matching parts are marked in the results.
+struct Segment: Decodable {
+    let text: String
+    let match: Bool
+}
+struct SearchResult: Decodable {
+    let messageId, channelId, nickname, createdAt: String
+    let sequence: Int64
+    let excerpt: [Segment]
+    let fileName: [Segment]?
+}
+/// The query and its results stay in memory only.
+struct MessageSearchState {
+    var query = ""
+    /// The channel to search, or nil for all channels.
+    var channelId: String?
+    var results: [SearchResult] = []
+    /// Where the next page starts, or 0 after the last one.
+    var before: Int64 = 0
+    var submitted = false
+    var loading = false
+    var loadingMore = false
+    var error: String?
+}
 struct SavedServer: Codable { let name, origin: String }
 struct VoiceGrant: Decodable {
     let url, token, identity, channelId: String
@@ -49,6 +73,18 @@ struct CommunityState {
     var channel: Channel?
     var messages: [Message]?
     var hasOlder = false
+    var hasNewer = false
+    /// The shown messages are a part of the history that a search result opened.
+    var openedWindow = false
+    /// The opened window has not read all changes since its messages were loaded.
+    var catchingUp = false
+    /// The message that the person chose in the search.
+    var targetSequence: Int64?
+    /// Changes with every jump to a chosen message or back to the newest one.
+    var navigation: Int64 = 0
+    /// Someone else wrote while an older part of the history is open.
+    var newerArrived = false
+    var search = MessageSearchState()
     /// Channels with messages that the person has not read on any device.
     var unread: Set<String> = []
     /// The open channel got messages while the person looked at something else.
@@ -60,6 +96,7 @@ struct CommunityState {
     var busy = false
     var sending = false
     var loadingOlder = false
+    var loadingNewer = false
     var joiningVoice = false
     /// Files of the message being written in the open channel.
     var files: [DraftFile] = []

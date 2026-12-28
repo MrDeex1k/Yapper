@@ -232,10 +232,10 @@ createTimeline(channelId: string, observer: TimelineObserver, around?: number)
 
 **Consumes:** the view and method names from Task 5.
 
-- [ ] Extend `CommunitySmoke.swift` with the window rules and the second chosen result. Run it and expect a failure.
-- [ ] Implement the client methods, the toolbar icon, and the menu command.
+- [x] Extend `CommunitySmoke.swift` with the window rules and the second chosen result. Run it and expect a failure.
+- [x] Implement the client methods, the toolbar icon, and the menu command.
 - [ ] Run the smoke test and build the application. Expect success. Check ⌘F, keyboard selection, and VoiceOver.
-- [ ] Commit `feat(macos): search messages`.
+- [x] Commit `feat(macos): search messages`.
 
 ### Task 7: Terminal
 
