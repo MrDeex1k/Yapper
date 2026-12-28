@@ -92,6 +92,10 @@ Deleting a message detaches its files in the same transaction. A worker then del
 
 A reaction is a row with the message, the participant, and the emoji, so it cannot count twice. It is deleted with its message. A message has two revisions: `revision` changes with every visible change and drives synchronization, and `body_revision` changes with its text and protects edits. See the [reaction design](plans/reactions-plan.md).
 
+Message search runs in PostgreSQL with trigram indexes on message text and file names, so it needs no separate service. The query arrives in the body of a `POST` request and stays out of URLs, and Go logs neither the query nor the arguments of a slow statement. Clients keep the query and its results in memory only. See the [search design](plans/message-search-plan.md).
+
+A client opens a found message as a separate window of the history, read with `around`, and extends it with `before` and `after`. Its live history stays untouched until the window reaches the newest message. Messages in the window are not reported as read before that.
+
 ## Media admission and moderation
 
 Go checks membership and permissions before issuing a narrowly scoped, short-lived LiveKit grant. Clients never receive a LiveKit server secret. Media identity is tied to the authoritative participant ID, not a user-selected nickname.

@@ -68,7 +68,21 @@ Tests cover bounded changes, a creation during the final forward page, both revi
 
 The local loopback fixture showed the panel and opened history in English and Polish. Header activation, Ctrl+K, typing followed by Enter, arrow-key selection, target highlighting, retained results, and Escape returning focus to an unchanged composer were checked. The panel occludes the conversation's pointer controls; highlights are static. Later corrections were not checked on screen: the year in result dates, closing the panel when a channel or the role list opens, and leaving keys to a dialog above the panel.
 
-`scripts/check-rust.sh` without arguments returned its usage (exit 2). All four documented modes were attempted: `geiger`, `mutants`, and `kani` could not run because their Cargo tools are absent; `miri` could not run because the pinned nightly lacks its Miri component. The complete script verification therefore did not pass. Windows and Linux builds, rendering, screen readers, native accessibility focus, real-server integration, and physical-device behavior were not checked. The local harness does not establish support for macOS or replace Windows and Linux acceptance.
+### Windows
+
+The client was also checked on Windows on 2026-12-28 at `41802a9`, against a disposable server. The build, `cargo fmt --check`, and clippy without warnings passed, and 71 tests passed with one ignored. These cases worked: opening and closing the panel, its hint and empty state, result dates, opening results with the arrow keys and with a click, loading newer messages with the button, the dot and the unread mark, returning to the newest messages, closing the panel from the role list and from a chosen channel, and the notice about a deleted target.
+
+The check found three defects:
+
+- scrolling the history with the mouse wheel closed the application, because the scroll handler read the list while the list was borrowed;
+- Ctrl+K stopped working after the focused button disappeared, for example after "Back to newest";
+- opening the channel list in a narrow window left the search panel open.
+
+They are fixed in `00ddeb3`, which also places the hint and the empty state directly below the search scope. With these changes, clippy and the tests passed in the macOS harness (72 passed, one ignored). A new test covers the choice of when to load more messages. It does not reproduce the crash, which needs a real scroll event.
+
+### Remaining checks
+
+`scripts/check-rust.sh` without arguments returned its usage (exit 2). All four documented modes were attempted: `geiger`, `mutants`, and `kani` could not run because their Cargo tools are absent; `miri` could not run because the pinned nightly lacks its Miri component. The complete script verification therefore did not pass. Linux, screen readers, and native accessibility focus were not checked. The local harness does not establish support for macOS or replace Windows and Linux acceptance.
 
 ## Android and iOS
 
@@ -126,3 +140,17 @@ The application ran in a pseudo-terminal against a disposable server built from 
 In English at 50 × 18, the texts fit, "Show more results" added the second page, and sending from an opened result returned to the newest messages.
 
 Not verified: Windows, Linux, screen readers, and the notice about a missing message on screen.
+
+## Update, backup, and logs
+
+Checked on 2026-12-28 on macOS arm64 with OrbStack, PostgreSQL 19.0, and the `--smoke` profile. A disposable installation was built from `a2913a8`, the release before search, at schema version 6. It held 30 messages and one file.
+
+- `operations.ts update` moved it to `1293df2` and schema version 7. The old messages and the file name were found, also with different letter case. A word that occurs nowhere gave no results.
+- A coordinated backup passed `verify` and was restored into a separate project with empty volumes. The same searches worked there. Both indexes existed, and `yapper_app`, which is not a superuser, owned the extension.
+- A unique phrase was searched for normally, with the table locked for more than a second, with the lock held past the 5-second limit, and in a query that is too long. The server logged the slow statement twice, the failed request, and the rejected request. The phrase did not occur in the logs of any service.
+
+Not verified: a large installation, a deployment host, and an external S3 service.
+
+## Full check
+
+`pnpm check:full` passed on 2026-12-28 on macOS arm64 at `96db769`. It covers `pnpm check`, the static analysis of Go, the Go tests with PostgreSQL, LiveKit, and RustFS, the AUTH integration, and the container stack with the API contract. Its first run failed because the container check did not call the search operation. The check now searches for a message with different letter case and confirms that a request without access is refused.

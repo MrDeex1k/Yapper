@@ -250,11 +250,11 @@ createTimeline(channelId: string, observer: TimelineObserver, around?: number)
 
 **Files:** create `docs/evidence/message-search.md`. Modify `docs/product.md`, `docs/architecture.md`, `docs/operations.md`, `docs/validation.md`, and `docs/implementation-plan.md`.
 
-- [ ] Back up an installation with search data and restore it into empty volumes as described in [Operations](../operations.md). The restore runs `pg_restore` as `yapper_app` with `--exit-on-error`, so the extension must restore without a superuser. Search must work afterwards.
-- [ ] Update an installation from schema 0006 with existing messages. Old messages must be found.
-- [ ] Confirm that server, ingress, and slow-query logs do not contain a unique search phrase.
-- [ ] Run `pnpm check:full`. Record every check with its result and every platform that was not verified.
-- [ ] Commit `docs: record message search evidence`.
+- [x] Back up an installation with search data and restore it into empty volumes as described in [Operations](../operations.md). The restore runs `pg_restore` as `yapper_app` with `--exit-on-error`, so the extension must restore without a superuser. Search must work afterwards.
+- [x] Update an installation from schema 0006 with existing messages. Old messages must be found.
+- [x] Confirm that server, ingress, and slow-query logs do not contain a unique search phrase.
+- [x] Run `pnpm check:full`. Record every check with its result and every platform that was not verified.
+- [x] Commit `docs: record message search evidence`.
 
 ## Order
 

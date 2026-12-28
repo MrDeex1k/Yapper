@@ -210,6 +210,8 @@ To go back after a failed update:
 2. Run `docker compose up -d --no-build --wait` with the original arguments. Each server migration run is one transaction, so a failed migration leaves the previous schema in place and the previous release starts.
 3. If the server reports `database schema is newer than this release`, restore the backup instead. Before restoring a TURN project on the same host, run `docker compose down` for the failed project and keep its named volumes. This releases the fixed TURN subnet. The restored state omits writes made after the backup.
 
+The release with message search installs the `pg_trgm` extension and builds two indexes while it migrates. The bundled PostgreSQL image contains the extension, and the application role installs it without superuser rights. Building the indexes took less than a second for 200,000 messages on a developer machine. A larger history takes longer, and the application is stopped during that time.
+
 A major PostgreSQL version change requires restoring logical dumps into a compatible fresh version. Never point a newer major version at an older version's data directory.
 
 ## Owner recovery and signing keys

@@ -50,11 +50,11 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Attachments
 
-**Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS send and show files. The terminal lists and saves them. RustFS or an external S3 service holds the contents, and backups include them. See the [design](plans/attachments-plan.md) and the [verification record](evidence/attachments.md), which lists what was not verified.
+**Status: implemented, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS send and show files. The terminal lists and saves them. RustFS or an external S3 service holds the contents, and backups include them. See the [design](plans/attachments-plan.md) and the [verification record](evidence/attachments.md), which lists what was not verified.
 
 ## Reactions
 
-**Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal shows them. See the [design](plans/reactions-plan.md) and the [verification record](evidence/reactions.md), which lists what was not verified.
+**Status: implemented, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal shows them. See the [design](plans/reactions-plan.md) and the [verification record](evidence/reactions.md), which lists what was not verified.
 
 ## Client interface improvements
 
@@ -62,7 +62,7 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Message search
 
-**Status: approved, in progress on `feat/message-search`.** The [design and plan](plans/message-search-plan.md) covers search in message text and file names, and opening a conversation at the found message, in every client. Completed tasks are checked in the plan.
+**Status: implemented on `feat/message-search`, with platform acceptance open.** Every client searches message text and file names and opens the conversation at the found message. See the [design and plan](plans/message-search-plan.md) and the [verification record](evidence/message-search.md), which lists what was not verified.
 
 ## Later feature backlog
 
