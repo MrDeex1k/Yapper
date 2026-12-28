@@ -394,7 +394,11 @@ class MobileClient internal constructor(
                 if (channelId == null || channelId == state.channel?.id) {
                     if (opened != null && history?.messages != null && history?.suspendsRead == true &&
                         event.type == "message.created" && event.payload?.get("authorId")?.jsonPrimitive?.contentOrNull != state.membership?.participant?.id
-                    ) set(state.copy(newerArrived = true))
+                    ) {
+                        // The mark stays in the channel list when the person leaves without reading on.
+                        unread.announce(channelId ?: return, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: 0)
+                        set(state.copy(newerArrived = true, unread = unread.channels))
+                    }
                     if (!receiveMessage(event)) syncChat()
                     return
                 }
@@ -562,6 +566,7 @@ class MobileClient internal constructor(
             newerArrived = state.newerArrived && source.suspendsRead))
         if (source.suspendsRead) return
         unread.show(source.channelId)
+        if (state.unread != unread.channels) set(state.copy(unread = unread.channels))
         val self = state.membership?.participant?.id
         val newest = source.messages?.lastOrNull { it.authorId != self } ?: return
         unread.seen(source.channelId, newest.sequence)

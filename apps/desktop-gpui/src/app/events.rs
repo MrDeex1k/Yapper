@@ -64,6 +64,7 @@ impl Yapper {
                                         && !chat.can_report_read()
                                 }) {
                                     chat.newer_arrived = true;
+                                    app.unread.announce(channel.clone(), sequence);
                                     cx.notify();
                                 }
                                 app.note_unseen(&channel, sequence, cx);

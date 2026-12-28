@@ -154,7 +154,9 @@ class MobileClientTest {
             events.send(Event(1, "message.created", buildJsonObject { put("channelId", "general"); put("authorId", "other"); put("sequence", 23) }))
             runCurrent()
             assertTrue(client.state.newerArrived)
+            assertEquals(setOf("general"), client.state.unread, "leaving the window must keep the mark")
             finalPage.complete(Unit); runCurrent()
+            assertEquals(emptySet(), client.state.unread)
             assertEquals(listOf(20L, 21L, 22L, 23L), client.state.messages!!.map { it.sequence })
             assertFalse(client.state.newerArrived)
         } finally { finalPage.complete(Unit); client.dispose(); events.close() }
