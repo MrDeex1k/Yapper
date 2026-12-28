@@ -763,6 +763,18 @@ const history = (
 ).data.messages;
 expect(history.length, 1, "shared history");
 assert.deepEqual(history[0]!.attachments, [storedFile, storedPicture]);
+const search = (cookie: string) =>
+  call<Schemas["SearchPage"]>("/api/v1/messages/search", {
+    body: { query: "PERSISTED container" },
+    cookie,
+  });
+const found = await search(secondGuest.cookie);
+expect(found.response.status, 200, "search");
+assert.deepEqual(
+  found.data.results.map((result) => result.sequence),
+  [history[0]!.sequence],
+);
+expect((await search("")).response.status, 403, "search without access");
 for (const guest of [secondGuest, firstGuest]) {
   const reacted = await call(`/api/v1/channels/${channel}/messages/${history[0]!.id}/reactions`, {
     body: { emoji: "❤️", active: true },
