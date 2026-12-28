@@ -101,7 +101,7 @@ For each PR, state the resulting behavior, relevant tests and evidence, migratio
 
 ## Go and Rust verification tools
 
-Run `./scripts/check-go-analysis.sh` from the repository root with the pinned Go toolchain. It runs Staticcheck and a focused set of go-critic checks for defects such as ignored cleanup, duplicate expressions and incorrect arguments. The linters use versioned `go run` invocations so their dependency graph stays separate from the server's. The HTTP and media packages check for leftover goroutines after their test suites. Run `cd server && go test -race ./...` to exercise those checks.
+Run `./scripts/check-go-analysis.sh` from the repository root with the pinned Go toolchain. It checks the formatting with gofmt and runs Staticcheck and a focused set of go-critic checks for defects such as ignored cleanup, duplicate expressions and incorrect arguments. The linters use versioned `go run` invocations so their dependency graph stays separate from the server's. The HTTP and media packages check for leftover goroutines after their test suites. Run `cd server && go test -race ./...` to exercise those checks.
 
 Install the Rust analysis tools with Rustup and the repository's stable compiler:
 

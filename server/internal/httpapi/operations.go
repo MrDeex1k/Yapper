@@ -18,12 +18,11 @@ const (
 	// messageBurst lets a participant paste several messages before the steady rate applies.
 	messageBurst = 20
 	// People click reactions faster than they write, so messages do not share this limit.
-	reactionsPerMinute = 60
-	reactionBurst      = 20
+	reactionsPerMinute     = 60
+	reactionBurst          = 20
 	searchesPerMinute      = 60
 	searchBurst            = 20
 	searchesPerParticipant = 2
-	searchesTotal          = 16
 	searchTimeout          = 5 * time.Second
 )
 

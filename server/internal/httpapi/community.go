@@ -55,22 +55,22 @@ type stream struct {
 	confirmed  time.Time // guarded by CommunityAPI.mu
 }
 type CommunityAPI struct {
-	store                      *community.Store
-	verifier                   *identity.Verifier
-	auth                       *identity.AuthClient
-	config                     CommunityConfig
-	mux                        *http.ServeMux
-	mu                         sync.Mutex
-	tickets                    map[string]ticket
-	streams                    map[*stream]struct{}
-	closing                    bool // guarded by mu
-	serving                    sync.WaitGroup
-	purge                      chan struct{} // wakes the maintenance worker before its next tick
-	guestLimit                 requestLimit
-	messageLimit               requestLimit
-	fileLimit                  requestLimit
-	reactionLimit              requestLimit
-	searchLimit                requestLimit
+	store                                   *community.Store
+	verifier                                *identity.Verifier
+	auth                                    *identity.AuthClient
+	config                                  CommunityConfig
+	mux                                     *http.ServeMux
+	mu                                      sync.Mutex
+	tickets                                 map[string]ticket
+	streams                                 map[*stream]struct{}
+	closing                                 bool // guarded by mu
+	serving                                 sync.WaitGroup
+	purge                                   chan struct{} // wakes the maintenance worker before its next tick
+	guestLimit                              requestLimit
+	messageLimit                            requestLimit
+	fileLimit                               requestLimit
+	reactionLimit                           requestLimit
+	searchLimit                             requestLimit
 	uploads                                 map[string]*activeUpload // guarded by mu
 	uploadSlots, downloadSlots, searchSlots slots
 	traffic                                 traffic
