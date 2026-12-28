@@ -60,6 +60,10 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 **Status: in progress.** The [cross-platform UI plan](plans/client-ui-plan.md) covers call controls, conversation layout, mobile navigation, accessibility and optional appearance preferences. Track [acceptance](validation.md#client-interface-acceptance) separately for each client.
 
+## Message search
+
+**Status: approved, in progress on `feat/message-search`.** The [design and plan](plans/message-search-plan.md) covers search in message text and file names, and opening a conversation at the found message, in every client. Completed tasks are checked in the plan.
+
 ## Later feature backlog
 
-Direct messages, screen sharing, camera, search, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.
+Direct messages, screen sharing, camera, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.
