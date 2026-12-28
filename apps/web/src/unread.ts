@@ -58,10 +58,12 @@ export function createUnread(participantId: string, observer: UnreadObserver) {
     announce({ channelId, authorId, sequence }: Message) {
       if (channelId !== open && authorId !== participantId) mark(channelId, sequence);
     },
-    suspend(channelId: string) {
+    /** Reports nothing until a channel shows its newest messages again. */
+    suspend() {
+      // These messages were seen before the older ones replaced them on screen.
+      flush();
       suspended = true;
       open = "";
-      pending.delete(channelId);
     },
     show(channelId: string) {
       suspended = false;

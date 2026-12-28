@@ -1115,6 +1115,35 @@ test("searches an old message in another channel and extends its window to reply
       await composer.press("Enter");
       await expect(page.getByRole("article").filter({ hasText: reply })).toBeVisible();
     }
+    async function openResult(text: string) {
+      await page.getByRole("button", { name: pl.searchMessages, exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: pl.searchMessages });
+      await dialog.getByRole("textbox", { name: pl.searchMessages }).fill(text);
+      await page.keyboard.press("Enter");
+      // Earlier browser projects left the same texts in the shared installation.
+      await dialog.getByRole("button").filter({ hasText: text }).first().click();
+      const row = page.getByRole("article").filter({ hasText: text });
+      await expect(row).toBeFocused();
+      // The first size report of a new history must not scroll away from the target.
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+      await expect(row).toBeInViewport();
+    }
+    const newest = page.getByRole("article").last();
+    // The target is on the newest page of a channel that this visit has not opened yet.
+    await page.goto("/");
+    await openResult("Later message 85");
+    await expect(page.getByRole("button", { name: pl.backToNewest, exact: true })).toHaveCount(0);
+    // The target is already loaded in the open channel.
+    await openResult("Later message 90");
+    // There is no live history yet, so it loads after the window closes.
+    await page.goto("/");
+    await openResult(target);
+    await page.getByRole("button", { name: pl.backToNewest }).click();
+    await expect(page.getByRole("button", { name: pl.backToNewest, exact: true })).toHaveCount(0);
+    await expect(newest).toContainText("Found reply");
+    await expect(newest).toBeInViewport();
   } finally {
     await guest.close();
   }

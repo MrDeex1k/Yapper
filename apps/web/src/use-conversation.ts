@@ -245,6 +245,8 @@ function openSession(
     const channelId = current.channelId;
     discardWindow();
     current = undefined;
+    // Without a cached live history the window would stay on screen and keep its scroll position.
+    observer.setHistory(null);
     show(channelId);
   }
   return {
@@ -266,7 +268,7 @@ function openSession(
         observer.setTarget({ sequence, request: targetRequest });
         return;
       }
-      unread.suspend(channelId);
+      unread.suspend();
       const opened = createTimeline(
         channelId,
         {

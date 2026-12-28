@@ -44,17 +44,17 @@ On 2026-12-28 `pnpm generate:api`, `pnpm check:api`, `pnpm test:server` (with `-
 
 The tests cover Polish and NFC folding, literal wildcards, file deduplication, pagination across both sources, removed and expired messages, deleted channels, rejected queries, excerpts, HTTP 400, 403, and 429, and separate limits for each participant. The timeline tests use 120 messages and cover middle, first, last, and deleted targets, reading forward without gaps, and requests with several cursors.
 
-Not verified yet: backup and restore, an update of an existing installation, ingress and database logs of a deployment, the full container acceptance, and every client.
+Not verified yet: backup and restore, an update of an existing installation, ingress and database logs of a deployment, the full container acceptance, and the native clients.
 
 ## Web
 
 Checked on 2026-12-28 on macOS arm64, on `feat/message-search` above `64de733`, with React 19.3.1, Base UI 1.10.0, Bun 1.5.0, Node 26.15.1, and Flashwright 1.64.1-flashwright.19. The browser fixture used PostgreSQL 19.0 and the pinned application services on loopback.
 
-The 74 Web tests passed. Coverage includes both lower-revision cases at the final forward page, a creation event received while that page is loading, change bounds, suspended read reports through visibility and reconnect paths, overlapping targets across channels, live-cache preservation and promotion, returning after a send, target focus and highlight, missing targets, explicit search submission, stale responses, search states, pagination failure without lost results, and semantic marks containing literal text. Search state survives closing the dialog and stays out of browser storage.
+The 75 Web tests passed. Coverage includes both lower-revision cases at the final forward page, a retry after a failed change read, a creation event received while that page is loading, change bounds, suspended read reports through visibility and reconnect paths, overlapping targets across channels, live-cache preservation and promotion, returning after a send, target focus and highlight, the position of the missing-message notice, results of channels no longer listed, retry only for errors that can pass, explicit search submission, stale responses, search states, pagination failure without lost results, and semantic marks containing literal text. Search state survives closing the dialog and stays out of browser storage.
 
 `pnpm test`, `pnpm check`, `pnpm lint`, `pnpm format`, and `pnpm format:check` passed. The focused Web test and type-check commands passed. The build reports its existing large-chunk advisory.
 
-`pnpm test:e2e` passed all 45 cases in Chromium, Firefox, and WebKit. The new case finds a message with 105 newer messages in another channel, opens and focuses it, reaches the newest page, and sends a reply. It repeats in Polish at 390 px with keyboard input, including ArrowDown selection and PageDown pagination. It checks dialog overflow, no search request while typing, and one request after Enter.
+`pnpm test:e2e` passed all 45 cases in Chromium, Firefox, and WebKit. The new case finds a message with 105 newer messages in another channel, opens and focuses it, reaches the newest page, and sends a reply. It also opens a target near the end of an uncached channel, opens a target that is already loaded, and checks that returning to the newest messages without cached history lands at the bottom. It repeats in Polish at 390 px with keyboard input, including ArrowDown selection and PageDown pagination. It checks dialog overflow, no search request while typing, and one request after Enter.
 
 The interface adds arrow-key result navigation and an explicit forward-page button alongside automatic paging. Extra copy keys are `searchLoading` ("Searching…" / "Szukanie…") and `loadNewer` ("Load newer messages" / "Wczytaj nowsze wiadomości").
 

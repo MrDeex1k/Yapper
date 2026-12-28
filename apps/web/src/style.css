@@ -1459,9 +1459,17 @@ output.composer-hint:empty {
   }
   .topbar {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 0;
     padding-block: 5px;
+  }
+  /* Search stays beside the channel name; a connection problem takes its own row. */
+  .topbar-tools {
+    display: contents;
+  }
+  .topbar-tools > .ui-button {
+    min-width: 44px;
+    min-height: 44px;
   }
   .topbar .mobile-channels-toggle {
     display: flex;
@@ -1489,6 +1497,7 @@ output.composer-hint:empty {
     display: none;
   }
   .topbar-tools .connection-bar {
+    grid-column: 1 / -1;
     padding: 2px 7px 6px;
   }
   .mobile-workspace-language {
@@ -1798,8 +1807,14 @@ output.composer-hint:empty {
   text-decoration: underline;
   font-weight: 650;
 }
+.search-scope {
+  display: flex;
+}
 .message-row[data-search-target] {
-  background: var(--selected);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.back-to-newest {
+  margin-block-end: 8px;
 }
 .newer-dot {
   width: 7px;

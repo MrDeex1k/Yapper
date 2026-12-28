@@ -1,6 +1,29 @@
 import { expect, test, spyOn } from "bun:test";
+import { Window } from "happy-dom";
 import { api, APIError } from "../src/api";
-import { createMessageSearch } from "../src/message-search";
+
+// React and the dialog look for the DOM when they load.
+const browser = new Window({ url: "http://localhost:5173" });
+Object.assign(globalThis, {
+  window: browser,
+  document: browser.document,
+  navigator: browser.navigator,
+  Node: browser.Node,
+  Element: browser.Element,
+  HTMLElement: browser.HTMLElement,
+  HTMLInputElement: browser.HTMLInputElement,
+  Document: browser.Document,
+  ShadowRoot: browser.ShadowRoot,
+  MutationObserver: browser.MutationObserver,
+  ResizeObserver: browser.ResizeObserver,
+  getComputedStyle: browser.getComputedStyle.bind(browser),
+  requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+  cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+const { act, createElement } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { createMessageSearch, MessageSearch } = await import("../src/message-search");
 
 const result = (sequence: number) => ({
   messageId: String(sequence),
@@ -82,28 +105,6 @@ test("search exposes validation, empty, retry and loading-more states without pe
 
 // The browser E2E suite checks native Enter submission and keyboard focus.
 test("dialog shows every search state and renders matching segments as safe text", async () => {
-  const { Window } = await import("happy-dom");
-  const { act, createElement } = await import("react");
-  const { createRoot } = await import("react-dom/client");
-  const { MessageSearch } = await import("../src/message-search");
-  const browser = new Window({ url: "http://localhost:5173" });
-  Object.assign(globalThis, {
-    window: browser,
-    document: browser.document,
-    navigator: browser.navigator,
-    Node: browser.Node,
-    Element: browser.Element,
-    HTMLElement: browser.HTMLElement,
-    HTMLInputElement: browser.HTMLInputElement,
-    Document: browser.Document,
-    ShadowRoot: browser.ShadowRoot,
-    MutationObserver: browser.MutationObserver,
-    ResizeObserver: browser.ResizeObserver,
-    getComputedStyle: browser.getComputedStyle.bind(browser),
-    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
-    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -125,7 +126,7 @@ test("dialog shows every search state and renders matching segments as safe text
       root.render(
         createElement(MessageSearch, {
           channelId: "a",
-          channels: [],
+          channels: [{ id: "a", name: "general", kind: "text", categoryId: "", archived: false }],
           locale: "en",
           onMessage: () => {},
         }),
@@ -151,12 +152,14 @@ test("dialog shows every search state and renders matching segments as safe text
       pending.resolve({
         results: [
           { ...result(2), excerpt: [{ text: "<img src=x onerror=alert(1)>", match: true }] },
+          { ...result(1), channelId: "deleted" },
         ],
         before: 2,
       }),
     );
     expect(document.querySelector("mark")?.textContent).toBe("<img src=x onerror=alert(1)>");
     expect(document.querySelector(".search-result img")).toBeNull();
+    expect(document.querySelectorAll(".search-result")).toHaveLength(1);
     await act(async () => {
       input.dispatchEvent(
         new browser.KeyboardEvent("keydown", {
@@ -189,7 +192,12 @@ test("dialog shows every search state and renders matching segments as safe text
       submit();
     });
     expect(text()).toContain("Enter at least 3 letters or digits in a row.");
-    expect(text()).toContain("Reload");
+    expect(button("Reload")).toBeUndefined();
+    search.mockRejectedValueOnce(new APIError("service_unavailable", 503));
+    await act(async () => {
+      submit();
+    });
+    expect(button("Reload")).toBeDefined();
     expect(browser.localStorage.length).toBe(0);
   } finally {
     await act(async () => root.unmount());

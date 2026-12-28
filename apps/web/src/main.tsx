@@ -516,6 +516,7 @@ function Conversation({
             locale={locale}
             onMessage={(nextChannelId, sequence) => {
               closeChannels();
+              setError(null);
               conversation.openMessage(nextChannelId, sequence);
               if (nextChannelId !== channelId)
                 void navigate({ search: { channel: nextChannelId } });
@@ -594,9 +595,15 @@ function Conversation({
         />
         <div className="composer-area">
           {conversation.hasNewer && (
-            <Button variant="outline" size="sm" onClick={conversation.backToNewest}>
+            <Button
+              className="back-to-newest"
+              variant="outline"
+              size="sm"
+              onClick={conversation.backToNewest}
+            >
               {conversation.newerArrived && <span className="newer-dot" aria-hidden="true" />}
               {t.backToNewest}
+              {conversation.newerArrived && <span className="sr-only">, {t.unreadMessages}</span>}
             </Button>
           )}
           <output className="composer-hint">{moderationNotice && t[moderationNotice]}</output>

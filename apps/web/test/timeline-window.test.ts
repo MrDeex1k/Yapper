@@ -1,4 +1,4 @@
-import { expect, test, spyOn } from "bun:test";
+import { expect, jest, test, spyOn } from "bun:test";
 import type { Message } from "@yapper/api";
 import { api } from "../src/api";
 import { createTimeline, type HistoryState } from "../src/timeline";
@@ -123,6 +123,53 @@ test("the final page also replays from a window revision lower than its snapshot
     expect(state?.messages.map((item) => item.sequence)).toEqual([10, 20, 30]);
   } finally {
     timeline.dispose();
+    pages.mockRestore();
+    reads.mockRestore();
+  }
+});
+
+test("a failed change read after the final newer page is tried again", async () => {
+  const pages = spyOn(api, "timeline").mockImplementation(async (_channel, cursor) =>
+    typeof cursor === "object" && "after" in cursor
+      ? { messages: [message(30)], before: 30, after: 0, revision: 100 }
+      : { messages: [message(20)], before: 0, after: 20, revision: 100 },
+  );
+  let fail = false;
+  const reads = spyOn(api, "messageChanges").mockImplementation(async (_channel, revision) => {
+    if (fail) {
+      fail = false;
+      throw new Error("offline");
+    }
+    return {
+      changes:
+        pages.mock.calls.length > 1 && revision < 101
+          ? [{ id: "40", revision: 101, message: message(40, 101) }]
+          : [],
+    };
+  });
+  let state: HistoryState | undefined;
+  const timeline = createTimeline(
+    "a",
+    { onHistory: (next) => (state = next), onError: () => {} },
+    20,
+  );
+  jest.useFakeTimers();
+  const flush = async () => {
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  };
+  try {
+    timeline.show();
+    await flush();
+    fail = true;
+    timeline.loadNewer();
+    await flush();
+    expect(state?.messages.map((item) => item.sequence)).toEqual([20, 30]);
+    jest.advanceTimersByTime(10_000);
+    await flush();
+    expect(state?.messages.map((item) => item.sequence)).toEqual([20, 30, 40]);
+  } finally {
+    timeline.dispose();
+    jest.useRealTimers();
     pages.mockRestore();
     reads.mockRestore();
   }

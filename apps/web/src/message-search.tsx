@@ -121,6 +121,9 @@ export function MessageSearch({
   const results = useRef<HTMLUListElement>(null);
   const chosen = useRef(false);
   const state = model.state();
+  const channelNames = new Map(channels.map((channel) => [channel.id, channel.name]));
+  // A channel can be deleted while its results are still kept here.
+  const found = state.results.filter((result) => channelNames.has(result.channelId));
   useEffect(() => () => model.dispose(), [model]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -132,6 +135,8 @@ export function MessageSearch({
         !event.defaultPrevented
       ) {
         event.preventDefault();
+        // Another dialog keeps the keyboard until it closes.
+        if (document.querySelector('[role="dialog"],[role="alertdialog"]')) return;
         chosen.current = false;
         model.open();
       }
@@ -139,6 +144,7 @@ export function MessageSearch({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [model]);
+  const invalid = state.error instanceof APIError && state.error.status === 400;
   return (
     <Dialog.Root
       open={state.open}
@@ -182,7 +188,7 @@ export function MessageSearch({
               value={state.query}
               onChange={(event) => model.query(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "ArrowDown" && state.results.length > 0) {
+                if (event.key === "ArrowDown" && found.length > 0) {
                   event.preventDefault();
                   results.current?.querySelector<HTMLButtonElement>("button")?.focus();
                 }
@@ -208,16 +214,14 @@ export function MessageSearch({
             {state.status === "searching" && <output>{t.searchLoading}</output>}
             {state.error !== null && (
               <p role="alert" className="error-message">
-                {state.error instanceof APIError && state.error.status === 400
-                  ? t.searchHint
-                  : errorText(state.error, locale)}
+                {invalid ? t.searchHint : errorText(state.error, locale)}
               </p>
             )}
-            {state.status === "done" && state.error === null && state.results.length === 0 && (
+            {state.status === "done" && state.error === null && found.length === 0 && (
               <output>{t.searchEmpty}</output>
             )}
             <ul ref={results}>
-              {state.results.map((result) => (
+              {found.map((result) => (
                 <li key={result.messageId}>
                   <button
                     type="button"
@@ -243,11 +247,7 @@ export function MessageSearch({
                   >
                     <span className="search-result-meta">
                       <strong>{result.nickname}</strong>
-                      <span>
-                        #
-                        {channels.find((channel) => channel.id === result.channelId)?.name ??
-                          result.channelId}
-                      </span>
+                      <span>#{channelNames.get(result.channelId)}</span>
                       <time dateTime={result.createdAt}>
                         {new Date(result.createdAt).toLocaleString(locale)}
                       </time>
@@ -273,7 +273,7 @@ export function MessageSearch({
                 {state.status === "more" ? t.searchLoading : t.searchMore}
               </Button>
             )}
-            {state.error !== null && state.before === 0 && (
+            {state.error !== null && !invalid && state.before === 0 && (
               <Button variant="outline" onClick={() => void model.submit(channelId)}>
                 {t.retryLoad}
               </Button>

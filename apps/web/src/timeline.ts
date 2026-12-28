@@ -194,7 +194,8 @@ export function createTimeline(channelId: string, observer: TimelineObserver, ar
           newerPageAfterSequence = page.after;
           if (page.after === 0) {
             revision = Math.min(revision ?? page.revision, page.revision);
-            await readChanges(revision);
+            // Synchronization also tries again after a failed read.
+            sync();
           }
         } finally {
           loadingNewer = false;

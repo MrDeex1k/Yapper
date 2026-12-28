@@ -179,7 +179,7 @@ export const MessageHistory = memo(function MessageHistory({
       node.removeEventListener("contextmenu", context);
     };
   }, []);
-  const followLatest = useRef(true);
+  const followLatest = useRef(!target);
   const previousTarget = useRef(target);
   const focusedTarget = useRef<number | undefined>(undefined);
   const highlight = useRef<{ row: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -269,6 +269,17 @@ export const MessageHistory = memo(function MessageHistory({
     return () => observer.disconnect();
   }, []);
   const days = items.map((item) => dayLabel(item, locale));
+  // The notice takes the place of a removed target, between its neighbours.
+  let missingIndex = -1;
+  if (target && historyReady && !items.some((item) => item.sequence === target.sequence)) {
+    const next = items.findIndex((item) => item.sequence > target.sequence);
+    missingIndex = next < 0 ? items.length : next;
+  }
+  const missing = (
+    <output className="composer-hint" data-message-missing tabIndex={-1}>
+      {t.messageMissing}
+    </output>
+  );
   return (
     <section
       ref={history}
@@ -320,13 +331,9 @@ export const MessageHistory = memo(function MessageHistory({
           {!archived && <p>{t.emptyChatDescription}</p>}
         </div>
       )}
-      {target && historyReady && !items.some((item) => item.sequence === target.sequence) && (
-        <output className="composer-hint" data-message-missing tabIndex={-1}>
-          {t.messageMissing}
-        </output>
-      )}
       {items.map((message, index) => (
         <Fragment key={message.id}>
+          {index === missingIndex && missing}
           {days[index] !== days[index - 1] && <p className="message-day">{days[index]}</p>}
           <MessageRow
             grouped={continuesGroup(items[index - 1], message)}
@@ -344,6 +351,7 @@ export const MessageHistory = memo(function MessageHistory({
           />
         </Fragment>
       ))}
+      {missingIndex === items.length && missing}
       {hasNewer && (
         <div className="history-pagination">
           <Button

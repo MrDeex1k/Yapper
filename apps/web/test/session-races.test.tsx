@@ -1813,8 +1813,17 @@ test("search targets receive focus and a brief highlight; a removed target expos
     });
     expect(row.hasAttribute("data-search-target")).toBe(false);
     await act(async () =>
-      root.render(<MessageHistory {...props} target={{ sequence: 2, request: 2 }} />),
+      root.render(
+        <MessageHistory
+          {...props}
+          items={[sample, { ...sample, id: "after", sequence: 3 }]}
+          target={{ sequence: 2, request: 2 }}
+        />,
+      ),
     );
+    const notice = container.querySelector("[data-message-missing]")!;
+    expect(notice.previousElementSibling?.getAttribute("data-sequence")).toBe("1");
+    expect(notice.nextElementSibling?.getAttribute("data-sequence")).toBe("3");
     expect(container.textContent).toContain("before");
     expect(container.textContent).toContain("This message is no longer available");
     expect(document.activeElement).toBe(container.querySelector("[data-message-missing]"));
