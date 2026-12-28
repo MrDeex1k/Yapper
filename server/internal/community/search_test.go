@@ -149,7 +149,7 @@ func TestSearchPages(t *testing.T) {
 func TestSearchRejectsQueries(t *testing.T) {
 	// A nil pool proves invalid input never reaches the database.
 	s := &Store{}
-	for _, q := range []string{"ab", "a b c", "+++", strings.Repeat("a", 101), "one two tri fou fiv six sev eig nin"} {
+	for _, q := range []string{"ab", "a b c", "+++", "abc\x00def", strings.Repeat("a", 101), "one two tri fou fiv six sev eig nin"} {
 		if _, err := s.SearchMessages(t.Context(), q, "", 0); !errors.Is(err, ErrInvalidQuery) {
 			t.Fatalf("invalid query accepted: %v", err)
 		}

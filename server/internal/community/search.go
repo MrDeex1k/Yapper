@@ -51,7 +51,8 @@ func foldSearch(text string) string {
 	}, norm.NFC.String(text))
 }
 func searchWords(query string) ([]string, error) {
-	if !utf8.ValidString(query) || utf8.RuneCountInString(query) < 3 || utf8.RuneCountInString(query) > 100 {
+	// PostgreSQL text cannot hold a zero byte.
+	if !utf8.ValidString(query) || strings.ContainsRune(query, 0) || utf8.RuneCountInString(query) < 3 || utf8.RuneCountInString(query) > 100 {
 		return nil, ErrInvalidQuery
 	}
 	words := strings.Fields(foldSearch(query))

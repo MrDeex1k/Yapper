@@ -20,6 +20,8 @@ const (
 	// People click reactions faster than they write, so messages do not share this limit.
 	reactionsPerMinute = 60
 	reactionBurst      = 20
+	searchesPerMinute  = 60
+	searchBurst        = 20
 )
 
 type rateBucket struct {

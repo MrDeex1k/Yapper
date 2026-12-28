@@ -132,26 +132,8 @@ GPUI, Android, iPhone, iPad, and macOS use this contract for admission, chat, an
 
 ## Message search
 
-`POST /api/v1/messages/search` requires an admitted participant. The JSON body is
-`{query, channelId?, before?}`; the response is `{results, before}`. Search reads
-all channels, including archives and messages predating admission. An unknown or
-deleted channel returns an empty page. Deleted and expired messages and detached
-uploads are excluded.
+`POST /api/v1/messages/search` requires an admitted participant. The JSON body is `{query, channelId?, before?}`; the response is `{results, before}`. Search reads all channels, including archives and messages predating admission. An unknown or deleted channel returns an empty page. Deleted and expired messages and detached uploads are excluded.
 
-Queries contain 3–100 Unicode characters and at most eight whitespace-separated
-words. At least one word must contain three consecutive Unicode letters or digits;
-otherwise the response is `400 invalid_request`. Matching uses NFC, case folding
-and the fixed Polish-letter transliteration. Each word must occur literally in the
-message text, or each in one attachment name; `%`, `_` and `\` are literal.
-Words may occur in any order. The per-participant allowance is 60 requests per
-minute with a burst of 20; exhaustion returns `429 try_later`. Queries must never
-be logged or stored by clients.
+Queries contain 3–100 Unicode characters and at most eight whitespace-separated words. At least one word must contain three consecutive Unicode letters or digits; otherwise the response is `400 invalid_request`. Matching uses NFC, case folding and the fixed Polish-letter transliteration. Each word must occur literally in the message text, or each in one attachment name; `%`, `_` and `\` are literal. Words may occur in any order. The per-participant allowance is 60 requests per minute with a burst of 20; exhaustion returns `429 try_later`. Queries must never be logged or stored by clients.
 
-Results contain `messageId`, `sequence`, `channelId`, `authorId`, `nickname`,
-`createdAt`, `excerpt`, and optional `fileName`. The two text fields are arrays of
-`{text, match}` segments using the original spelling normalized to NFC. Excerpts
-contain at most 160 characters excluding added `…`, surround the first match,
-and replace line breaks with spaces without splitting combined characters.
-Messages without text have an empty excerpt. `fileName` is present when a name
-matches. Results are unique per message, newest first, 25 per page. Pass the
-returned `before` exclusively to continue; zero means no more results.
+Results contain `messageId`, `sequence`, `channelId`, `authorId`, `nickname`, `createdAt`, `excerpt`, and optional `fileName`. The two text fields are arrays of `{text, match}` segments using the original spelling normalized to NFC. Excerpts contain at most 160 characters excluding added `…`, surround the first match, and replace line breaks with spaces without splitting combined characters. Messages without text have an empty excerpt. `fileName` is present when a name matches. Results are unique per message, newest first, 25 per page. Pass the returned `before` exclusively to continue; zero means no more results.

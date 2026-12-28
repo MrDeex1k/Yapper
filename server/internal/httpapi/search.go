@@ -3,12 +3,8 @@ package httpapi
 import "net/http"
 
 func (a *CommunityAPI) searchMessages(w http.ResponseWriter, r *http.Request) {
-	if _, err := r.Cookie(a.cookieName()); err != nil && r.Header.Get("Authorization") == "" {
-		fail(w, 401, "access_denied")
-		return
-	}
 	p, ok := a.require(w, r)
-	if !ok || !allowRequest(w, &a.searchLimit, p.participant.ID, 60, 20) {
+	if !ok || !allowRequest(w, &a.searchLimit, p.participant.ID, searchesPerMinute, searchBurst) {
 		return
 	}
 	var input struct {
