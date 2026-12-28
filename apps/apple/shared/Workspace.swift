@@ -758,6 +758,7 @@ private struct Timeline<Row: View>: View {
                 .task(id: navigation) {
                     keyboardScroll?.cancel()
                     guard let target else {
+                        highlighted = nil
                         if navigation > 0 {
                             isAtBottom = true
                             reader.scrollTo("latest", anchor: .bottom)

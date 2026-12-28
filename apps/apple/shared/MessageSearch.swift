@@ -24,9 +24,16 @@ struct MessageSearch: View {
             model.client.updateSearch(query: search.query, channelId: $0 ? model.state.channel?.id : nil)
         })
     }
+    private var channelNames: [String: String] {
+        Dictionary(
+            (model.state.membership?.channels ?? []).map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
     /// A channel that was removed after the search takes its results with it.
     private var results: [SearchResult] {
-        search.results.filter { channelName($0) != nil }
+        let names = channelNames
+        return search.results.filter { names[$0.channelId] != nil }
     }
 
     #if os(iOS)
@@ -48,7 +55,7 @@ struct MessageSearch: View {
                             Button(model.text("retry"), action: retry).frame(minHeight: 44)
                         }
                     }
-                    if search.before != 0 { more.frame(minHeight: 44) }
+                    if search.error == nil && search.before != 0 { more.frame(minHeight: 44) }
                 }
                 .scrollContentBackground(.hidden)
                 if !search.submitted {
@@ -151,12 +158,12 @@ struct MessageSearch: View {
     }
 
     private var nothingFound: Bool {
-        search.submitted && !search.loading && search.error == nil && search.results.isEmpty
+        search.submitted && !search.loading && search.error == nil && results.isEmpty
     }
 
     private func row(_ result: SearchResult, selected: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("#\(channelName(result) ?? "") · \(result.nickname)").yapperFont(.subheadline.weight(.semibold))
+            Text("#\(channelNames[result.channelId] ?? "") · \(result.nickname)").yapperFont(.subheadline.weight(.semibold))
             if let date = serverDate(result.createdAt) {
                 Text(date.formatted(
                     .dateTime.year().month(.abbreviated).day().hour().minute()
@@ -170,16 +177,17 @@ struct MessageSearch: View {
         .contentShape(Rectangle())
     }
 
-    private func channelName(_ result: SearchResult) -> String? {
-        model.state.membership?.channels.first { $0.id == result.channelId }?.name
-    }
-
     private func open(_ result: SearchResult) {
         dismiss()
         model.client.openMessage(channelId: result.channelId, sequence: result.sequence)
     }
 
-    private func submit() { model.client.search(query: search.query, channelId: search.channelId) }
+    private func submit() {
+        #if os(iOS)
+        typing = false
+        #endif
+        model.client.search(query: search.query, channelId: search.channelId)
+    }
 
     private func retry() {
         if search.before != 0 { model.client.searchMore() } else { submit() }

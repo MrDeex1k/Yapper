@@ -65,7 +65,7 @@ struct MacApp: App {
             CommandMenu(Text(model.text("conversation"))) {
                 Button(model.text("searchMessages"), action: model.openSearch)
                     .keyboardShortcut("f", modifiers: .command)
-                    .disabled(model.state.membership == nil)
+                    .disabled(model.state.channel == nil)
                 Divider()
                 VoiceCommands(model: model, pushToTalk: pushToTalk)
             }
@@ -257,6 +257,7 @@ struct DesktopWorkspace: View {
                         .accessibilityElement(children: .combine)
                         Divider().frame(height: 16)
                         SymbolButton(symbol: "magnifyingglass", title: t("searchMessages"), color: foreground, action: model.openSearch)
+                            .disabled(state.channel == nil)
                         Menu {
                             Picker(t("language"), selection: Binding(get: { model.language }, set: { language in
                                 if language != model.language { model.changeLanguage() }

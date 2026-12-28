@@ -41,7 +41,12 @@ import java.util.Locale
 internal fun MessageSearch(model: MobileModel) {
     val state = model.state
     val search = state.search
-    val channels = state.membership?.channels.orEmpty().associateBy { it.id }
+    val channels = remember(state.membership?.channels) {
+        state.membership?.channels.orEmpty().associateBy { it.id }
+    }
+    val visibleResults = remember(search.results, channels) {
+        search.results.filter { it.channelId in channels }
+    }
     val dates = remember(model.locale) {
         DateTimeFormatter.ofPattern("d MMM uuuu · HH:mm", Locale.forLanguageTag(model.locale)).withZone(ZoneId.systemDefault())
     }
@@ -96,7 +101,7 @@ internal fun MessageSearch(model: MobileModel) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                     if (!search.submitted) item { Text(copy("searchHint"), Modifier.padding(vertical = 16.dp), color = Muted) }
                     if (search.loading) item { Text(copy("searchLoading"), Modifier.padding(vertical = 16.dp)) }
-                    items(search.results.filter { it.channelId in channels }, key = { it.messageId }) { result ->
+                    items(visibleResults, key = { it.messageId }) { result ->
                         TextButton(onClick = {
                             model.searchOpen = false
                             model.client.openMessage(result.channelId, result.sequence)
@@ -105,13 +110,13 @@ internal fun MessageSearch(model: MobileModel) {
                                 Text("#${channels[result.channelId]?.name} · ${result.nickname}", color = Foreground, fontWeight = FontWeight.SemiBold)
                                 Text(remember(result.createdAt, dates) { runCatching { dates.format(Instant.parse(result.createdAt)) }.getOrDefault(result.createdAt) },
                                     style = MaterialTheme.typography.labelMedium, color = Muted)
-                                if (result.excerpt.isNotEmpty()) Text(markedSegments(result.excerpt), color = Foreground)
-                                result.fileName?.let { Text(markedSegments(it), color = Foreground) }
+                                if (result.excerpt.isNotEmpty()) Text(remember(result.excerpt) { markedSegments(result.excerpt) }, color = Foreground)
+                                result.fileName?.let { Text(remember(it) { markedSegments(it) }, color = Foreground) }
                             }
                         }
                         HorizontalDivider(color = Line)
                     }
-                    if (search.submitted && !search.loading && search.error == null && search.results.isEmpty()) item {
+                    if (search.submitted && !search.loading && search.error == null && visibleResults.isEmpty()) item {
                         Text(copy("searchEmpty"), Modifier.padding(vertical = 16.dp))
                     }
                     search.error?.let { error -> item {
@@ -120,7 +125,7 @@ internal fun MessageSearch(model: MobileModel) {
                             if (search.before != 0L) model.client.searchMore() else submit()
                         }, modifier = Modifier.heightIn(min = 48.dp)) { Text(copy("retry")) }
                     } }
-                    if (search.before != 0L) item {
+                    if (search.error == null && search.before != 0L) item {
                         TextButton(onClick = model.client::searchMore, enabled = !search.loadingMore,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text(copy(if (search.loadingMore) "searchLoading" else "searchMore"))

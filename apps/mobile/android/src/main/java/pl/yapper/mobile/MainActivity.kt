@@ -613,6 +613,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         if (target != null) {
             val index = rows.indexOfFirst { it?.sequence == target || it == null }
             if (index >= 0) {
+                if (list.layoutInfo.viewportSize.height == 0) withFrameNanos { }
                 // Leave room for the messages after it, which are below in a reversed list.
                 list.scrollToItem(index, -list.layoutInfo.viewportSize.height / 3)
                 // Wait for the selected lazy row to be placed before requesting focus.

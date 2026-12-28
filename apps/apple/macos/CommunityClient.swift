@@ -381,7 +381,7 @@ final class CommunityClient {
                     unread.announce(opened.channelId, sequence: event.payload?.sequence ?? 0)
                 }
                 guard let channelId = event.payload?.channelId, channelId != state.channel?.id else {
-                    if event.type == "message.created", opened == nil, let history, history.channelId == event.payload?.channelId,
+                    if event.type == "message.created", opened?.suspendsRead != true, let history, history.channelId == event.payload?.channelId,
                        let previous = try? JSONDecoder().decode(Announcement.self, from: data).payload.previousRevision,
                        let message = try? JSONDecoder().decode(Announced.self, from: data).payload,
                        history.receive(message, after: previous) {
@@ -412,6 +412,7 @@ final class CommunityClient {
         cancelVoice()
         stopMemberSync()
         stopVerification()
+        stopSearch()
         history?.cancel()
         state.loadingOlder = false
         state.loadingNewer = false
@@ -713,19 +714,22 @@ final class CommunityClient {
     func loadNewer() {
         guard let target = opened, let owner = session, !state.loadingNewer, state.connectionProblem == nil, target.after != 0 else { return }
         target.newer = perform(\.loadingNewer, while: { target === self.history }) {
+            var needsSync = false
             try await target.exclusively {
                 guard target.after != 0 else { return }
                 let page = try await self.page(target, owner: owner, cursor: "after=\(target.after)")
                 target.merge(page.messages)
                 target.after = page.after ?? 0
-                if target.after == 0 {
+                let staleRevision = target.revision.map { page.revision < $0 } ?? false
+                if target.after == 0 || staleRevision {
                     // Messages created between the two reads are in the changes since the older one.
                     target.revision = min(target.revision ?? page.revision, page.revision)
-                    target.catchingUp = true
+                    if target.after == 0 { target.catchingUp = true }
+                    needsSync = true
                 }
                 self.publish(target)
             }
-            if target === self.history { self.syncChat() }
+            if needsSync && target === self.history { self.syncChat() }
         }
     }
 
@@ -737,13 +741,14 @@ final class CommunityClient {
     }
 
     func search(query: String, channelId: String?) {
+        guard state.connectionProblem == nil else { return }
         stopSearch()
         state.search = MessageSearchState(query: query, channelId: channelId, submitted: true)
         if chatMessageLength(query) < 3 { state.search.error = "searchHint" } else { readSearch(before: 0) }
     }
 
     func searchMore() {
-        guard state.search.before != 0, !state.search.loading, !state.search.loadingMore else { return }
+        guard state.connectionProblem == nil, state.search.before != 0, !state.search.loading, !state.search.loadingMore else { return }
         readSearch(before: state.search.before)
     }
 
@@ -765,9 +770,11 @@ final class CommunityClient {
         let id = UUID()
         searchID = id
         let more = before != 0
-        state.search.loading = !more
-        state.search.loadingMore = more
-        state.search.error = nil
+        var started = state.search
+        started.loading = !more
+        started.loadingMore = more
+        started.error = nil
+        state.search = started
         var body: [String: Any] = ["query": state.search.query.trimmingCharacters(in: .whitespacesAndNewlines)]
         body["channelId"] = state.search.channelId
         if more { body["before"] = before }
