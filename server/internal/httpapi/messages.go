@@ -46,11 +46,29 @@ func (a *CommunityAPI) timeline(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.require(w, r); !ok {
 		return
 	}
-	before, ok := historyCursor(w, r, "before")
-	if !ok {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	count := 0
+	for _, name := range []string{"before", "after", "around"} {
+		if query.Has(name) {
+			count++
+		}
+	}
+	if err != nil || count > 1 {
+		fail(w, 400, "invalid_request")
 		return
 	}
-	result, err := a.store.HistoryPage(r.Context(), r.PathValue("id"), before)
+	cursor := community.HistoryCursor{}
+	for _, field := range []struct {
+		name  string
+		value *int64
+	}{{"before", &cursor.Before}, {"after", &cursor.After}, {"around", &cursor.Around}} {
+		value, ok := historyCursor(w, r, field.name)
+		if !ok {
+			return
+		}
+		*field.value = value
+	}
+	result, err := a.store.HistoryPage(r.Context(), r.PathValue("id"), cursor)
 	if err != nil {
 		resultError(w, err)
 		return

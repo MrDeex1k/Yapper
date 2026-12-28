@@ -163,7 +163,7 @@ func resultError(w http.ResponseWriter, err error) {
 		fail(w, 409, "conflict")
 	case errors.Is(err, community.ErrMessageGone):
 		fail(w, 410, "message_gone")
-	case errors.Is(err, community.ErrInvalidQuery):
+	case errors.Is(err, community.ErrInvalidQuery), errors.Is(err, community.ErrInvalidCursor):
 		fail(w, 400, "invalid_request")
 	case errors.Is(err, community.ErrEmptyMessage):
 		fail(w, 400, "invalid_message")

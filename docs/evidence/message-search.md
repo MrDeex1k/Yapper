@@ -88,3 +88,26 @@ validation before database access, excerpts/graphemes, HTTP 401/400/429, and
 per-participant rate limits. Backup/restore, deployed ingress/database log
 inspection, full container acceptance, and client search/window behavior remain
 for later tasks; they are not claimed here.
+
+Task 1 is committed as `701a4af`. Task 2 adds the bidirectional timeline contract;
+its first test run failed on the missing `HistoryCursor` and `After` field.
+`TestHistoryAround` and `TestHistoryAfter` then passed on 120 messages, covering
+middle/edge/deleted targets, both cursor values, chronological order, continuous
+forward pagination, and deleted channels. HTTP tests reject multiple cursors,
+including multiple zero values, duplicated values, negatives, and malformed
+values. Store validation rejects invalid cursors before database access. Reads,
+revision and cursor-existence checks share the repeatable-read transaction;
+`after` and both `around` halves use direct sequence bounds. All Go callers and
+the generated API types were updated. The repository type-checks without any
+client implementation or fixture changes.
+
+Task 2 checks passed: `pnpm generate:api`, `pnpm check:api`, `pnpm test:server`
+(with `-race`), `pnpm check`, and `./scripts/check-go-analysis.sh`. No client feature
+code was changed; no deployment or shared development migration was executed.
+Tasks 3–8 remain open.
+
+Documentation lookup: Context7 covered uniseg 0.4.7. Its x/text result did not
+confirm coverage of pinned 0.45.0; the `Form.String` normalization API was also
+checked in the locally installed 0.45.0 source. The requested
+`superpowers:executing-plans` skill was unavailable, so the recorded test-first
+steps were executed directly without subagents.

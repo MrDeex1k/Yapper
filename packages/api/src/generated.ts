@@ -427,6 +427,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /** @description At most one of before, after, or around may be supplied. Around returns up to 25 below and 25 from the target upward, including neighbours of a deleted target. After returns up to 50 strictly above the cursor. Messages remain chronological. Before and after are the oldest/newest returned sequences when more exist in that direction, otherwise zero. Revision is read in the same repeatable-read snapshot. */
     get: operations["timeline"];
     put?: never;
     post?: never;
@@ -976,6 +977,8 @@ export interface components {
       before: number;
       /** Format: int64 */
       revision: number;
+      /** Format: int64 */
+      after: number;
     };
     MessageChange: {
       /** Format: uuid */
@@ -2276,6 +2279,8 @@ export interface operations {
     parameters: {
       query?: {
         before?: number;
+        after?: number;
+        around?: number;
       };
       header?: never;
       path: {

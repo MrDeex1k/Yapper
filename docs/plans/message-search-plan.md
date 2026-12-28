@@ -178,11 +178,11 @@ func (s *Store) HistoryPage(ctx context.Context, channel string, cursor HistoryC
 // HistoryPage gains After int64 `json:"after"`
 ```
 
-- [ ] Write failing tests `TestHistoryAround` and `TestHistoryAfter` on 120 messages: a middle target returns 50 messages and both cursors; the first and last targets return 0 on the closed side; a deleted target returns its neighbours; reading `after` repeatedly reaches 0 without gaps or repeats; the newest page has `after` 0. Two cursors in one request return 400.
-- [ ] Run `pnpm test:server`. Expect these tests to fail.
-- [ ] Implement the reads in the existing repeatable-read transaction. Update the callers of `HistoryPage`.
-- [ ] Run `pnpm generate:api`, `pnpm test:server`, and `pnpm check`. Expect all to pass.
-- [ ] Commit `feat(server): read the timeline around a message`.
+- [x] Write failing tests `TestHistoryAround` and `TestHistoryAfter` on 120 messages: a middle target returns 50 messages and both cursors; the first and last targets return 0 on the closed side; a deleted target returns its neighbours; reading `after` repeatedly reaches 0 without gaps or repeats; the newest page has `after` 0. Two cursors in one request return 400.
+- [x] Run `pnpm test:server`. Expect these tests to fail.
+- [x] Implement the reads in the existing repeatable-read transaction. Update the callers of `HistoryPage`.
+- [x] Run `pnpm generate:api`, `pnpm test:server`, and `pnpm check`. Expect all to pass.
+- [x] Commit `feat(server): read the timeline around a message`.
 
 ### Task 3: Web
 

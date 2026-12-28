@@ -43,7 +43,7 @@ Only owners may change admission or manage invitations. `POST /api/v1/admission`
 
 `catalog.changed` is a version 1 event with an empty payload. Refresh `/api/v1/me` on that event and on `ready` to cover changes while disconnected.
 
-After permanent deletion, the channel disappears from `/api/v1/me`. For a valid channel UUID and an authorized reader, the timeline and legacy history endpoints return `200` with an empty `messages` array. The change feed returns `200` with an empty `changes` array. The timeline also returns `before: 0` and `revision: 0`. Use the refreshed catalog to detect a deleted channel, clear any cached history for it, and select another text channel if one is available. Sending to a deleted channel returns `403 access_denied`.
+After permanent deletion, the channel disappears from `/api/v1/me`. For a valid channel UUID and an authorized reader, the timeline and legacy history endpoints return `200` with an empty `messages` array. The change feed returns `200` with an empty `changes` array. The timeline also returns `before: 0`, `after: 0`, and `revision: 0`. Use the refreshed catalog to detect a deleted channel, clear any cached history for it, and select another text channel if one is available. Sending to a deleted channel returns `403 access_denied`.
 
 ## Membership and moderation
 
@@ -63,7 +63,9 @@ After permanent deletion, the channel disappears from `/api/v1/me`. For a valid 
 
 ## Message lifecycle
 
-The original `GET /channels/{id}/messages?after={sequence}` returns live messages. Use `GET /channels/{id}/timeline` for the newest 50 in chronological order. Pass its `before` sequence to load older messages exclusively of that item. A zero `before` means there is no older page. The initial page and its concurrent-safe `revision` are read together.
+The original `GET /channels/{id}/messages?after={sequence}` returns live messages. Use `GET /channels/{id}/timeline` for the newest 50 in chronological order. Pass its `before` sequence to load older messages exclusively of that item. A zero `before` means there is no older page. The page and its concurrent-safe `revision` are read together in one repeatable-read snapshot.
+
+The timeline accepts at most one of `before`, `after`, and `around`, including zero-valued parameters. Supplying multiple cursors returns `400 invalid_request`. `after=S` returns up to 50 live messages strictly above S. `around=S` returns up to 25 below S and up to 25 from S upward. S can be deleted; its neighbours are still returned. Each page stays chronological. `before` is the oldest returned sequence when older live messages exist, otherwise zero. `after` is the newest returned sequence when newer live messages exist, otherwise zero. The newest page has `after: 0`; an empty page has both cursors zero. Archived channels remain readable; deleted channels return an empty page with zero cursors and revision.
 
 After the initial page, fetch `/channels/{id}/messages/changes?after={revision}` on `ready`, `message.created`, or `messages.changed` for that channel. The latter event contains only `channelId`. Each change carries the current message or a `null` tombstone. Consume batches of 100 until there are fewer and advance to the last revision.
 

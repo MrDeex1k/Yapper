@@ -50,7 +50,7 @@ func TestMessageLifecycle(t *testing.T) {
 	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := s.HistoryPage(ctx, channel, 0)
+	initial, err := s.HistoryPage(ctx, channel, HistoryCursor{})
 	if err != nil || len(initial.Messages) != 1 || initial.Revision != 0 || initial.Messages[0].ID != legacyID {
 		t.Fatalf("legacy page: %+v, %v", initial, err)
 	}
@@ -104,14 +104,14 @@ func TestMessageLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	newest, err := s.HistoryPage(ctx, channel, 0)
+	newest, err := s.HistoryPage(ctx, channel, HistoryCursor{})
 	if err != nil || len(newest.Messages) != pageSize || newest.Before == 0 {
 		t.Fatalf("initial history page: %d %d %v", len(newest.Messages), newest.Before, err)
 	}
 	if _, _, err := s.Send(ctx, author.ID, channel, uuid.New().String(), "new arrival", nil); err != nil {
 		t.Fatal(err)
 	}
-	older, err := s.HistoryPage(ctx, channel, newest.Before)
+	older, err := s.HistoryPage(ctx, channel, HistoryCursor{Before: newest.Before})
 	if err != nil || len(older.Messages) != 7 || older.Before != 0 || older.Messages[6].Sequence >= newest.Before {
 		t.Fatalf("older page while send committed: %+v %v", older, err)
 	}
@@ -162,5 +162,92 @@ func TestMessageLifecycle(t *testing.T) {
 	history, err := s.History(ctx, channel, 0)
 	if err != nil || len(history) != pageSize+6 || history[0].ID == older.Messages[0].ID {
 		t.Fatalf("history after retention: %d %v", len(history), err)
+	}
+}
+
+func historyFixture(t *testing.T) (*Store, Participant, string, []Message) {
+	t.Helper()
+	s, p, c := searchFixture(t)
+	messages := make([]Message, 0, 120)
+	for range 120 {
+		messages = append(messages, searchSend(t, s, p, c, "history"))
+	}
+	return s, p, c, messages
+}
+func TestHistoryAround(t *testing.T) {
+	s, p, c, m := historyFixture(t)
+	for _, tc := range []struct {
+		target, start, end int
+		older, newer       bool
+	}{{60, 35, 85, true, true}, {0, 0, 25, false, true}, {119, 94, 120, true, false}} {
+		page, err := s.HistoryPage(t.Context(), c, HistoryCursor{Around: m[tc.target].Sequence})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(page.Messages, m[tc.start:tc.end], func(a, b Message) bool { return a.ID == b.ID }) {
+			t.Fatalf("around target=%d got=%d", tc.target, len(page.Messages))
+		}
+		if (page.Before != 0) != tc.older || (page.After != 0) != tc.newer || page.Before != 0 && page.Before != page.Messages[0].Sequence || page.After != 0 && page.After != page.Messages[len(page.Messages)-1].Sequence {
+			t.Fatalf("wrong cursors: %+v", page)
+		}
+	}
+	if _, err := s.DeleteMessage(t.Context(), p.ID, c, m[60].ID); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.HistoryPage(t.Context(), c, HistoryCursor{Around: m[60].Sequence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(slices.Clone(m[35:60]), m[61:86]...)
+	if !slices.EqualFunc(page.Messages, want, func(a, b Message) bool { return a.ID == b.ID }) {
+		t.Fatal("deleted target lost neighbours")
+	}
+	if _, err := s.Pool.Exec(t.Context(), "DELETE FROM channels WHERE id=$1", c); err != nil {
+		t.Fatal(err)
+	}
+	for _, cursor := range []HistoryCursor{{Around: m[60].Sequence}, {After: m[60].Sequence}, {Before: m[60].Sequence}} {
+		page, err := s.HistoryPage(t.Context(), c, cursor)
+		if err != nil || len(page.Messages) != 0 || page.Before != 0 || page.After != 0 || page.Revision != 0 {
+			t.Fatalf("deleted channel: %+v %v", page, err)
+		}
+	}
+}
+func TestHistoryAfter(t *testing.T) {
+	s, _, c, m := historyFixture(t)
+	newest, err := s.HistoryPage(t.Context(), c, HistoryCursor{})
+	if err != nil || newest.After != 0 || len(newest.Messages) != 50 {
+		t.Fatalf("newest: %+v %v", newest, err)
+	}
+	var got []Message
+	cursor := m[0].Sequence
+	for {
+		page, err := s.HistoryPage(t.Context(), c, HistoryCursor{After: cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, page.Messages...)
+		if page.After == 0 {
+			break
+		}
+		if page.After <= cursor {
+			t.Fatal("cursor did not progress")
+		}
+		cursor = page.After
+	}
+	if !slices.EqualFunc(got, m[1:], func(a, b Message) bool { return a.ID == b.ID }) {
+		t.Fatalf("gaps or repeats: %d", len(got))
+	}
+	older, err := s.HistoryPage(t.Context(), c, HistoryCursor{Before: m[60].Sequence})
+	if err != nil || older.After != m[59].Sequence || older.Before != m[10].Sequence {
+		t.Fatalf("older page: %+v %v", older, err)
+	}
+}
+
+func TestHistoryRejectsInvalidCursorBeforeDatabase(t *testing.T) {
+	s := &Store{}
+	for _, cursor := range []HistoryCursor{{Before: 1, After: 2}, {Around: 1, After: 2}, {Around: 1, Before: 2}, {Before: -1}, {After: -1}, {Around: -1}} {
+		if _, err := s.HistoryPage(t.Context(), "", cursor); !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("invalid cursor accepted: %v", err)
+		}
 	}
 }

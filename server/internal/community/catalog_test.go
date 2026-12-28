@@ -173,7 +173,7 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if err != nil || len(history) != 0 {
 		t.Fatalf("deleted channel changes: %+v, %v", history, err)
 	}
-	if page, err := s.HistoryPage(ctx, text.ID, 0); err != nil || len(page.Messages) != 0 || page.Revision != 0 {
+	if page, err := s.HistoryPage(ctx, text.ID, HistoryCursor{}); err != nil || len(page.Messages) != 0 || page.Revision != 0 {
 		t.Fatalf("deleted channel page: %+v, %v", page, err)
 	}
 	// One full batch and a remainder, next to a channel that must stay.

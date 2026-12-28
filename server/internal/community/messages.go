@@ -29,6 +29,7 @@ type messageRecord struct {
 type HistoryPage struct {
 	Messages []Message `json:"messages"`
 	Before   int64     `json:"before"`
+	After    int64     `json:"after"`
 	Revision int64     `json:"revision"`
 }
 
@@ -187,30 +188,82 @@ func (s *Store) History(ctx context.Context, channel string, after int64) ([]Mes
 	return collectMessages(rows)
 }
 
-func (s *Store) HistoryPage(ctx context.Context, channel string, before int64) (HistoryPage, error) {
-	var page HistoryPage
+// HistoryCursor selects one exclusive direction or a window around a sequence.
+// Its zero value reads the newest page.
+type HistoryCursor struct{ Before, After, Around int64 }
+
+var ErrInvalidCursor = errors.New("invalid history cursor")
+
+func (s *Store) HistoryPage(ctx context.Context, channel string, cursor HistoryCursor) (HistoryPage, error) {
+	page := HistoryPage{Messages: []Message{}}
+	count := 0
+	for _, value := range []int64{cursor.Before, cursor.After, cursor.Around} {
+		if value < 0 {
+			return page, ErrInvalidCursor
+		}
+		if value != 0 {
+			count++
+		}
+	}
+	if count > 1 {
+		return page, ErrInvalidCursor
+	}
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, "SELECT COALESCE(max(revision),0) FROM messages WHERE channel_id=$1"+channelExists, channel).Scan(&page.Revision)
 		if err != nil {
 			return err
 		}
-		query := "SELECT " + messageFields + messageRows + " WHERE m.channel_id=$1 AND m.body IS NOT NULL" + channelExists
-		args := []any{channel, pageSize + 1}
-		if before != 0 {
-			// Keep the cursor as an index bound even in a generic prepared plan.
-			query += " AND m.sequence<$3"
-			args = append(args, before)
+		read := func(bound string, sequence int64, ascending bool, limit int) ([]Message, error) {
+			query := "SELECT " + messageFields + messageRows + " WHERE m.channel_id=$1 AND m.body IS NOT NULL" + channelExists
+			args := []any{channel, limit}
+			if bound != "" {
+				query += " AND m.sequence" + bound + "$3"
+				args = append(args, sequence)
+			}
+			order := " DESC"
+			if ascending {
+				order = ""
+			}
+			rows, err := tx.Query(ctx, query+" ORDER BY m.sequence"+order+" LIMIT $2", args...)
+			if err != nil {
+				return nil, err
+			}
+			messages, err := collectMessages(rows)
+			if !ascending {
+				slices.Reverse(messages)
+			}
+			return messages, err
 		}
-		rows, err := tx.Query(ctx, query+" ORDER BY m.sequence DESC LIMIT $2", args...)
-		if err != nil {
+		switch {
+		case cursor.Around != 0:
+			page.Messages, err = read("<", cursor.Around, false, pageSize/2)
+			if err != nil {
+				return err
+			}
+			var newer []Message
+			newer, err = read(">=", cursor.Around, true, pageSize/2)
+			page.Messages = append(page.Messages, newer...)
+		case cursor.After != 0:
+			page.Messages, err = read(">", cursor.After, true, pageSize)
+		case cursor.Before != 0:
+			page.Messages, err = read("<", cursor.Before, false, pageSize)
+		default:
+			page.Messages, err = read("", 0, false, pageSize)
+		}
+		if err != nil || len(page.Messages) == 0 {
 			return err
 		}
-		page.Messages, err = collectMessages(rows)
-		if len(page.Messages) > pageSize {
-			page.Messages = page.Messages[:pageSize]
-			page.Before = page.Messages[pageSize-1].Sequence
+		oldest, newest := page.Messages[0].Sequence, page.Messages[len(page.Messages)-1].Sequence
+		var older, newer bool
+		err = tx.QueryRow(ctx, `SELECT
+			EXISTS(SELECT FROM messages WHERE channel_id=$1 AND body IS NOT NULL AND sequence<$2),
+			EXISTS(SELECT FROM messages WHERE channel_id=$1 AND body IS NOT NULL AND sequence>$3)`, channel, oldest, newest).Scan(&older, &newer)
+		if older {
+			page.Before = oldest
 		}
-		slices.Reverse(page.Messages)
+		if newer {
+			page.After = newest
+		}
 		return err
 	})
 	return page, err

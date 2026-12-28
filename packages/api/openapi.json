@@ -1633,8 +1633,29 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "around",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
-        ]
+        ],
+        "description": "At most one of before, after, or around may be supplied. Around returns up to 25 below and 25 from the target upward, including neighbours of a deleted target. After returns up to 50 strictly above the cursor. Messages remain chronological. Before and after are the oldest/newest returned sequences when more exist in that direction, otherwise zero. Revision is read in the same repeatable-read snapshot."
       }
     },
     "/api/v1/channels/{id}/messages/changes": {
@@ -3340,9 +3361,14 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "after": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
-        "required": ["messages", "before", "revision"]
+        "required": ["messages", "before", "revision", "after"]
       },
       "MessageChange": {
         "type": "object",
