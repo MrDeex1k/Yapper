@@ -4,7 +4,7 @@ use super::{
     reactions::{self, ReactionPicker},
 };
 use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
-use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window, px};
+use gpui::{Context, FollowMode, ListAlignment, ListOffset, ListState, Window as AppWindow, px};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -22,14 +22,13 @@ const OLDER_THRESHOLD: usize = 5;
 pub(super) struct Chat {
     pub(super) channel_id: String,
     pub(super) generation: Uuid,
-    pub(super) messages: Option<Vec<Message>>,
-    pub(super) error: Option<Failure>,
+    pub(super) live: Window,
+    pub(super) opened: Option<Window>,
+    pub(super) target: Option<i64>,
+    pub(super) newer_arrived: bool,
     pub(super) send_error: Option<Failure>,
     pub(super) action_error: Option<Failure>,
     pub(super) sending: bool,
-    pub(super) history: ListState,
-    pub(super) before: i64,
-    pub(super) loading_older: bool,
     pub(super) edit: Option<Edit>,
     pub(super) delete_confirmation: Option<String>,
     pub(super) reaction_picker: Option<ReactionPicker>,
@@ -37,7 +36,6 @@ pub(super) struct Chat {
     changing_reactions: HashSet<(String, String)>,
     /// Files for the next message, in the order of their addition.
     pub(super) files: Vec<DraftFile>,
-    revision: Option<i64>,
     retry: Option<Retry>,
     draft: String,
 }
@@ -70,33 +68,162 @@ enum Submission {
 
 enum HistoryRead {
     Page(i64, Timeline),
+    Newer(Timeline),
     Changes(Vec<MessageChange>),
+}
+
+/// A history independent of the composer and of the cached newest history.
+#[derive(Clone)]
+pub(super) struct Window {
+    pub(super) id: Uuid,
+    pub(super) messages: Option<Vec<Message>>,
+    pub(super) error: Option<Failure>,
+    pub(super) history: ListState,
+    pub(super) before: i64,
+    pub(super) after: i64,
+    pub(super) loading_older: bool,
+    pub(super) loading_newer: bool,
+    revision: Option<i64>,
+    pub(super) catching_up: bool,
+}
+
+impl std::ops::Deref for Chat {
+    type Target = Window;
+    fn deref(&self) -> &Window {
+        self.opened.as_ref().unwrap_or(&self.live)
+    }
+}
+impl std::ops::DerefMut for Chat {
+    fn deref_mut(&mut self) -> &mut Window {
+        self.opened.as_mut().unwrap_or(&mut self.live)
+    }
+}
+
+impl Window {
+    fn new() -> Self {
+        let history = ListState::new(HISTORY_HEADER, ListAlignment::Top, px(400.));
+        history.set_follow_mode(FollowMode::Tail);
+        Self {
+            id: Uuid::new_v4(),
+            messages: None,
+            error: None,
+            history,
+            before: 0,
+            after: 0,
+            loading_older: false,
+            loading_newer: false,
+            revision: None,
+            catching_up: false,
+        }
+    }
 }
 
 impl Chat {
     fn new(channel_id: String) -> Self {
-        let history = ListState::new(HISTORY_HEADER, ListAlignment::Top, px(400.));
-        history.set_follow_mode(FollowMode::Tail);
         Self {
             channel_id,
             generation: Uuid::new_v4(),
-            messages: None,
-            error: None,
+            live: Window::new(),
+            opened: None,
+            target: None,
+            newer_arrived: false,
             send_error: None,
             action_error: None,
             sending: false,
-            history,
-            before: 0,
-            loading_older: false,
             edit: None,
             delete_confirmation: None,
             reaction_picker: None,
             changing_reactions: HashSet::new(),
             files: Vec::new(),
-            revision: None,
             retry: None,
             draft: String::new(),
         }
+    }
+
+    pub(super) fn can_report_read(&self) -> bool {
+        self.after == 0 && !self.catching_up && self.messages.is_some()
+    }
+
+    fn read_sequence(&self, user: &str) -> Option<i64> {
+        if !self.can_report_read() {
+            return None;
+        }
+        self.messages
+            .iter()
+            .flatten()
+            .rfind(|message| message.author_id != user)
+            .map(|message| message.sequence)
+    }
+
+    pub(super) fn open_target(&mut self, sequence: i64) -> Uuid {
+        self.target = Some(sequence);
+        self.id = Uuid::new_v4();
+        if !self
+            .messages
+            .iter()
+            .flatten()
+            .any(|m| m.sequence == sequence)
+        {
+            let next = Window::new();
+            next.history.set_follow_mode(FollowMode::Normal);
+            self.opened = Some(next);
+        }
+        self.history.set_follow_mode(FollowMode::Normal);
+        self.reveal_target();
+        self.id
+    }
+
+    pub(super) fn reveal_target(&self) {
+        if let (Some(target), Some(messages)) = (self.target, &self.messages) {
+            let index = messages.partition_point(|m| m.sequence < target);
+            self.history.set_follow_mode(FollowMode::Normal);
+            self.history.scroll_to(ListOffset {
+                item_ix: HISTORY_HEADER + index.min(messages.len().saturating_sub(1)),
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
+    pub(super) fn missing_index(&self) -> Option<usize> {
+        let target = self.target?;
+        let messages = self.messages.as_ref()?;
+        (!messages.iter().any(|m| m.sequence == target))
+            .then(|| messages.partition_point(|m| m.sequence < target))
+    }
+
+    pub(super) fn close_window(&mut self) {
+        self.opened = None;
+        self.target = None;
+        self.newer_arrived = false;
+        // Invalidate a request issued before returning to the live cache.
+        self.live.id = Uuid::new_v4();
+        self.live.history.set_follow_mode(FollowMode::Tail);
+    }
+
+    fn apply_for(&mut self, id: Uuid, update: HistoryRead) -> Option<bool> {
+        if self.id != id {
+            return None;
+        }
+        Some(self.apply(update))
+    }
+
+    fn promote(&mut self) {
+        if self.opened.is_some() && self.can_report_read() {
+            self.live = Window {
+                history: ListState::new(
+                    HISTORY_HEADER + self.messages.as_ref().map_or(0, Vec::len),
+                    ListAlignment::Top,
+                    px(400.),
+                ),
+                ..(**self).clone()
+            };
+            self.live.history.set_follow_mode(FollowMode::Tail);
+        }
+    }
+
+    fn show_sent_message(&mut self, message: Message) -> bool {
+        self.close_window();
+        self.live.show_sent(message)
     }
 
     /// Returns whether the message or the edit may be sent with this text.
@@ -165,7 +292,9 @@ impl Chat {
         }
         input_matches_submission.then(String::new)
     }
+}
 
+impl Window {
     /// Shows a sent message before the live update delivers it.
     ///
     /// The known revision stays, because earlier changes by others may still be on their way.
@@ -190,12 +319,16 @@ impl Chat {
         let (Some(messages), Some(revision)) = (&mut self.messages, self.revision) else {
             return false;
         };
-        if created.previous_revision != revision {
+        if self.catching_up || created.previous_revision != revision {
             return false;
         }
         self.revision = Some(created.message.revision);
         let shown = versions(messages);
-        upsert(messages, created.message);
+        if created.message.sequence >= self.before
+            && (self.after == 0 || created.message.sequence <= self.after)
+        {
+            upsert(messages, created.message);
+        }
         self.update_history(&shown);
         true
     }
@@ -208,6 +341,7 @@ impl Chat {
             HistoryRead::Page(cursor, page) => {
                 if cursor == 0 {
                     self.revision = Some(page.revision);
+                    self.after = page.after;
                 } else {
                     self.loading_older = false;
                 }
@@ -216,14 +350,32 @@ impl Chat {
                     upsert(messages, message);
                 }
             }
+            HistoryRead::Newer(page) => {
+                self.loading_newer = false;
+                self.after = page.after;
+                for message in page.messages {
+                    upsert(messages, message);
+                }
+                if self.after == 0 {
+                    self.revision = Some(self.revision.unwrap_or(page.revision).min(page.revision));
+                    self.catching_up = true;
+                    read_more = true;
+                }
+            }
             HistoryRead::Changes(changes) => {
                 read_more = changes.len() == 100;
+                if !read_more {
+                    self.catching_up = false;
+                }
                 for change in changes {
                     // An announced message may have moved the revision past this response.
                     self.revision = self.revision.max(Some(change.revision));
                     match change.message {
                         None => messages.retain(|message| message.id != change.id),
-                        Some(message) if message.sequence >= self.before => {
+                        Some(message)
+                            if message.sequence >= self.before
+                                && (self.after == 0 || message.sequence <= self.after) =>
+                        {
                             upsert(messages, message)
                         }
                         Some(_) => {}
@@ -353,14 +505,22 @@ impl Yapper {
         }
     }
 
-    pub(super) fn select_text(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_text(
+        &mut self,
+        id: String,
+        window: &mut AppWindow,
+        cx: &mut Context<Self>,
+    ) {
         self.channels_open = false;
+        self.target_pending = false;
+        self.highlight_target = false;
         window.focus(&self.workspace_focus, cx);
         if self.chat.as_ref().is_some_and(|chat| chat.channel_id == id) {
-            cx.notify();
+            self.back_to_newest(cx);
             return;
         }
         if let Some(mut chat) = self.chat.take() {
+            chat.close_window();
             chat.draft = self.message_input.read(cx).value().to_string();
             chat.delete_confirmation = None;
             self.inactive_chats.insert(chat.channel_id.clone(), chat);
@@ -374,42 +534,78 @@ impl Yapper {
         }
     }
 
-    fn open_text(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn open_text(&mut self, id: String, cx: &mut Context<Self>) {
+        self.open_text_at(id, None, cx);
+    }
+
+    pub(super) fn select_search_target(
+        &mut self,
+        id: String,
+        sequence: i64,
+        window: &mut AppWindow,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_read(cx);
+        if self.window_active {
+            self.report_read(cx);
+        }
+        if self.chat.as_ref().is_some_and(|chat| chat.channel_id == id) {
+            if let Some(chat) = &mut self.chat {
+                chat.open_target(sequence);
+            }
+        } else {
+            if let Some(mut chat) = self.chat.take() {
+                chat.draft = self.message_input.read(cx).value().to_string();
+                chat.close_window();
+                chat.delete_confirmation = None;
+                self.inactive_chats.insert(chat.channel_id.clone(), chat);
+            }
+            self.open_text_at(id, Some(sequence), cx);
+            if let Some(chat) = &self.chat {
+                self.message_input.update(cx, |input, cx| {
+                    input.set_value(chat.draft.clone(), window, cx)
+                });
+            }
+        }
+        self.unread.show(None);
+        self.install_history_scroll(cx);
+        self.chat_refresh.notify_one();
+    }
+
+    fn open_text_at(&mut self, id: String, target: Option<i64>, cx: &mut Context<Self>) {
         let Some(admission) = &self.admission else {
             return;
         };
         let session = admission.session.clone();
-        let chat = self
+        let mut chat = self
             .inactive_chats
             .remove(&id)
             .unwrap_or_else(|| Chat::new(id.clone()));
+        if let Some(sequence) = target {
+            chat.open_target(sequence);
+        }
         let generation = chat.generation;
-        let app = cx.weak_entity();
-        chat.history.set_scroll_handler(move |event, _, cx| {
-            if event.is_scrolled && event.visible_range.start <= OLDER_THRESHOLD {
-                let _ = app.update(cx, |app, cx| {
-                    // After a failure, the button is the way to try again.
-                    if app.chat.as_ref().is_some_and(|chat| chat.error.is_none()) {
-                        app.load_older(cx);
-                    }
-                });
-            }
-        });
-        self.unread.show(Some(id.clone()));
+        if target.is_none() {
+            self.unread.show(Some(id.clone()));
+        }
         self.chat = Some(chat);
+        self.install_history_scroll(cx);
         if self.previews.forget_failures() {
             self.remeasure_history();
         }
-        self.note_read(cx);
+        if target.is_none() {
+            self.note_read(cx);
+        }
 
         let refresh = self.chat_refresh.clone();
         let runtime = self.runtime.clone();
         // One authoritative fetch at a time avoids a stale response overwriting fresher history.
         self.chat_task = Some(cx.spawn(async move |this, cx| {
-            while let Some((older, revision)) = this.update(cx, |app, _| {
+            while let Some((older, newer, revision, window_id, target)) = this.update(cx, |app, _| {
                     app.chat.as_ref().filter(|chat| chat.generation == generation).map(|chat| (
                         if chat.loading_older { chat.before } else { 0 },
-                        chat.revision
+                        if chat.loading_newer { chat.after } else { 0 },
+                        chat.revision, chat.id, chat.target
                     ))
                 }).ok().flatten() {
                 let session = session.clone();
@@ -417,7 +613,9 @@ impl Yapper {
                 let result = runtime
                     .spawn(async move {
                         if older != 0 || revision.is_none() {
-                            session.timeline(&channel_id, older).await.map(|page| HistoryRead::Page(older, page))
+                            session.timeline_cursor(&channel_id, if older != 0 { "before" } else if target.is_some() { "around" } else { "before" }, if older != 0 { older } else { target.unwrap_or(0) }).await.map(|page| HistoryRead::Page(older, page))
+                        } else if newer != 0 {
+                            session.timeline_cursor(&channel_id, "after", newer).await.map(HistoryRead::Newer)
                         } else if let Some(revision) = revision {
                             session.changes(&channel_id, revision).await.map(HistoryRead::Changes)
                         } else {
@@ -435,14 +633,20 @@ impl Yapper {
                         match result {
                             Ok(update) => {
                                 let changed = !matches!(&update, HistoryRead::Changes(changes) if changes.is_empty());
-                                let more = chat.apply(update);
+                                let initial = matches!(&update, HistoryRead::Page(0, _));
+                                let Some(more) = chat.apply_for(window_id, update) else { return Some((true, app.refresh_interval())); };
+                                if initial { chat.reveal_target(); }
+                                chat.promote();
                                 if chat.error.take().is_some() || changed { cx.notify(); }
+                                let pending_page = chat.loading_older || chat.loading_newer;
                                 app.note_read(cx);
-                                Some((more, app.refresh_interval()))
+                                Some((more || initial || pending_page, app.refresh_interval()))
                             }
                             Err(error) => {
+                                if chat.id != window_id { return Some((true, app.refresh_interval())); }
                                 chat.error = Some(error);
                                 if older != 0 { chat.loading_older = false; }
+                                if newer != 0 { chat.loading_newer = false; }
                                 cx.notify();
                                 Some((false, FALLBACK_INTERVAL))
                             }
@@ -467,14 +671,13 @@ impl Yapper {
         let (Some(chat), Some(admission)) = (&self.chat, &self.admission) else {
             return;
         };
+        if !chat.can_report_read() {
+            return;
+        }
+        self.unread.show(Some(chat.channel_id.clone()));
         let user = &admission.membership.participant.id;
-        let newest = chat
-            .messages
-            .iter()
-            .flatten()
-            .rfind(|message| message.author_id != *user);
-        if let Some(message) = newest
-            && self.unread.seen(&chat.channel_id, message.sequence)
+        if let Some(sequence) = chat.read_sequence(user)
+            && self.unread.seen(&chat.channel_id, sequence)
         {
             self.schedule_report(cx);
         }
@@ -510,7 +713,7 @@ impl Yapper {
         }));
     }
 
-    fn report_read(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn report_read(&mut self, cx: &mut Context<Self>) {
         let Some(admission) = &self.admission else {
             return;
         };
@@ -533,13 +736,71 @@ impl Yapper {
     /// Forgets message heights after a change of the text size.
     pub(super) fn remeasure_history(&self) {
         for chat in self.chat.iter().chain(self.inactive_chats.values()) {
-            chat.history.remeasure();
+            chat.live.history.remeasure();
+            if let Some(opened) = &chat.opened {
+                opened.history.remeasure();
+            }
         }
     }
 
     /// Shows an announced message of the open channel, or returns `false` if a read is needed.
     pub(super) fn show_created(&mut self, created: CreatedMessage) -> bool {
-        self.chat.as_mut().is_some_and(|chat| chat.receive(created))
+        self.chat.as_mut().is_some_and(|chat| {
+            let shown = chat.receive(created);
+            if shown {
+                chat.promote();
+            }
+            shown
+        })
+    }
+
+    pub(super) fn install_history_scroll(&self, cx: &mut Context<Self>) {
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        let app = cx.weak_entity();
+        chat.history.set_scroll_handler(move |event, _, cx| {
+            if !event.is_scrolled {
+                return;
+            }
+            let _ = app.update(cx, |app, cx| {
+                if app.chat.as_ref().is_some_and(|chat| chat.error.is_none()) {
+                    if event.visible_range.start <= OLDER_THRESHOLD {
+                        app.load_older(cx);
+                    }
+                    if app.chat.as_ref().is_some_and(|chat| {
+                        event.visible_range.end + OLDER_THRESHOLD >= chat.history.item_count()
+                    }) {
+                        app.load_newer(cx);
+                    }
+                }
+            });
+        });
+    }
+
+    pub(super) fn back_to_newest(&mut self, cx: &mut Context<Self>) {
+        self.target_pending = false;
+        self.highlight_target = false;
+        if let Some(chat) = &mut self.chat {
+            chat.close_window();
+        }
+        self.install_history_scroll(cx);
+        self.note_read(cx);
+        self.note_seen(cx);
+        self.chat_refresh.notify_one();
+        cx.notify();
+    }
+
+    pub(super) fn load_newer(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self
+            .chat
+            .as_mut()
+            .filter(|chat| chat.after != 0 && !chat.loading_newer)
+        {
+            chat.loading_newer = true;
+            self.chat_refresh.notify_one();
+            cx.notify();
+        }
     }
 
     pub(super) fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -554,7 +815,12 @@ impl Yapper {
         }
     }
 
-    pub(super) fn edit_message(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_message(
+        &mut self,
+        id: &str,
+        window: &mut AppWindow,
+        cx: &mut Context<Self>,
+    ) {
         let Some(chat) = &mut self.chat else {
             return;
         };
@@ -565,6 +831,7 @@ impl Yapper {
             .messages
             .as_ref()
             .and_then(|messages| messages.iter().find(|message| message.id == id))
+            .cloned()
         else {
             return;
         };
@@ -589,7 +856,7 @@ impl Yapper {
         cx.notify();
     }
 
-    pub(super) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_edit(&mut self, window: &mut AppWindow, cx: &mut Context<Self>) {
         if let Some(edit) = self
             .chat
             .as_mut()
@@ -790,7 +1057,7 @@ impl Yapper {
         }
     }
 
-    pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send_chat(&mut self, window: &mut AppWindow, cx: &mut Context<Self>) {
         let (Some(chat), Some(admission)) = (&mut self.chat, &self.admission) else {
             return;
         };
@@ -803,6 +1070,9 @@ impl Yapper {
         if !writable || !chat.can_submit(&body) {
             return;
         }
+        chat.close_window();
+        self.target_pending = false;
+        self.highlight_target = false;
         let submission = chat.begin_submission(&body);
         let session = admission.session.clone();
         let channel = chat.channel_id.clone();
@@ -849,7 +1119,7 @@ impl Yapper {
                     Err(error) => (Err(error), None),
                 };
                 let draft = chat.finish_submission(result, input_matches_submission);
-                let shown = sent.is_some_and(|message| chat.show_sent(message));
+                let shown = sent.is_some_and(|message| chat.show_sent_message(message));
                 if let Some(draft) = draft {
                     if is_current {
                         app.message_input.update(cx, |input, cx| {
@@ -860,6 +1130,12 @@ impl Yapper {
                     } else {
                         chat.draft = draft;
                     }
+                }
+                if is_current && result.is_ok() {
+                    app.target_pending = false;
+                    app.highlight_target = false;
+                    app.install_history_scroll(cx);
+                    app.note_read(cx);
                 }
                 if is_current && result.is_ok() && !(shown && app.events_connected) {
                     app.chat_refresh.notify_one();
@@ -899,7 +1175,222 @@ mod tests {
                 .collect(),
             before,
             revision: 9,
+            after: 0,
         }
+    }
+
+    #[test]
+    fn read_positions_flush_seen_live_messages_and_stay_suspended_in_old_windows() {
+        let mut chat = Chat::new("general".into());
+        chat.apply(HistoryRead::Page(0, page(80..=100, 80)));
+        let mut unread = yapper_event_policy::Unread::default();
+        unread.show(Some(chat.channel_id.clone()));
+        unread.seen(&chat.channel_id, chat.read_sequence("self").unwrap());
+        // The controller flushes this queue before replacing the visible history.
+        assert_eq!(unread.take_reports(), vec![("general".to_owned(), 100)]);
+        chat.open_target(40);
+        unread.show(None);
+        let mut around = page(15..=65, 15);
+        around.after = 65;
+        chat.apply(HistoryRead::Page(0, around));
+        assert_eq!(chat.read_sequence("self"), None);
+        assert!(unread.take_reports().is_empty());
+        assert!(unread.announce(chat.channel_id.clone(), Some(101)));
+        chat.close_window();
+        assert_eq!(chat.read_sequence("self"), Some(100));
+    }
+
+    #[test]
+    fn target_near_newest_stays_visible_and_return_without_cache_follows_newest() {
+        let mut chat = Chat::new("general".into());
+        chat.open_target(99);
+        chat.apply(HistoryRead::Page(0, page(75..=100, 75)));
+        chat.reveal_target();
+        assert_eq!(
+            chat.history.logical_scroll_top().item_ix,
+            HISTORY_HEADER + 24
+        );
+        assert!(!chat.history.is_following_tail());
+        chat.close_window();
+        assert!(chat.messages.is_none());
+        chat.apply(HistoryRead::Page(0, page(76..=101, 76)));
+        assert!(chat.history.is_following_tail());
+        assert_eq!(
+            chat.history.logical_scroll_top().item_ix,
+            HISTORY_HEADER + 26
+        );
+    }
+
+    #[test]
+    fn opened_windows_bound_changes_and_do_not_follow_the_tail() {
+        let mut chat = Chat::new("general".into());
+        let token = chat.open_target(50);
+        let mut around = page(26..=75, 26);
+        around.after = 75;
+        assert!(
+            chat.apply_for(token, HistoryRead::Page(0, around))
+                .is_some()
+        );
+        assert!(!chat.history.is_following_tail());
+        assert!(!chat.can_report_read());
+        chat.apply(HistoryRead::Changes(vec![MessageChange {
+            id: "90".into(),
+            revision: 100,
+            message: Some(message(90, 100)),
+        }]));
+        assert!(
+            !chat
+                .messages
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|m| m.sequence == 90)
+        );
+        assert!(chat.receive(CreatedMessage {
+            message: message(101, 101),
+            previous_revision: 100
+        }));
+        assert!(
+            !chat
+                .messages
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|m| m.sequence == 101)
+        );
+    }
+
+    #[test]
+    fn a_creation_during_the_final_page_is_recovered_without_moving_the_reader() {
+        let mut chat = Chat::new("general".into());
+        chat.open_target(50);
+        let mut around = page(26..=75, 26);
+        around.after = 75;
+        chat.apply(HistoryRead::Page(0, around));
+        chat.reveal_target();
+        let position = chat.history.logical_scroll_top();
+        assert!(chat.receive(CreatedMessage {
+            message: message(101, 10),
+            previous_revision: 9
+        }));
+        assert!(
+            !chat
+                .messages
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|message| message.sequence == 101)
+        );
+        assert!(chat.apply(HistoryRead::Newer(page(76..=100, 26))));
+        assert_eq!(chat.revision, Some(9));
+        chat.error = Some(Failure::Network);
+        assert!(
+            chat.catching_up,
+            "a failed change read leaves the retry pending"
+        );
+        chat.apply(HistoryRead::Changes(vec![MessageChange {
+            id: "101".into(),
+            revision: 10,
+            message: Some(message(101, 10)),
+        }]));
+        chat.promote();
+        assert!(
+            chat.live
+                .messages
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|message| message.sequence == 101)
+        );
+        assert_eq!(chat.history.logical_scroll_top().item_ix, position.item_ix);
+        assert!(!chat.history.is_following_tail());
+    }
+
+    #[test]
+    fn final_forward_page_rewinds_revision_until_changes_succeed() {
+        for (window_revision, page_revision) in [(150, 100), (100, 150)] {
+            let mut chat = Chat::new("general".into());
+            chat.open_target(50);
+            let mut around = page(26..=75, 26);
+            around.after = 75;
+            around.revision = window_revision;
+            chat.apply(HistoryRead::Page(0, around));
+            let mut newer = page(76..=99, 26);
+            newer.revision = page_revision;
+            assert!(chat.apply(HistoryRead::Newer(newer)));
+            assert_eq!(chat.revision, Some(100));
+            assert!(chat.catching_up);
+            // A failed request never mutates the revision or promotes the cache.
+            assert!(chat.live.messages.is_none());
+            chat.apply(HistoryRead::Changes(vec![MessageChange {
+                id: "100".into(),
+                revision: 151,
+                message: Some(message(100, 151)),
+            }]));
+            chat.promote();
+            assert!(
+                chat.live
+                    .messages
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m.sequence == 100)
+            );
+        }
+    }
+
+    #[test]
+    fn second_target_wins_and_composer_survives_windows() {
+        let mut chat = Chat::new("general".into());
+        chat.draft = "unsent".into();
+        chat.files.push(DraftFile::ready("file"));
+        chat.edit = Some(Edit {
+            id: "1".into(),
+            body_revision: 1,
+            draft: "original".into(),
+            has_files: true,
+        });
+        let first = chat.open_target(40);
+        let second = chat.open_target(70);
+        assert!(
+            chat.apply_for(first, HistoryRead::Page(0, page(20..=60, 20)))
+                .is_none()
+        );
+        assert!(
+            chat.apply_for(second, HistoryRead::Page(0, page(60..=80, 60)))
+                .is_some()
+        );
+        chat.close_window();
+        assert_eq!(chat.draft, "unsent");
+        assert_eq!(chat.files[0].uploaded(), Some("file"));
+        assert_eq!(chat.edit.as_ref().unwrap().draft, "original");
+        assert!(chat.history.is_following_tail());
+        assert_ne!(chat.id, second);
+    }
+
+    #[test]
+    fn missing_target_notice_belongs_between_neighbours() {
+        let mut chat = Chat::new("general".into());
+        chat.open_target(50);
+        chat.apply(HistoryRead::Page(0, page([48, 49, 51, 52], 48)));
+        assert_eq!(chat.missing_index(), Some(2));
+    }
+
+    #[test]
+    fn a_send_that_finishes_after_opening_history_returns_to_the_live_cache() {
+        let mut chat = Chat::new("general".into());
+        chat.apply(HistoryRead::Page(0, page(80..=100, 80)));
+        chat.open_target(40);
+        let mut around = page(15..=65, 15);
+        around.after = 65;
+        chat.apply(HistoryRead::Page(0, around));
+        assert!(chat.show_sent_message(message(101, 101)));
+        assert!(chat.opened.is_none());
+        assert_eq!(
+            chat.messages.as_ref().unwrap().last().unwrap().sequence,
+            101
+        );
+        assert!(chat.history.is_following_tail());
     }
 
     #[test]

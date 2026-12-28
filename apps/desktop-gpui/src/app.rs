@@ -36,6 +36,7 @@ mod placement;
 mod preferences;
 mod push_to_talk;
 mod reactions;
+mod search;
 mod staff;
 mod view;
 
@@ -104,6 +105,12 @@ struct Yapper {
     invitation: Entity<InputState>,
     message_input: Entity<TextareaState>,
     staff_search: Entity<InputState>,
+    search_input: Entity<InputState>,
+    search_focus: FocusHandle,
+    search: search::Search,
+    target_focus: FocusHandle,
+    target_pending: bool,
+    highlight_target: bool,
     roles: Option<staff::Roles>,
     staff_revision: u64,
     voice_actions_request: u64,
@@ -241,7 +248,22 @@ impl Yapper {
             }
         })
         .detach();
+        let search_input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(&search_input, window, |app, _, event, _, cx| match event {
+            InputEvent::PressEnter {
+                secondary: false, ..
+            } => app.submit_search(false, cx),
+            InputEvent::Focus => app.release_push_to_talk(cx),
+            InputEvent::Change => {
+                app.search.clear_selection();
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
         Self::watch_activity(window, cx);
+        let workspace_focus = cx.focus_handle();
+        window.focus(&workspace_focus, cx);
         Self {
             runtime,
             language,
@@ -253,10 +275,16 @@ impl Yapper {
             invitation,
             message_input,
             staff_search,
+            search_input,
+            search_focus: cx.focus_handle(),
+            search: search::Search::default(),
+            target_focus: cx.focus_handle(),
+            target_pending: false,
+            highlight_target: false,
             roles: None,
             staff_revision: 0,
             voice_actions_request: 0,
-            workspace_focus: cx.focus_handle(),
+            workspace_focus,
             installation: None,
             admission: None,
             pending_admission: None,
@@ -644,6 +672,11 @@ impl Yapper {
     }
 
     fn clear_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search = search::Search::default();
+        self.target_pending = false;
+        self.highlight_target = false;
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.admission = None;
         self.roles = None;
         self.pending_admission = None;

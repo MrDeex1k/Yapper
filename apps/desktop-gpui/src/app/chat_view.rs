@@ -123,6 +123,7 @@ impl Yapper {
                     .is_some_and(|messages| messages.iter().any(|message| message.id == edit.id))
         });
         div()
+            .relative()
             .flex_1()
             .min_h(px(0.))
             .min_w(px(0.))
@@ -168,6 +169,35 @@ impl Yapper {
                     .gap(px(6.))
                     .px(px(gutter))
                     .pb(px(12.))
+                    .when(chat.opened.is_some() || chat.target.is_some(), |area| {
+                        area.child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    outline_button("back-newest", cx)
+                                        .label(copy.back_to_newest)
+                                        .when(chat.newer_arrived, |button| {
+                                            button.child(
+                                                div().size(px(7.)).rounded_full().bg(rgb(ACCENT)),
+                                            )
+                                        })
+                                        .on_click(
+                                            cx.listener(|app, _, _, cx| app.back_to_newest(cx)),
+                                        ),
+                                )
+                                .when(chat.after != 0, |row| {
+                                    row.child(
+                                        outline_button("load-newer", cx)
+                                            .label(copy.load_newer)
+                                            .disabled(chat.loading_newer)
+                                            .on_click(
+                                                cx.listener(|app, _, _, cx| app.load_newer(cx)),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
                     .children(
                         chat.error
                             .map(|err| status(self.language.failure(err)).text_color(rgb(DANGER))),
@@ -210,6 +240,7 @@ impl Yapper {
                         })
                     }),
             )
+            .when(self.search.open, |view| view.child(self.search_panel(cx)))
     }
 
     /// Draws the header or one message, as only the visible part of the history is laid out.
@@ -261,6 +292,16 @@ impl Yapper {
                         })
             });
         item.when(index + 1 == messages.len(), |item| item.pb(px(12.)))
+            .when(chat.missing_index() == Some(index), |item| {
+                item.child(
+                    div()
+                        .id("missing-message")
+                        .role(gpui::Role::Status)
+                        .aria_label(self.language.copy().message_missing)
+                        .track_focus(&self.target_focus)
+                        .child(status(self.language.copy().message_missing)),
+                )
+            })
             .children(new_day.map(|sent| day_heading(day(sent).heading(self.language.into()))))
             .child(self.message_row(
                 message,
@@ -272,6 +313,19 @@ impl Yapper {
                 window,
                 cx,
             ))
+            .when(
+                chat.missing_index() == Some(messages.len()) && index + 1 == messages.len(),
+                |item| {
+                    item.child(
+                        div()
+                            .id("missing-message")
+                            .role(gpui::Role::Status)
+                            .aria_label(self.language.copy().message_missing)
+                            .track_focus(&self.target_focus)
+                            .child(status(self.language.copy().message_missing)),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -294,6 +348,17 @@ impl Yapper {
                     .label(copy.load_older)
                     .disabled(chat.loading_older)
                     .on_click(cx.listener(|app, _, _, cx| app.load_older(cx)))
+                    .into_any_element(),
+            );
+        }
+        if messages.is_empty() && chat.target.is_some() {
+            return Some(
+                div()
+                    .id("missing-message")
+                    .role(gpui::Role::Status)
+                    .aria_label(copy.message_missing)
+                    .track_focus(&self.target_focus)
+                    .child(status(copy.message_missing))
                     .into_any_element(),
             );
         }
@@ -594,6 +659,14 @@ impl Yapper {
             controls,
         )
         .id(SharedString::from(format!("message-{}", message.id)))
+        .when(chat.target == Some(message.sequence), |row| {
+            row.role(gpui::Role::ListItem)
+                .aria_label(format!("{}: {}", message.nickname, message.body))
+                .track_focus(&self.target_focus)
+                .when(self.highlight_target, |row| {
+                    row.bg(rgb(SELECTED)).border_l_2().border_color(rgb(ACCENT))
+                })
+        })
         // The text field opens its own menu while the message is edited.
         .map(|row| {
             if editing {

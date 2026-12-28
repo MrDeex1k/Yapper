@@ -210,10 +210,10 @@ createTimeline(channelId: string, observer: TimelineObserver, around?: number)
 
 `Chat` also holds the draft, files, and edit, so it stays in place. Move `messages`, `before`, `revision`, and the list state into a `Window` struct with `after: i64`. `Chat` keeps the live `Window` and an optional opened one.
 
-- [ ] Write failing unit tests in `chat.rs` for rules 2, 3, and 5, for a second chosen result, and for a draft and its files that survive opening and closing a window.
-- [ ] Implement the window, then the panel, with the request running outside the interface thread.
+- [x] Write failing unit tests in `chat.rs` for rules 2, 3, and 5, for a second chosen result, and for a draft and its files that survive opening and closing a window.
+- [x] Implement the window, then the panel, with the request running outside the interface thread.
 - [ ] Run `scripts/check-rust.sh`. Expect it to pass. Check the panel on Windows and Linux, or record what was not checked.
-- [ ] Commit `feat(desktop): search messages`.
+- [x] Commit `feat(desktop): search messages`.
 
 ### Task 5: Android and iOS
 

@@ -1,0 +1,586 @@
+//! Search text and results live only in this session's memory.
+use super::{
+    Yapper,
+    appearance::{ACCENT, DANGER, LINE, MUTED, PANEL, SELECTED, outline_button, text_length},
+    chat_view::message_icon_button,
+};
+use crate::server::{Failure, SearchPage, SearchResult, Segment};
+use gpui::prelude::*;
+use gpui::{
+    Context, Div, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, SharedString,
+    StyledText, UnderlineStyle, Window, div, px, rgb,
+};
+use gpui_component::{
+    Disableable, WindowExt,
+    button::{Button, ButtonVariants},
+    input::Input,
+};
+use uuid::Uuid;
+
+#[derive(Default)]
+pub(super) struct Search {
+    pub(super) open: bool,
+    query: String,
+    channel: Option<String>,
+    this_channel: bool,
+    results: Vec<SearchResult>,
+    before: i64,
+    loading: bool,
+    submitted: bool,
+    error: Option<Failure>,
+    request: Option<Uuid>,
+    selected: Option<usize>,
+    return_focus: Option<FocusHandle>,
+    scroll: gpui::ScrollHandle,
+}
+
+impl Search {
+    fn open_panel(&mut self, has_channel: bool, blocked: bool) -> bool {
+        if self.open || !has_channel || blocked {
+            return false;
+        }
+        self.open = true;
+        true
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+    fn begin(&mut self, query: String, channel: Option<String>, more: bool) -> Uuid {
+        let token = Uuid::new_v4();
+        if !more {
+            self.results.clear();
+            self.before = 0;
+            self.selected = None;
+        }
+        self.query = query;
+        self.channel = channel;
+        self.error = None;
+        self.submitted = true;
+        self.loading = true;
+        self.request = Some(token);
+        token
+    }
+
+    fn finish(&mut self, token: Uuid, answer: Result<SearchPage, Failure>) {
+        if self.request != Some(token) {
+            return;
+        }
+        self.loading = false;
+        match answer {
+            Ok(page) => {
+                self.results.extend(page.results);
+                self.before = page.before;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn visible_results<'a>(&'a self, channels: &[crate::server::Channel]) -> Vec<&'a SearchResult> {
+        self.results
+            .iter()
+            .filter(|result| {
+                channels
+                    .iter()
+                    .any(|channel| channel.kind == "text" && channel.id == result.channel_id)
+            })
+            .collect()
+    }
+
+    fn retryable(&self) -> bool {
+        matches!(self.error, Some(Failure::Network | Failure::RateLimited))
+    }
+}
+
+impl Yapper {
+    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_channel = self.admission.is_some() && self.chat.is_some();
+        let blocked = self.channels_open
+            || self.roles.is_some()
+            || self.chat.as_ref().is_some_and(|chat| {
+                chat.reaction_picker.is_some() || chat.delete_confirmation.is_some()
+            })
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx);
+        if self.search.open_panel(has_channel, blocked) {
+            self.search.return_focus = window.focused(cx);
+            self.release_push_to_talk(cx);
+            window.focus(&self.search_input.focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.open = false;
+        window.focus(
+            self.search
+                .return_focus
+                .as_ref()
+                .unwrap_or(&self.workspace_focus),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn submit_search(&mut self, more: bool, cx: &mut Context<Self>) {
+        if !self.search.open || (more && (self.search.loading || self.search.before == 0)) {
+            return;
+        }
+        let Some(admission) = &self.admission else {
+            return;
+        };
+        let query = if more {
+            self.search.query.clone()
+        } else {
+            self.search_input.read(cx).value().trim().to_owned()
+        };
+        let channel = if more {
+            self.search.channel.clone()
+        } else if self.search.this_channel {
+            self.chat.as_ref().map(|chat| chat.channel_id.clone())
+        } else {
+            None
+        };
+        let before = if more { self.search.before } else { 0 };
+        let token = self.search.begin(query.clone(), channel.clone(), more);
+        if query.chars().count() < 3 {
+            self.search.finish(token, Err(Failure::Refused));
+            cx.notify();
+            return;
+        }
+        let session = admission.session.clone();
+        let request = self.runtime.spawn(async move {
+            session
+                .search_messages(&query, channel.as_deref(), before)
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = request.await.unwrap_or(Err(Failure::Network));
+            let _ = this.update(cx, |app, cx| {
+                app.search.finish(token, answer);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn visible_results(&self) -> Vec<&SearchResult> {
+        self.admission
+            .as_ref()
+            .map(|admission| self.search.visible_results(&admission.membership.channels))
+            .unwrap_or_default()
+    }
+
+    fn choose_result(
+        &mut self,
+        channel: String,
+        sequence: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.admission.as_ref().is_some_and(|a| {
+            a.membership
+                .channels
+                .iter()
+                .any(|c| c.id == channel && c.kind == "text")
+        }) {
+            return;
+        }
+        self.select_search_target(channel, sequence, window, cx);
+        self.search.open = false;
+        self.target_pending = true;
+        self.highlight_target = true;
+        self.install_history_scroll(cx);
+        self.chat_refresh.notify_one();
+        cx.notify();
+    }
+
+    pub(super) fn search_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        if key.key == "k" && key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform
+        {
+            self.open_search(window, cx);
+            return true;
+        }
+        if !self.search.open {
+            return false;
+        }
+        match key.key.as_str() {
+            "escape" => self.close_search(window, cx),
+            "tab" => {
+                let mut visited = Vec::new();
+                loop {
+                    if key.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    if self.search_focus.contains_focused(window, cx) {
+                        break;
+                    }
+                    let focused = window.focused(cx);
+                    if visited.contains(&focused) {
+                        window.focus(&self.search_input.focus_handle(cx), cx);
+                        break;
+                    }
+                    visited.push(focused);
+                }
+            }
+            "down" | "up" => {
+                let len = self.visible_results().len();
+                if len > 0 {
+                    self.search.selected = Some(match (self.search.selected, key.key.as_str()) {
+                        (Some(i), "up") => i.saturating_sub(1),
+                        (Some(i), _) => (i + 1).min(len - 1),
+                        (None, "up") => len - 1,
+                        _ => 0,
+                    });
+                    if let Some(index) = self.search.selected {
+                        self.search.scroll.scroll_to_item(index);
+                    }
+                    cx.notify();
+                }
+            }
+            "enter" if self.search.selected.is_some() => {
+                if let Some(result) = self.visible_results().get(self.search.selected.unwrap()) {
+                    let (channel, sequence) = (result.channel_id.clone(), result.sequence);
+                    self.choose_result(channel, sequence, window, cx);
+                }
+            }
+            "pagedown" => self.submit_search(true, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let copy = self.language.copy();
+        let results = self.visible_results();
+        div()
+            .id("message-search-panel")
+            .role(gpui::Role::Dialog)
+            .aria_label(copy.search_messages)
+            .track_focus(&self.search_focus)
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgb(PANEL))
+            .flex()
+            .flex_col()
+            .p(px(18.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(copy.search_messages)
+                    .child(
+                        message_icon_button(
+                            "close-search".into(),
+                            "icons/x.svg",
+                            copy.close,
+                            ACCENT,
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|app, _, window, cx| app.close_search(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div().flex_1().min_w(px(0.)).child(
+                            Input::new(&self.search_input)
+                                .h(px(32.))
+                                .aria_label(copy.search_messages),
+                        ),
+                    )
+                    .child(
+                        outline_button("submit-search", cx)
+                            .h(px(32.))
+                            .label(copy.search_messages)
+                            .on_click(cx.listener(|app, _, _, cx| app.submit_search(false, cx))),
+                    ),
+            )
+            .child(
+                div().flex().gap(px(8.)).children(
+                    [
+                        (false, copy.search_all_channels),
+                        (true, copy.search_this_channel),
+                    ]
+                    .into_iter()
+                    .map(|(scope, label)| {
+                        Button::new(if scope { "search-this" } else { "search-all" })
+                            .ghost()
+                            .h(px(32.))
+                            .label(label)
+                            .when(self.search.this_channel == scope, |b| b.bg(rgb(SELECTED)))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.search.this_channel = scope;
+                                app.search.selected = None;
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            )
+            .child(
+                div()
+                    .id("search-results")
+                    .track_scroll(&self.search.scroll)
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .children(results.iter().enumerate().map(|(i, result)| {
+                        let (channel, sequence) = (result.channel_id.clone(), result.sequence);
+                        let name = self
+                            .admission
+                            .as_ref()
+                            .and_then(|a| a.membership.channels.iter().find(|c| c.id == channel))
+                            .map(|c| c.name.clone())
+                            .unwrap_or_default();
+                        div()
+                            .id(SharedString::from(format!("search-result-{sequence}")))
+                            .py(px(10.))
+                            .px(px(8.))
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .cursor_pointer()
+                            .role(gpui::Role::Button)
+                            .aria_label(format!(
+                                "# {name} · {} · {}",
+                                result.nickname,
+                                result
+                                    .excerpt
+                                    .iter()
+                                    .map(|s| s.text.as_str())
+                                    .collect::<String>()
+                            ))
+                            .when(self.search.selected == Some(i), |row| {
+                                row.bg(rgb(SELECTED)).aria_active_descendant()
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .text_size(text_length(12.))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!(
+                                        "# {name} · {} · {}",
+                                        result.nickname,
+                                        result_time(&result.created_at, self.language)
+                                    )),
+                            )
+                            .child(segments(&result.excerpt))
+                            .when_some(result.file_name.as_ref(), |row, name| {
+                                row.child(segments(name))
+                            })
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.choose_result(channel.clone(), sequence, window, cx)
+                            }))
+                    })),
+            )
+            .when(
+                !self.search.submitted || self.search.error == Some(Failure::Refused),
+                |panel| panel.child(copy.search_hint),
+            )
+            .when(self.search.loading, |panel| {
+                panel.child(copy.search_loading)
+            })
+            .when(
+                self.search.submitted
+                    && !self.search.loading
+                    && self.search.error.is_none()
+                    && results.is_empty(),
+                |panel| panel.child(copy.search_empty),
+            )
+            .when_some(
+                self.search.error.filter(|error| *error != Failure::Refused),
+                |panel, error| {
+                    panel.child(
+                        div()
+                            .text_color(rgb(DANGER))
+                            .child(self.language.failure(error)),
+                    )
+                },
+            )
+            .when(self.search.retryable(), |panel| {
+                panel.child(
+                    outline_button("retry-search", cx)
+                        .label(copy.retry_membership)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.submit_search(app.search.before != 0, cx)
+                        })),
+                )
+            })
+            .when(self.search.before != 0, |panel| {
+                panel.child(
+                    outline_button("more-search", cx)
+                        .label(copy.search_more)
+                        .disabled(self.search.loading)
+                        .on_click(cx.listener(|app, _, _, cx| app.submit_search(true, cx))),
+                )
+            })
+    }
+}
+
+fn result_time(value: &str, language: crate::copy::Language) -> String {
+    value
+        .parse::<jiff::Timestamp>()
+        .map(|timestamp| {
+            timestamp
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime(match language {
+                    crate::copy::Language::English => "%b %-d, %-I:%M %p",
+                    crate::copy::Language::Polish => "%d.%m, %H:%M",
+                })
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn segments(parts: &[Segment]) -> StyledText {
+    let mut text = String::new();
+    let mut ranges = Vec::new();
+    for part in parts {
+        let start = text.len();
+        text.push_str(&part.text);
+        if part.r#match {
+            ranges.push(start..text.len());
+        }
+    }
+    StyledText::new(text).with_highlights(ranges.into_iter().map(|range| {
+        (
+            range,
+            HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn result(sequence: i64) -> SearchResult {
+        SearchResult {
+            sequence,
+            channel_id: "channel".into(),
+            nickname: "Ada".into(),
+            created_at: "now".into(),
+            excerpt: vec![],
+            file_name: None,
+        }
+    }
+    #[test]
+    fn an_open_overlay_blocks_search_and_keeps_its_previous_results() {
+        let mut search = Search::default();
+        let token = search.begin("retained".into(), None, false);
+        assert!(search.loading);
+        search.finish(
+            token,
+            Ok(SearchPage {
+                results: vec![result(10)],
+                before: 0,
+            }),
+        );
+        for (has_channel, blocked) in [(false, false), (true, true), (false, true)] {
+            assert!(!search.open_panel(has_channel, blocked));
+            assert!(!search.open);
+            assert_eq!(search.results[0].sequence, 10);
+            assert_eq!(search.request, Some(token));
+        }
+        assert!(search.open_panel(true, false));
+        assert!(
+            !search.open_panel(true, false),
+            "opening an open panel does not replace its focus return"
+        );
+    }
+
+    #[test]
+    fn typing_and_closing_keep_the_submitted_state_without_a_request() {
+        let mut search = Search::default();
+        assert!(!search.this_channel);
+        assert!(!search.submitted);
+        assert!(search.request.is_none());
+        let token = search.begin("submitted".into(), None, false);
+        search.finish(
+            token,
+            Ok(SearchPage {
+                results: vec![result(10)],
+                before: 10,
+            }),
+        );
+        search.selected = Some(0);
+        // Input change only clears keyboard selection. It never submits.
+        search.clear_selection();
+        assert_eq!(search.request, Some(token));
+        assert_eq!(search.query, "submitted");
+        search.open = false;
+        search.open = true;
+        assert_eq!(search.results.len(), 1);
+        assert_eq!(
+            Search::default().results.len(),
+            0,
+            "sign-out creates a fresh state"
+        );
+    }
+
+    #[test]
+    fn removed_channels_are_hidden_without_destroying_other_results() {
+        let search = Search {
+            results: vec![result(10)],
+            ..Default::default()
+        };
+        assert!(search.visible_results(&[]).is_empty());
+        let channel = serde_json::from_value(
+            serde_json::json!({"id":"channel", "name":"General", "kind":"text", "archived":false}),
+        )
+        .unwrap();
+        assert_eq!(search.visible_results(&[channel]).len(), 1);
+        assert_eq!(search.results.len(), 1);
+    }
+
+    #[test]
+    fn stale_answers_and_failed_pagination_keep_newer_results() {
+        let mut search = Search::default();
+        let first = search.begin("first".into(), None, false);
+        let second = search.begin("second".into(), None, false);
+        search.finish(
+            second,
+            Ok(SearchPage {
+                results: vec![result(10)],
+                before: 10,
+            }),
+        );
+        search.finish(
+            first,
+            Ok(SearchPage {
+                results: vec![result(20)],
+                before: 20,
+            }),
+        );
+        assert_eq!(search.results[0].sequence, 10);
+        let more = search.begin("second".into(), None, true);
+        search.finish(more, Err(Failure::Network));
+        assert_eq!(search.results.len(), 1);
+        assert!(search.retryable());
+        search.finish(more, Err(Failure::Refused));
+        assert!(!search.retryable());
+    }
+}

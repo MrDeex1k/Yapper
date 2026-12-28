@@ -75,6 +75,11 @@ impl Yapper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search_key(event, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         let key = &event.keystroke;
         if key.key != "space" || !self.microphone_mode.is_push_to_talk() {
             return;
@@ -90,6 +95,7 @@ impl Yapper {
             || !window.is_window_active()
             || window.has_active_dialog(cx)
             || self.message_input.focus_handle(cx).is_focused(window)
+            || self.search.open
             || self.staff_search.focus_handle(cx).is_focused(window)
         {
             return;

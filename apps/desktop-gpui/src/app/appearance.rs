@@ -155,6 +155,10 @@ const ASSETS: &[(&str, &[u8])] = &[
         "icons/rotate-cw.svg",
         include_bytes!("../../assets/icons/rotate-cw.svg"),
     ),
+    (
+        "icons/search.svg",
+        include_bytes!("../../assets/icons/search.svg"),
+    ),
     ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
     // The close button of a dialog asks for this name.
     (

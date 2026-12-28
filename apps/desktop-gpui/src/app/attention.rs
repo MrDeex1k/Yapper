@@ -225,6 +225,13 @@ impl Yapper {
 
     /// Withdraws what the user no longer needs after they return to the open channel.
     pub(super) fn note_seen(&mut self, cx: &mut Context<Self>) {
+        if self
+            .chat
+            .as_ref()
+            .is_some_and(|chat| !chat.can_report_read())
+        {
+            return;
+        }
         self.missed = None;
         if let Some(chat) = &self.chat {
             self.announced.withdraw(&chat.channel_id, cx);
