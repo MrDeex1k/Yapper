@@ -7,11 +7,11 @@ use super::{
 use crate::server::{Failure, SearchPage, SearchResult, Segment};
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, SharedString,
+    Context, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, SharedString,
     StyledText, UnderlineStyle, Window, div, px, rgb,
 };
 use gpui_component::{
-    Disableable, WindowExt,
+    Disableable, FocusTrapElement, WindowExt,
     button::{Button, ButtonVariants},
     input::Input,
 };
@@ -222,25 +222,6 @@ impl Yapper {
         }
         match key.key.as_str() {
             "escape" => self.close_search(window, cx),
-            "tab" => {
-                let mut visited = Vec::new();
-                loop {
-                    if key.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    if self.search_focus.contains_focused(window, cx) {
-                        break;
-                    }
-                    let focused = window.focused(cx);
-                    if visited.contains(&focused) {
-                        window.focus(&self.search_input.focus_handle(cx), cx);
-                        break;
-                    }
-                    visited.push(focused);
-                }
-            }
             "down" | "up" => {
                 let len = self.visible_results().len();
                 if len > 0 {
@@ -273,7 +254,7 @@ impl Yapper {
         true
     }
 
-    pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let copy = self.language.copy();
         let results = self.visible_results();
         let channel_names: std::collections::HashMap<&str, &str> = self
@@ -292,7 +273,6 @@ impl Yapper {
             .id("message-search-panel")
             .role(gpui::Role::Dialog)
             .aria_label(copy.search_messages)
-            .track_focus(&self.search_focus)
             .absolute()
             .inset_0()
             .occlude()
@@ -458,6 +438,8 @@ impl Yapper {
                         .on_click(cx.listener(|app, _, _, cx| app.submit_search(true, cx))),
                 )
             })
+            // The window handles Tab before `search_key` sees it.
+            .focus_trap("message-search-panel", &self.search_focus)
     }
 }
 

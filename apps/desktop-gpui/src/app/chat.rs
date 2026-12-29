@@ -155,7 +155,7 @@ impl Chat {
     }
 
     pub(super) fn can_report_read(&self) -> bool {
-        self.after == 0 && !self.catching_up && self.messages.is_some()
+        self.reaches_newest()
     }
 
     fn read_sequence(&self, user: &str) -> Option<i64> {
@@ -200,7 +200,12 @@ impl Chat {
     pub(super) fn reveal_target(&self) {
         if let (Some(target), Some(messages)) = (self.target, &self.messages) {
             let index = messages.partition_point(|m| m.sequence < target);
-            self.history.set_follow_mode(FollowMode::Normal);
+            // Scrolling to the target pauses following until the list is at its end again.
+            self.history.set_follow_mode(if self.reaches_newest() {
+                FollowMode::Tail
+            } else {
+                FollowMode::Normal
+            });
             self.history.scroll_to(ListOffset {
                 item_ix: HISTORY_HEADER + index.min(messages.len().saturating_sub(1)),
                 offset_in_item: px(0.),
@@ -324,6 +329,18 @@ impl Chat {
 }
 
 impl Window {
+    /// Tells whether nothing newer than the loaded messages waits on the server.
+    fn reaches_newest(&self) -> bool {
+        self.after == 0 && !self.catching_up && self.messages.is_some()
+    }
+
+    /// Keeps the reading position, but follows new messages once the list is at its end.
+    fn follow_from_end(&self) {
+        let position = self.history.logical_scroll_top();
+        self.history.set_follow_mode(FollowMode::Tail);
+        self.history.scroll_to(position);
+    }
+
     /// Shows a sent message before the live update delivers it.
     ///
     /// The known revision stays, because earlier changes by others may still be on their way.
@@ -363,6 +380,7 @@ impl Window {
     }
 
     fn apply(&mut self, update: HistoryRead) -> bool {
+        let reached_newest = self.reaches_newest();
         let messages = self.messages.get_or_insert_default();
         let shown = versions(messages);
         let mut read_more = false;
@@ -416,6 +434,9 @@ impl Window {
             }
         }
         self.update_history(&shown);
+        if !reached_newest && self.reaches_newest() && !self.history.is_following_tail() {
+            self.follow_from_end();
+        }
         read_more
     }
 
