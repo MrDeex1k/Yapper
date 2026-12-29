@@ -194,3 +194,5 @@ When the probe finds fewer than 26 files, both reads run. A common name is there
 
 - After an opened window reached the newest end and the list was scrolled to its bottom, the next message was reported as read but stayed below the visible area. The window now follows new messages from its end, as the ordinary history does. A test that draws the list failed without this change and passed with it. It ran only in a temporary copy on macOS, because GPUI's test support would add 35 packages to the lock file.
 - Tab left the search panel after its last button. The component library handles Tab before the panel sees the key, so the panel now uses the focus trap of that library.
+
+Both fixes were checked on Windows on 2026-12-29 at `f5d0c7a`, in Polish. The build, formatting, and clippy passed, with 72 tests passed and one ignored. An opened result followed short and long messages from its end, stayed in place when scrolled up, and did not move when newer pages loaded. The same worked for a target in the loaded history. Tab and Shift+Tab went through all controls of the panel without leaving it. Physical keyboards, AltGr, and touchpads were not tested.
