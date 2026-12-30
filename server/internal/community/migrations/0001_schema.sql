@@ -106,6 +106,28 @@ CREATE TABLE reactions (
 );
 CREATE INDEX reactions_participant ON reactions(participant_id);
 
+-- The question is the body of the message.
+CREATE TABLE polls (
+ message_id uuid PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ closed_at timestamptz
+);
+CREATE TABLE poll_options (
+ message_id uuid NOT NULL REFERENCES polls(message_id) ON DELETE CASCADE,
+ position smallint NOT NULL CHECK(position BETWEEN 0 AND 9),
+ text text NOT NULL,
+ PRIMARY KEY(message_id,position)
+);
+CREATE TABLE poll_votes (
+ -- Keeps the order in which people voted.
+ sequence bigint GENERATED ALWAYS AS IDENTITY,
+ message_id uuid NOT NULL,
+ position smallint NOT NULL,
+ participant_id uuid NOT NULL REFERENCES participants(id),
+ PRIMARY KEY(message_id,position,participant_id),
+ FOREIGN KEY(message_id,position) REFERENCES poll_options ON DELETE CASCADE
+);
+CREATE INDEX poll_votes_participant ON poll_votes(participant_id);
+
 -- The contents are in the file store under the same identifier. A row outlives its
 -- object, so a failed removal is repeated instead of leaving an unknown object behind.
 CREATE TABLE attachments (

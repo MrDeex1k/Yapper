@@ -148,6 +148,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/channels/{id}/polls": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["sendPoll"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/ticket": {
     parameters: {
       query?: never;
@@ -502,6 +518,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/channels/{id}/messages/{message}/votes": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["setVote"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/channels/{id}/messages/{message}/close": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["closePoll"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/channels/{id}/read": {
     parameters: {
       query?: never;
@@ -644,6 +692,7 @@ export interface components {
         | "not_configured"
         | "origin_denied"
         | "participant_banned"
+        | "poll_closed"
         | "request_too_large"
         | "service_unavailable"
         | "setup_denied"
@@ -702,6 +751,7 @@ export interface components {
        */
       bodyRevision: number;
       reactions: components["schemas"]["Reaction"][];
+      poll?: components["schemas"]["Poll"];
     };
     CreatedMessage: {
       /** Format: uuid */
@@ -734,6 +784,7 @@ export interface components {
        */
       bodyRevision: number;
       reactions: components["schemas"]["Reaction"][];
+      poll?: components["schemas"]["Poll"];
     };
     /** @description An event of `GET /api/v1/events`. Clients ignore types that they do not know. */
     Event:
@@ -1052,6 +1103,37 @@ export interface components {
     ReactionInput: {
       emoji: components["schemas"]["ReactionEmoji"];
       /** @description True adds the reaction and false withdraws it. */
+      active: boolean;
+    };
+    /** @description The answers to the question in the body of the message. */
+    Poll: {
+      /**
+       * Format: date-time
+       * @description Present once the author has closed the poll.
+       */
+      closedAt?: string;
+      options: components["schemas"]["PollOption"][];
+    };
+    PollOption: {
+      text: string;
+      /** @description In the order of voting. */
+      voters: {
+        /** Format: uuid */
+        id: string;
+        nickname: string;
+      }[];
+    };
+    /** @description The question and the options are single lines. Two options must differ in more than letter case. */
+    PollInput: {
+      /** Format: uuid */
+      requestId: string;
+      question: string;
+      options: string[];
+    };
+    VoteInput: {
+      /** @description The index in the options of the poll. */
+      option: number;
+      /** @description True casts the vote and false withdraws it. */
       active: boolean;
     };
     MessageSaved: {
@@ -1490,6 +1572,51 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["SendInput"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Message"];
+        };
+      };
+      /** @description Request rate limit reached. */
+      429: {
+        headers: {
+          "Retry-After"?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Stable error code */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  sendPoll: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PollInput"];
       };
     };
     responses: {
@@ -2428,6 +2555,78 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["ReactionInput"];
+      };
+    };
+    responses: {
+      /** @description Success. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MessageSaved"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  setVote: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        message: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["VoteInput"];
+      };
+    };
+    responses: {
+      /** @description Success. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MessageSaved"];
+        };
+      };
+      /** @description Stable error code. */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+    };
+  };
+  closePoll: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        message: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmptyInput"];
       };
     };
     responses: {

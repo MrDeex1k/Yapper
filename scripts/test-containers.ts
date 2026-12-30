@@ -501,14 +501,25 @@ if (process.argv.includes("--verify-persistence")) {
       cookie: saved.guest.cookie,
     },
   );
-  expect(history.data.messages.length, 1, "restored history");
+  expect(history.data.messages.length, 2, "restored history");
   expect(history.data.messages[0]?.attachments[0]?.id, saved.file, "restored attachment");
   const [reaction] = history.data.messages[0]!.reactions;
   expect(reaction?.emoji, "❤️", "restored reaction");
   expect(reaction?.participants[1]?.id, saved.guest.id, "restored reaction order");
+  const poll = history.data.messages[1]!.poll;
+  assert(poll?.closedAt, "The restored poll is open");
+  assert.deepEqual(
+    poll.options.map(({ text, voters }) => [text, voters.map((voter) => voter.nickname)]),
+    [
+      ["Da Grasso", []],
+      ["Pizza Hut", ["Guest Two", "Guest One"]],
+    ],
+  );
   const file = await transfer(saved.file, saved.guest.cookie);
   assert(file.bytes.equals(document), "The restored file differs");
-  console.info("PASS: guest identity, committed message, its file and its reactions survived.");
+  console.info(
+    "PASS: guest identity, committed message, its file, its reactions and a poll survived.",
+  );
   if (process.argv.includes("--verify-internal-tls")) verifyInternalTls();
   process.exit(0);
 }
@@ -870,6 +881,30 @@ expect(
   "mark channel read",
 );
 assert.deepEqual(await unreadChannels(secondGuest.cookie), [], "read position");
+const poll = await call<Schemas["Message"]>(`/api/v1/channels/${channel}/polls`, {
+  body: { requestId: randomUUID(), question: "Where?", options: ["Da Grasso", "Pizza Hut"] },
+  cookie: firstGuest.cookie,
+});
+expect(poll.response.status, 200, "poll");
+const pollPath = `/api/v1/channels/${channel}/messages/${poll.data.id}`;
+for (const guest of [secondGuest, firstGuest]) {
+  const voted = await call(`${pollPath}/votes`, {
+    body: { option: 1, active: true },
+    cookie: guest.cookie,
+  });
+  expect(voted.response.status, 200, "vote");
+}
+expect(
+  (await call(`${pollPath}/close`, { body: {}, cookie: firstGuest.cookie })).response.status,
+  200,
+  "close poll",
+);
+const lateVote = await call<Schemas["Error"]>(`${pollPath}/votes`, {
+  body: { option: 0, active: true },
+  cookie: secondGuest.cookie,
+});
+expect(lateVote.response.status, 409, "vote after closing");
+expect(lateVote.data.code, "poll_closed", "vote after closing code");
 expect(
   (await call<Schemas["Me"]>("/api/v1/me", { cookie: firstGuest.cookie })).data.participant.id,
   firstGuest.id,

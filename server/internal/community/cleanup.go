@@ -12,8 +12,8 @@ const (
 )
 
 // RemoveInactiveGuests deletes one batch of guests who cannot return and left nothing
-// behind. Authors, guests with a reaction, banned guests, and guests named by
-// moderation records stay.
+// behind. Authors, guests with a reaction or a vote, banned guests, and guests
+// named by moderation records stay.
 func (s *Store) RemoveInactiveGuests(ctx context.Context) (removed int64, more bool, err error) {
 	tag, err := s.Pool.Exec(ctx, `DELETE FROM participants WHERE id IN (
 		SELECT p.id FROM participants p
@@ -21,6 +21,7 @@ func (s *Store) RemoveInactiveGuests(ctx context.Context) (removed int64, more b
 			AND GREATEST(p.created_at,p.last_ip_observed_at)<now()-$1::interval
 			AND NOT EXISTS(SELECT FROM messages WHERE author_id=p.id)
 			AND NOT EXISTS(SELECT FROM reactions WHERE participant_id=p.id)
+			AND NOT EXISTS(SELECT FROM poll_votes WHERE participant_id=p.id)
 			AND NOT EXISTS(SELECT FROM media_sessions WHERE participant_id=p.id)
 			AND NOT EXISTS(SELECT FROM ip_blocks WHERE participant_id=p.id)
 			AND NOT EXISTS(SELECT FROM moderation_audit WHERE p.id IN (actor_id,target_id))

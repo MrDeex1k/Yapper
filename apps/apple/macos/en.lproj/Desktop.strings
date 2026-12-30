@@ -97,6 +97,7 @@
 "messageRetention" = "Message retention";
 "message_conflict" = "This message has changed. Open it again before editing.";
 "message_gone" = "This message has been deleted or expired.";
+"poll_closed" = "This poll is closed.";
 "micActive" = "Microphone active";
 "microphoneOnJoin" = "Turn on microphone when joining";
 "micMuted" = "Microphone muted";

@@ -93,6 +93,7 @@ export const en = {
   confirmMessageDelete: "Permanently delete the body of this message?",
   messageEdited: "Edited",
   messageGone: "This message has been deleted or expired.",
+  pollClosedError: "This poll is closed.",
   messageRetention: "Message retention",
   retentionDays: "Days to keep messages",
   retentionHint:
@@ -415,6 +416,7 @@ export const pl: Record<keyof typeof en, string> = {
   confirmMessageDelete: "Trwale usunąć treść tej wiadomości?",
   messageEdited: "Edytowano",
   messageGone: "Ta wiadomość została usunięta lub wygasła.",
+  pollClosedError: "Ta ankieta jest zamknięta.",
   messageRetention: "Przechowywanie wiadomości",
   retentionDays: "Dni przechowywania wiadomości",
   retentionHint:

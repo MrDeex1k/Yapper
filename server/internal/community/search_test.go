@@ -58,6 +58,14 @@ func TestSearchFoldsPolishText(t *testing.T) {
 		}
 	}
 }
+func TestSearchFindsPollQuestions(t *testing.T) {
+	s, p, c := searchFixture(t)
+	if _, _, err := s.SendPoll(t.Context(), p.ID, c, uuid.New().String(), "Gdzie na pizzę?", []string{"Restauracja", "Dom"}); err != nil {
+		t.Fatal(err)
+	}
+	searchCount(t, s, "pizz", c, 1)
+	searchCount(t, s, "restauracja", c, 0)
+}
 func TestSearchTreatsWildcardsLiterally(t *testing.T) {
 	s, p, c := searchFixture(t)
 	for _, body := range []string{"100% pewne", "1000 osób", "abc_d", "abcxd", `abc\def`, "abcdef"} {

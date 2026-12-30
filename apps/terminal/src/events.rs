@@ -331,6 +331,12 @@ mod tests {
                         panic!("{kind} became {hint:?}");
                     };
                     assert_eq!(message.message.nickname, "Zażółć");
+                    created += 1;
+                    if created > 1 {
+                        // The second example is a poll.
+                        assert_eq!(message.message.body, "Gdzie na pizzę?");
+                        continue;
+                    }
                     assert_eq!(message.message.revision, 57);
                     let [reaction] = message.message.reactions.as_slice() else {
                         panic!("{kind} has other reactions: {message:?}");
@@ -338,13 +344,12 @@ mod tests {
                     assert_eq!(reaction.emoji, "❤️");
                     assert_eq!(reaction.participants[0].nickname, "Zażółć");
                     assert_eq!(message.previous_revision, 55);
-                    created += 1;
                 }
                 "heartbeat" => assert_eq!(hint, None),
                 _ => assert!(hint.is_some(), "{kind} was ignored"),
             }
         }
-        assert_eq!(created, 1);
+        assert_eq!(created, 2);
     }
 
     #[test]

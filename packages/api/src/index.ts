@@ -34,6 +34,10 @@ export type Attachment = components["schemas"]["Attachment"];
 export type Reaction = components["schemas"]["Reaction"];
 export type ReactionEmoji = components["schemas"]["ReactionEmoji"];
 export type ReactionInput = components["schemas"]["ReactionInput"];
+export type Poll = components["schemas"]["Poll"];
+export type PollOption = components["schemas"]["PollOption"];
+export type PollInput = components["schemas"]["PollInput"];
+export type VoteInput = components["schemas"]["VoteInput"];
 export type AttachmentStorage = components["schemas"]["AttachmentStorage"];
 
 export type SearchRequest = components["schemas"]["SearchRequest"];

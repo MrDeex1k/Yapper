@@ -70,6 +70,7 @@ type CommunityAPI struct {
 	messageLimit                            requestLimit
 	fileLimit                               requestLimit
 	reactionLimit                           requestLimit
+	voteLimit                               requestLimit
 	searchLimit                             requestLimit
 	uploads                                 map[string]*activeUpload // guarded by mu
 	uploadSlots, downloadSlots, searchSlots slots
@@ -163,9 +164,11 @@ func resultError(w http.ResponseWriter, err error) {
 		fail(w, 409, "conflict")
 	case errors.Is(err, community.ErrMessageGone):
 		fail(w, 410, "message_gone")
-	case errors.Is(err, community.ErrInvalidQuery), errors.Is(err, community.ErrInvalidCursor):
+	case errors.Is(err, community.ErrPollClosed):
+		fail(w, 409, "poll_closed")
+	case errors.Is(err, community.ErrInvalidQuery), errors.Is(err, community.ErrInvalidCursor), errors.Is(err, community.ErrNoPoll):
 		fail(w, 400, "invalid_request")
-	case errors.Is(err, community.ErrEmptyMessage):
+	case errors.Is(err, community.ErrEmptyMessage), errors.Is(err, community.ErrPollEdit):
 		fail(w, 400, "invalid_message")
 	case errors.Is(err, community.ErrAttachmentGone), errors.Is(err, objects.ErrMissing):
 		fail(w, 410, "attachment_unavailable")
@@ -403,6 +406,11 @@ func (a *CommunityAPI) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, created, err := a.store.Send(r.Context(), p.participant.ID, id, body.RequestID, body.Body, body.Attachments)
+	a.sendResult(w, m, created, err)
+}
+
+// sendResult announces a new message and answers its author.
+func (a *CommunityAPI) sendResult(w http.ResponseWriter, m community.Message, created *community.CreatedMessage, err error) {
 	if err != nil {
 		resultError(w, err)
 		return

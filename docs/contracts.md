@@ -108,6 +108,18 @@ A transfer has no total limit of 12 seconds like other requests. It ends after 3
 
 An archived channel answers `403 channel_archived`, and a deleted message answers `410 message_gone`. A participant can change 60 reactions per minute, with bursts of 20.
 
+## Polls
+
+A poll is a message. Its question is `body`, and `Message.poll` is absent for every other message.
+
+`POST /channels/{id}/polls` with `{requestId, question, options}` stores a poll and publishes `message.created`. The question has 1 to 200 characters. There are 2 to 10 options of 1 to 80 characters, and they must differ in more than letter case. All of them are single lines. A poll shares the rate limit of messages. A retry with the same request ID, question, and options returns the stored poll, also after votes or closing. Any other payload with that request ID returns `409 conflict`.
+
+`POST /channels/{id}/messages/{message}/votes` with `{option, active}` casts or withdraws one vote of the caller. `option` is the index in `poll.options`. The request names the wanted state, so a retry is safe, and a person can vote for several options. `POST .../close` with `{}` ends the voting. Only the author can do that, and it is final.
+
+`poll.options` keeps the order from the request. Each option has its `text` and `voters`, with the `id` and `nickname` of everyone who chose it in the order of voting. `poll.closedAt` is present once the poll is closed. A vote or closing gives the message a new `revision` and publishes `messages.changed`. It does not change `editedAt`, `bodyRevision`, or unread state. An edit of a poll returns `400 invalid_message`. Deletion and retention remove the poll with its votes.
+
+A vote after closing answers `409 poll_closed`. An unknown option or a message without a poll answers `400 invalid_request`. An archived channel answers `403 channel_archived`, and a deleted poll answers `410 message_gone`. A participant can change 60 votes per minute, with bursts of 20, separately from reactions.
+
 ## Voice switching and recovery
 
 A manual join sends the channel ID to `POST /api/v1/voice/grant`. The service invalidates the old identity and finishes pending LiveKit removals for that participant before returning the new grant. Leave requests with a media identity affect that identity or its still-pending automatic replacement.

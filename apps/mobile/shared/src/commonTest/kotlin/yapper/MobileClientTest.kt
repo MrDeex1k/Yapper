@@ -912,7 +912,7 @@ class MobileClientTest {
             notify(Event(1, "ready"))
             for (event in events) notify(event)
         }
-        val example = wire.decodeFromString<List<Event>>(EVENT_EXAMPLES).single { it.type == "message.created" }
+        val example = wire.decodeFromString<List<Event>>(EVENT_EXAMPLES).first { it.type == "message.created" }
         fun announce(id: String, revision: Long, previous: Long) = events.trySend(
             example.copy(payload = JsonObject(example.payload.orEmpty() + buildJsonObject {
                 put("id", id)
