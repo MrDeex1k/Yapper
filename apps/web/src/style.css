@@ -824,6 +824,176 @@ h1 {
 .reaction-list li > :last-child {
   min-width: 0;
 }
+.message-poll {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  max-width: 480px;
+  margin: 4px 0 8px;
+  padding: 0;
+  border: 0;
+}
+.poll-note,
+.poll-totals {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.poll-options {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.poll-option {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 10px;
+  row-gap: 6px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 14px;
+  line-height: 1.4;
+}
+label.poll-option {
+  cursor: pointer;
+}
+label.poll-option:hover {
+  background: var(--hover);
+}
+.poll-option:has(:checked, .poll-own > svg) {
+  border-color: var(--accent);
+}
+.poll-option:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.poll-option input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0;
+  outline: 0;
+  accent-color: var(--accent);
+}
+.poll-text {
+  overflow-wrap: anywhere;
+}
+.poll-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.poll-option progress,
+.poll-option small {
+  grid-column: 2 / -1;
+}
+.poll-option small {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.poll-option progress {
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  background: var(--selected);
+}
+.poll-option progress::-webkit-progress-bar {
+  background: var(--selected);
+}
+.poll-option progress::-webkit-progress-value {
+  background: var(--accent);
+}
+.poll-option progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.poll-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-height: 32px;
+}
+.poll-voters {
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: 50dvh;
+  padding: 12px;
+  overflow: auto;
+}
+.poll-voters ul {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.poll-voters li {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.poll-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  z-index: 60;
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  overflow: auto;
+  transform: translate(-50%, -50%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.poll-dialog h2 {
+  margin: 0 0 16px;
+  font-size: 18px;
+}
+.poll-form {
+  display: grid;
+  gap: 16px;
+}
+.poll-form ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.poll-form li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.poll-form li .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+.poll-question {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.poll-form .ui-input {
+  font-size: 16px;
+}
+.poll-form > .ui-button {
+  justify-self: start;
+}
+.poll-form .error-message {
+  margin: 0;
+}
+.poll-form .panel-actions {
+  justify-content: flex-end;
+}
 @media (hover: hover) and (pointer: fine) {
   .message-tools .ui-button {
     width: 32px;

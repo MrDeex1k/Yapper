@@ -781,6 +781,81 @@ test("adds, shows and withdraws reactions, and keeps them in an archived channel
   }
 });
 
+test("creates a poll, counts votes of two people and closes it", async ({ page, browser }) => {
+  await openOwner(page);
+  const code = await inviteGuests(page, 1);
+  const guest = await browser.newContext({
+    baseURL: new URL(page.url()).origin,
+    locale: "en-US",
+  });
+  try {
+    const reader = await guest.newPage();
+    const nickname = unique("Voter");
+    await join(reader, nickname, code);
+    await reader.setViewportSize({ width: 390, height: 800 });
+    const composer = page.getByRole("textbox", { name: en.messagePlaceholder });
+    const draft = unique("Unsent");
+    await composer.fill(draft);
+
+    // The whole form works from the keyboard.
+    const question = unique("Where?");
+    const long = "x".repeat(80);
+    await page.getByRole("button", { name: en.createPoll }).press("Enter");
+    const form = page.getByRole("dialog", { name: en.createPoll });
+    await expect(form.getByRole("textbox", { name: en.pollQuestion })).toBeFocused();
+    await page.keyboard.type(question);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(long);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Home");
+    await page.keyboard.press("Enter");
+    await expect(form.getByRole("textbox", { name: `${en.pollOption} 3` })).toBeFocused();
+    await page.keyboard.type("Nowhere");
+    await form.getByRole("button", { name: en.sendPoll }).press("Enter");
+    await expect(form).toBeHidden();
+    await expect(composer).toHaveValue(draft);
+
+    const [ownerPoll, readerPoll] = [page, reader].map((person) =>
+      person.getByRole("group", { name: question }),
+    ) as [Locator, Locator];
+    const option = (poll: Locator, text: string, votes: number) =>
+      poll.getByRole("checkbox", { name: `${text}, ${en.pollVotes}: ${votes}` });
+    await option(readerPoll, long, 0).click();
+    await expect(option(readerPoll, long, 1)).toBeChecked();
+    await option(readerPoll, "Home", 0).click();
+    await expect(option(ownerPoll, "Home", 1)).not.toBeChecked();
+    await expect(ownerPoll).toContainText(nickname);
+    await option(ownerPoll, "Home", 1).press("Space");
+    await expect(option(readerPoll, "Home", 2)).toBeChecked();
+    await expect(readerPoll).toContainText(`${en.pollVotes}: 3 · ${en.pollVoters}: 2`);
+    await option(readerPoll, long, 1).click();
+    await expect(option(ownerPoll, long, 0)).toBeVisible();
+    expect(
+      await reader.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      ),
+    ).toBe(true);
+
+    await reader.reload();
+    await expect(option(readerPoll, "Home", 2)).toBeChecked();
+    await readerPoll.getByRole("button", { name: en.showVotes }).click();
+    await expect(reader.getByRole("dialog", { name: en.pollVotes })).toContainText(nickname);
+
+    const ownerRow = page.getByRole("article").filter({ hasText: question });
+    await ownerRow.getByRole("button", { name: en.messageActions }).click();
+    await expect(page.getByRole("menuitem", { name: en.editMessage })).toBeHidden();
+    await page.getByRole("menuitem", { name: en.closePoll }).click();
+    await expect(ownerRow.getByText(en.confirmClosePoll)).toBeVisible();
+    await ownerRow.locator("form").getByRole("button", { name: en.closePoll }).click();
+    await expect(readerPoll.getByText(en.pollClosed)).toBeVisible();
+    await expect(readerPoll.getByRole("checkbox")).toHaveCount(0);
+    await expect(ownerPoll).toContainText(`${en.pollVotes}: 2 · ${en.pollVoters}: 2`);
+    await composer.fill("");
+  } finally {
+    await guest.close();
+  }
+});
+
 test("turns uploads off and on again with the space for files", async ({ page }) => {
   await openOwner(page);
   await openTool(page, en.admissionSettings);

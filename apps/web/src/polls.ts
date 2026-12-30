@@ -1,0 +1,23 @@
+import type { Poll, PollOption } from "@yapper/api";
+
+export const minOptions = 2;
+export const maxOptions = 10;
+export const maxQuestionLength = 200;
+export const maxOptionLength = 80;
+/** An option stays short; the list of votes names everyone. */
+const shownNames = 3;
+
+export function pollTotals(poll: Poll) {
+  const voters = poll.options.flatMap((option) => option.voters.map((voter) => voter.id));
+  return { votes: voters.length, people: new Set(voters).size };
+}
+
+export function voterNames(voters: PollOption["voters"]) {
+  const rest = voters.length - shownNames;
+  const names = voters.slice(0, shownNames).map((voter) => voter.nickname);
+  return names.join(", ") + (rest > 0 ? `, +${rest}` : "");
+}
+
+export function hasDuplicate(options: string[]) {
+  return new Set(options.map((option) => option.toLowerCase())).size < options.length;
+}

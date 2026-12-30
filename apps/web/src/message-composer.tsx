@@ -14,6 +14,7 @@ import { api, APIError } from "./api";
 import { fileSize } from "./attachments";
 import { canRetryUpload, type DraftFile, type Drafts } from "./drafts";
 import { errorText } from "./errors";
+import { PollForm } from "./poll-form";
 
 function sameFiles(a: string[] = [], b: string[] = []) {
   return a.length === b.length && a.every((id, index) => id === b[index]);
@@ -171,6 +172,12 @@ export function MessageComposer({
         >
           <Paperclip size={19} aria-hidden="true" />
         </Button>
+        <PollForm
+          channelId={channelId}
+          locale={locale}
+          disabled={disabled || sending}
+          onSent={onSent}
+        />
         <textarea
           ref={input}
           aria-label={t.messagePlaceholder}
