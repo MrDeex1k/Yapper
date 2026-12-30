@@ -58,6 +58,39 @@ class MobileContractTest {
     }
 
     @Test
+    fun aPollCountsVotesAndPeople() {
+        val text = """{"id":"m","authorId":"a","nickname":"Ala","body":"Where?","sequence":1,"revision":2,"bodyRevision":0"""
+        assertEquals(null, wire.decodeFromString<Message>("$text}").poll)
+        val voters = listOf("Ala", "Olek", "Iga", "Jan").joinToString { """{"id":"$it","nickname":"$it"}""" }
+        val poll = wire.decodeFromString<Message>("""$text,"poll":{"options":[{"text":"Here","voters":[$voters]},""" +
+            """{"text":"There","voters":[{"id":"Ala","nickname":"Ala"}]}]}}""").poll!!
+        assertEquals(null, poll.closedAt)
+        assertEquals(5, poll.votes)
+        assertEquals(4, poll.people)
+        assertTrue(poll.options[1].includes("Ala"))
+        assertFalse(poll.options[1].includes("Olek"))
+        assertEquals("Ala, Olek, Iga, +1", poll.options[0].who(3))
+        assertEquals("Ala, Olek, Iga, Jan", poll.options[0].who())
+    }
+
+    @Test
+    fun onlyACompletePollCanBeSent() {
+        fun options(count: Int) = List(count) { "$it" }
+        assertEquals("invalid_message", pollProblem("Where?", options(1)))
+        assertEquals(null, pollProblem("Where?", options(2)))
+        assertEquals(null, pollProblem("Where?", options(10)))
+        assertEquals("invalid_message", pollProblem("Where?", options(11)))
+        assertEquals(null, pollProblem("Where?", options(2) + "  "), "an empty option is skipped")
+        assertEquals("invalid_message", pollProblem(" ", options(2)))
+        assertEquals(null, pollProblem("😀".repeat(200), options(2)))
+        assertEquals("invalid_message", pollProblem("😀".repeat(201), options(2)))
+        assertEquals(null, pollProblem("Where?", listOf("😀".repeat(80), "b")))
+        assertEquals("invalid_message", pollProblem("Where?", listOf("😀".repeat(81), "b")))
+        assertEquals("invalid_message", pollProblem("Two\nlines", options(2)))
+        assertEquals("pollDuplicate", pollProblem("", listOf("Łódź", " łódŹ ")))
+    }
+
+    @Test
     fun messageLimitCountsUnicodeCodePoints() {
         assertTrue(validMessage("😀".repeat(2000)))
         assertFalse(validMessage("😀".repeat(2001)))

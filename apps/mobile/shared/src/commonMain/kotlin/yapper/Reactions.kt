@@ -11,10 +11,7 @@ data class Reactor(val id: String, val nickname: String)
 data class Reaction(val emoji: String, val participants: List<Reactor>) {
     fun includes(participantId: String): Boolean = participants.any { it.id == participantId }
 
-    fun who(limit: Int = Int.MAX_VALUE): String {
-        val rest = participants.size - limit
-        return participants.take(limit).joinToString { it.nickname } + if (rest > 0) ", +$rest" else ""
-    }
+    fun who(limit: Int = Int.MAX_VALUE): String = listNames(participants.map { it.nickname }, limit)
 }
 
 @Serializable

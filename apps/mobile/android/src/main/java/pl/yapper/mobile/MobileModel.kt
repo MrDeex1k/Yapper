@@ -141,6 +141,8 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
     internal var accountDialog by mutableStateOf<AccountDialog?>(null)
     internal var messageEdit by mutableStateOf<MessageEdit?>(null)
         private set
+    internal var pollDraft by mutableStateOf<PollDraft?>(null)
+        private set
     var audioDevices by mutableStateOf<List<AudioDevice>>(emptyList())
         private set
     var audioOutput by mutableStateOf<AudioDevice?>(null)
@@ -296,6 +298,13 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
     }
 
     internal fun closeMessageEdit() { messageEdit = null }
+
+    internal fun openPollForm() {
+        client.dismissError()
+        pollDraft = state.channel?.let { PollDraft(it.id) }
+    }
+
+    internal fun closePollForm() { pollDraft = null }
 
     fun changeLanguage() {
         locale = if (locale == "pl") "en" else "pl"

@@ -26,6 +26,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -980,6 +981,117 @@ class MobileClientTest {
     }
 
     @Test
+    fun aTapChangesTheVoteOnceUntilTheServerAnswers() = runTest {
+        val backend = Fixture()
+        val answer = CompletableDeferred<Unit>()
+        var changes = """{"changes":[]}"""
+        fun message(revision: Int, voters: String, closed: String = "") =
+            """{"id":"m1","authorId":"user-1","nickname":"Friend","body":"Where?","sequence":1,"revision":$revision,"bodyRevision":0,""" +
+                """"poll":{$closed"options":[{"text":"Here","voters":[$voters]},{"text":"There","voters":[]}]}}"""
+        backend.intercept = { path ->
+            if (path.endsWith("/votes")) answer.await()
+            when {
+                "/timeline?" in path -> Reply("""{"messages":[${message(1, "")}],"before":0,"revision":1}""")
+                "/messages/changes?after=" in path -> Reply(changes)
+                else -> null
+            }
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        fun sent(option: Int, active: Boolean) = "/api/v1/channels/general/messages/m1/votes {\"option\":$option,\"active\":$active}"
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            val shown = client.state.messages!!.single()
+            client.toggleVote(shown, 0)
+            client.toggleVote(shown, 0)
+            client.toggleVote(shown, 1)
+            client.toggleVote(shown, 2)
+            runCurrent()
+            assertFalse(client.state.busy, "a vote does not block other actions")
+            changes = """{"changes":[{"id":"m1","revision":2,"message":${message(2, """{"id":"user-1","nickname":"Friend"}""")}}]}"""
+            answer.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(sent(0, true), sent(1, true)), backend.votes)
+            client.toggleVote(client.state.messages!!.single(), 1)
+            runCurrent()
+            assertEquals(2, backend.votes.size, "the second tap of a pair changes nothing, even after the answer")
+            advanceTimeBy(500)
+            // The view can still hold the message from before the change.
+            client.toggleVote(shown, 0)
+            runCurrent()
+            assertEquals(sent(0, false), backend.votes.last())
+            changes = """{"changes":[{"id":"m1","revision":3,"message":${message(3, "", """"closedAt":"2026-12-30T12:00:00Z",""")}}]}"""
+            client.closePoll(shown)
+            runCurrent()
+            client.toggleVote(shown, 1)
+            runCurrent()
+            assertEquals(3, backend.votes.size, "a closed poll takes no votes")
+            assertEquals(listOf("/api/v1/channels/general/messages/m1/close {}"), backend.closes)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun theSamePollKeepsItsRequestAfterALostAnswer() = runTest {
+        val backend = Fixture()
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val results = mutableListOf<Boolean>()
+        fun id(index: Int) = backend.polls[index].getValue("requestId").jsonPrimitive.content
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.saveDraft("general", "unsent text")
+            client.sendPoll(" Where? ", listOf(" Here ", "", "There")) { results += it }
+            runCurrent()
+            assertEquals(listOf(false), results)
+            assertNotNull(client.state.error)
+            assertFalse(client.state.sending)
+            client.sendPoll("Where?", listOf("Here", "There")) { results += it }
+            runCurrent()
+            assertEquals(listOf(false, true), results)
+            assertNull(client.state.error)
+            assertEquals(id(0), id(1))
+            assertEquals("Where?", backend.polls[0].getValue("question").jsonPrimitive.content)
+            assertEquals("""["Here","There"]""", backend.polls[0].getValue("options").toString())
+            client.sendPoll("Where?", listOf("Here", "There")) { results += it }
+            runCurrent()
+            assertNotEquals(id(1), id(2), "a confirmed poll is over")
+            client.sendPoll("Where?", listOf("Here", "here")) { results += it }
+            runCurrent()
+            assertEquals(3, backend.polls.size)
+            assertEquals("pollDuplicate", client.state.error)
+            assertEquals("unsent text", client.draft("general"))
+            assertTrue(backend.sends.isEmpty())
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun aPollSentFromAnOldWindowReturnsToTheNewestMessages() = runTest {
+        val backend = Fixture()
+        fun message(sequence: Int) = """{"id":"m$sequence","authorId":"user-2","nickname":"Other","body":"Hello",""" +
+            """"sequence":$sequence,"revision":$sequence,"bodyRevision":0}"""
+        backend.intercept = { path ->
+            when {
+                "around=" in path -> Reply("""{"messages":[${message(20)}],"before":20,"after":20,"revision":100}""")
+                "/timeline?" in path -> Reply("""{"messages":[${message(100)}],"before":0,"revision":100}""")
+                path.endsWith("/polls") -> Reply(message(101))
+                else -> null
+            }
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.openMessage("general", 20)
+            runCurrent()
+            assertTrue(client.state.openedWindow)
+            client.sendPoll("Where?", listOf("Here", "There")) {}
+            runCurrent()
+            assertFalse(client.state.openedWindow)
+            assertEquals("m101", client.state.messages?.last()?.id)
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun messagesInOtherChannelsStayMarkedUntilTheyAreOpened() = runTest {
         val backend = TwoChannels()
         val events = EventQueue<Event>(EventQueue.UNLIMITED)
@@ -1423,6 +1535,9 @@ class MobileClientTest {
         val deltaStarted = CompletableDeferred<Unit>()
         val sends = mutableListOf<String>()
         val reactions = mutableListOf<String>()
+        val polls = mutableListOf<JsonObject>()
+        val votes = mutableListOf<String>()
+        val closes = mutableListOf<String>()
         var onEvents: suspend (suspend (Event) -> Unit) -> Unit = { notify ->
             notify(Event(1, "ready"))
             awaitCancellation()
@@ -1466,6 +1581,19 @@ class MobileClientTest {
             }
             path.endsWith("/reactions") -> {
                 reactions += "$path $payload"
+                Reply("""{"saved":true}""")
+            }
+            path.endsWith("/polls") -> {
+                polls += payload!!.jsonObject
+                if (polls.size == 1) error("Response lost after commit")
+                Reply("{}")
+            }
+            path.endsWith("/votes") -> {
+                votes += "$path $payload"
+                Reply("""{"saved":true}""")
+            }
+            path.endsWith("/close") -> {
+                closes += "$path $payload"
                 Reply("""{"saved":true}""")
             }
             else -> error("Unexpected request path $path")

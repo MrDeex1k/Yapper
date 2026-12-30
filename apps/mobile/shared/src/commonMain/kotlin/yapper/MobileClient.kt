@@ -102,6 +102,9 @@ class MobileClient internal constructor(
     private val pendingSends = PendingSends(store)
     /** Reactions on their way, as the message with the emoji. */
     private val changingReactions = mutableSetOf<Pair<String, String>>()
+    /** Votes on their way, as the message with the option. */
+    private val changingVotes = mutableSetOf<Pair<String, Int>>()
+    private var lastVote: Pair<Pair<String, Int>, Long>? = null
 
     var state = MobileState(savedServers = readServers())
         private set
@@ -975,16 +978,49 @@ class MobileClient internal constructor(
             pendingSends.acknowledge(key)
             if (drafts[draft]?.trim() == trimmed) drafts.remove(draft)
             fileDrafts.sent(draft, ids)
-            if (state.channel?.id == channel.id && (opened != null || state.targetSequence != null)) backToNewest()
-            val live = histories[channel.id] ?: target
-            val sent = runCatching { wire.decodeFromString<Message>(reply) }.getOrNull()
-            if (sent != null) {
-                live.add(sent)
-                publish(live)
+            showSent(reply, target)
+            completion(true)
+        }
+    }
+
+    /** Shows the message that the server has just stored, among the newest ones. */
+    private fun showSent(reply: String, target: History) {
+        if (state.channel?.id == target.channelId && (opened != null || state.targetSequence != null)) backToNewest()
+        val live = histories[target.channelId] ?: target
+        val sent = runCatching { wire.decodeFromString<Message>(reply) }.getOrNull()
+        if (sent != null) {
+            live.add(sent)
+            publish(live)
+        }
+        // The event connection announces the message too and reads the changes before it.
+        if (live === history && (sent == null || !state.connected)) syncChat()
+    }
+
+    /** Leaves the channel's draft unchanged. After a failure, the same poll repeats its request. */
+    fun sendPoll(question: String, options: List<String>, completion: (Boolean) -> Unit) {
+        if (state.sending || state.connectionProblem != null) return
+        val current = history ?: return
+        val channel = state.channel?.takeIf { it.id == current.channelId && !it.archived } ?: return
+        val participant = state.membership?.participant ?: return
+        val key = "poll:${state.origin}:${participant.id}:${channel.id}"
+        val asked = question.trim()
+        val answers = filledOptions(options)
+        perform({ copy(sending = it) }) {
+            try {
+                pollProblem(asked, answers)?.let { throw ServerError(it) }
+                val id = pendingSends.prepare(key, asked, answers)
+                val reply = request("/api/v1/channels/${channel.id}/polls", buildJsonObject {
+                    put("requestId", id)
+                    put("question", asked)
+                    putJsonArray("options") { answers.forEach { add(it) } }
+                })
+                pendingSends.acknowledge(key)
+                showSent(reply, current)
+            } catch (failure: Exception) {
+                if (failure !is CancellationException) completion(false)
+                throw failure
             }
             completion(true)
-            // The event connection announces the message too and reads the changes before it.
-            if (target === history && (sent == null || !state.connected)) syncChat()
         }
     }
 
@@ -1030,6 +1066,40 @@ class MobileClient internal constructor(
                 syncChat()
             }
         }
+    }
+
+    /** Votes for the option or takes the vote back. A repeated tap waits for the first one. */
+    fun toggleVote(message: Message, option: Int) {
+        val channel = state.channel?.takeIf { !it.archived } ?: return
+        val self = state.membership?.participant?.id ?: return
+        if (state.connectionProblem != null) return
+        val poll = (state.messages?.find { it.id == message.id } ?: message).poll?.takeIf { it.closedAt == null } ?: return
+        val active = !(poll.options.getOrNull(option) ?: return).includes(self)
+        val change = message.id to option
+        // The answer of a fast server arrives between the two taps of a double tap.
+        val started = now()
+        if (lastVote?.let { (last, at) -> last == change && started - at in 0..<DOUBLE_TAP_TIME } == true) return
+        if (!changingVotes.add(change)) return
+        lastVote = change to started
+        perform({ this }) {
+            try {
+                request("/api/v1/channels/${channel.id}/messages/${message.id}/votes", buildJsonObject {
+                    put("option", option)
+                    put("active", active)
+                })
+            } finally {
+                changingVotes.remove(change)
+                // A failure can mean that the shown poll is out of date.
+                syncChat()
+            }
+        }
+    }
+
+    fun closePoll(message: Message) = action {
+        if (state.connectionProblem != null) return@action
+        val channel = state.channel ?: return@action
+        request("/api/v1/channels/${channel.id}/messages/${message.id}/close", buildJsonObject {})
+        syncChat()
     }
 
     internal fun staffRequest(path: String, payload: String?, method: String,

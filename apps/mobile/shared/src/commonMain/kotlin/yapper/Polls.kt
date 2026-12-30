@@ -1,0 +1,52 @@
+package yapper
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Voter(val id: String, val nickname: String)
+
+/** One answer of a poll, with everyone who chose it, in the order of their choice. */
+@Serializable
+data class PollOption(val text: String, val voters: List<Voter>) {
+    fun includes(participantId: String): Boolean = voters.any { it.id == participantId }
+
+    fun who(limit: Int = Int.MAX_VALUE): String = listNames(voters.map { it.nickname }, limit)
+}
+
+/** The answers to the question in the text of a message. */
+@Serializable
+data class Poll(val closedAt: String? = null, val options: List<PollOption>) {
+    val votes: Int get() = options.sumOf { it.voters.size }
+    val people: Int get() = options.flatMap { it.voters }.distinctBy { it.id }.size
+}
+
+const val MIN_POLL_OPTIONS = 2
+const val MAX_POLL_OPTIONS = 10
+const val MAX_POLL_QUESTION = 200
+const val MAX_POLL_OPTION = 80
+
+/** An option stays short; the list of votes names everyone. */
+const val SHOWN_VOTERS = 3
+
+/** The second tap of a pair is not a change of mind, even if the first vote is already saved. */
+internal const val DOUBLE_TAP_TIME = 500L
+
+internal fun listNames(names: List<String>, limit: Int): String {
+    val rest = names.size - limit
+    return names.take(limit).joinToString() + if (rest > 0) ", +$rest" else ""
+}
+
+/** The options as they are sent. Fields left empty do not count. */
+internal fun filledOptions(options: List<String>): List<String> = options.map { it.trim() }.filter { it.isNotEmpty() }
+
+/** Returns the key of the text that says why the poll cannot be sent, or null when it can. */
+fun pollProblem(question: String, options: List<String>): String? {
+    val filled = filledOptions(options)
+    if (filled.distinctBy { it.lowercase() }.size < filled.size) return "pollDuplicate"
+    val valid = isLine(question, MAX_POLL_QUESTION) && filled.size in MIN_POLL_OPTIONS..MAX_POLL_OPTIONS &&
+        filled.all { isLine(it, MAX_POLL_OPTION) }
+    return if (valid) null else "invalid_message"
+}
+
+private fun isLine(text: String, limit: Int): Boolean =
+    messageLength(text) in 1..limit && text.trim().none { it.isISOControl() }

@@ -586,6 +586,9 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     val draft = model.draft
     var delete by remember(channel?.id) { mutableStateOf<Message?>(null) }
     var reacting by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
+    var votes by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
+    var closing by remember(channel?.id) { mutableStateOf<Message?>(null) }
+    val pollDraft = model.pollDraft?.takeIf { it.channelId == channel?.id }
     val messages = state.messages
     var previousLatest by remember(list) { mutableLongStateOf(0L) }
     SideEffect {
@@ -670,7 +673,9 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         saver.launch(file)
     }
     var enlarged by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
-    SideEffect { model.messageOverlayOpen = delete != null || reacting != null || enlarged != null }
+    SideEffect {
+        model.messageOverlayOpen = delete != null || reacting != null || enlarged != null || votes != null || closing != null || pollDraft != null
+    }
     DisposableEffect(model) { onDispose { model.messageOverlayOpen = false } }
     val received = remember(model) { FileReceiver(model::addFiles) }
     val maySend = canSend(draft, state.files) && !state.sending && state.connectionProblem == null
@@ -754,6 +759,13 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                     .semantics { onLongClick(actionsLabel) { actionsOpen = true; true } },
                                     color = Foreground, fontSize = 15.sp)
                                 if (grouped && message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
+                                message.poll?.let { poll ->
+                                    MessagePoll(poll, me?.id, readOnly = channel.archived, enabled = state.connectionProblem == null,
+                                        toggle = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                            model.client.toggleVote(message, it)
+                                        }, showVotes = { votes = message.id })
+                                }
                                 message.attachments.forEach { file ->
                                     MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })
                                 }
@@ -781,7 +793,13 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                             actionsOpen = false
                                             copyMessage(message)
                                         })
-                                    if (own && !channel.archived) DropdownMenuItem(enabled = actionsAllowed,
+                                    if (own && !channel.archived && message.poll?.let { it.closedAt == null } == true) DropdownMenuItem(
+                                        enabled = actionsAllowed, leadingIcon = { Glyph(R.drawable.yapper_chart_bar) },
+                                        text = { Text(copy("closePoll")) }, onClick = {
+                                            actionsOpen = false
+                                            closing = message
+                                        })
+                                    if (own && !channel.archived && message.poll == null) DropdownMenuItem(enabled = actionsAllowed,
                                         leadingIcon = { Glyph(R.drawable.yapper_pencil) }, text = { Text(copy("editMessage")) }, onClick = {
                                             actionsOpen = false
                                             model.openMessageEdit(message)
@@ -818,6 +836,9 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                 IconButton(enabled = state.connectionProblem == null, onClick = { picker.launch(arrayOf("*/*")) }) {
                     Glyph(R.drawable.yapper_paperclip, label = copy("addFiles"))
                 }
+                IconButton(enabled = state.connectionProblem == null, onClick = model::openPollForm) {
+                    Glyph(R.drawable.yapper_chart_bar, label = copy("createPoll"))
+                }
                 OutlinedTextField(model.draftField, placeholder = { Text(copy("messagePlaceholder")) },
                     enabled = state.connectionProblem == null, lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                     // For a connected keyboard. Enter alone starts a new line.
@@ -838,6 +859,16 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     messages?.find { it.id == reacting }?.let { message ->
         ReactionSheet(message, me?.id, readOnly = channel?.archived != false, enabled = state.connectionProblem == null,
             toggle = { model.client.toggleReaction(message, it) }, close = { reacting = null })
+    }
+    messages?.find { it.id == votes }?.poll?.let { VotesSheet(it) { votes = null } }
+    pollDraft?.let { PollForm(model, it) { list.requestScrollToItem(0) } }
+    closing?.let { message ->
+        AlertDialog(onDismissRequest = { closing = null }, title = { Text(copy("closePoll")) },
+            text = { Text(copy("confirmClosePoll")) },
+            confirmButton = { TextButton(enabled = actionsAllowed, onClick = { model.client.closePoll(message); closing = null }) {
+                Text(copy("closePoll"), color = Danger)
+            } },
+            dismissButton = { TextButton(onClick = { closing = null }) { Text(copy("cancel")) } })
     }
     model.messageEdit?.let { edit ->
         AlertDialog(onDismissRequest = model::closeMessageEdit, title = { Text(copy("editMessage")) },
