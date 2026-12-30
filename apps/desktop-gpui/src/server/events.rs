@@ -302,10 +302,19 @@ mod tests {
                     assert_eq!(message.message.nickname, "Zażółć");
                     created += 1;
                     if created > 1 {
-                        // The second example is a poll.
                         assert_eq!(message.message.body, "Gdzie na pizzę?");
+                        let poll = message.message.poll.expect("the second example is a poll");
+                        assert!(poll.closed_at.is_some());
+                        let [first, second] = poll.options.as_slice() else {
+                            panic!("the example has two options");
+                        };
+                        assert_eq!(first.text, "Da Grasso");
+                        assert_eq!(first.voters[0].nickname, "Zażółć");
+                        assert_eq!(second.text, "W domu");
+                        assert!(second.voters.is_empty());
                         continue;
                     }
+                    assert_eq!(message.message.poll, None);
                     assert_eq!(message.message.revision, 57);
                     assert_eq!(message.previous_revision, 55);
                     let [reaction] = message.message.reactions.as_slice() else {

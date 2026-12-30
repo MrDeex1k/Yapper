@@ -75,7 +75,7 @@ impl Yapper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.search_key(event, window, cx) {
+        if self.search_key(event, window, cx) || self.poll_form_key(event, window, cx) {
             cx.stop_propagation();
             window.prevent_default();
             return;
@@ -96,6 +96,10 @@ impl Yapper {
             || window.has_active_dialog(cx)
             || self.message_input.focus_handle(cx).is_focused(window)
             || self.search.open
+            || self
+                .chat
+                .as_ref()
+                .is_some_and(|chat| chat.poll_form.is_some())
             || self.staff_search.focus_handle(cx).is_focused(window)
         {
             return;

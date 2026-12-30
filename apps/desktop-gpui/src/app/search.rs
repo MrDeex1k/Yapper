@@ -119,7 +119,9 @@ impl Yapper {
         let blocked = self.channels_open
             || self.roles.is_some()
             || self.chat.as_ref().is_some_and(|chat| {
-                chat.reaction_picker.is_some() || chat.delete_confirmation.is_some()
+                chat.reaction_picker.is_some()
+                    || chat.confirmation.is_some()
+                    || chat.poll_form.is_some()
             })
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx);

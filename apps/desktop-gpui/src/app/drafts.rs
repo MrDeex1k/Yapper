@@ -249,7 +249,7 @@ impl Yapper {
         }
     }
 
-    fn chat_mut(&mut self, generation: Uuid) -> Option<&mut Chat> {
+    pub(super) fn chat_mut(&mut self, generation: Uuid) -> Option<&mut Chat> {
         self.chat
             .iter_mut()
             .chain(self.inactive_chats.values_mut())

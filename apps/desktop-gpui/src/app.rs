@@ -33,6 +33,7 @@ mod events;
 mod file_storage;
 mod global_key;
 mod placement;
+mod polls;
 mod preferences;
 mod push_to_talk;
 mod reactions;
@@ -268,6 +269,8 @@ impl Yapper {
         cx.on_focus_lost(window, |app, window, cx| {
             if app.search.open {
                 window.focus(&gpui::Focusable::focus_handle(&app.search_input, cx), cx);
+            } else if let Some(form) = app.chat.as_ref().and_then(|chat| chat.poll_form.as_ref()) {
+                window.focus(&form.first_field(cx), cx);
             } else {
                 window.focus(&app.workspace_focus, cx);
             }

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     copy::Language,
-    server::{Message, Reaction, ReactionChange},
+    server::{Message, Person, Reaction, ReactionChange},
 };
 use gpui::prelude::*;
 use gpui::{Anchor, AnyElement, Context, Div, SharedString, div, px, rgb, rgba};
@@ -75,15 +75,15 @@ fn name(emoji: &str, language: Language) -> &str {
         })
 }
 
-fn names(reaction: &Reaction, limit: usize) -> String {
-    let mut names: Vec<_> = reaction
-        .participants
+/// Lists people up to the limit, and then only their number.
+pub(super) fn names(people: &[Person], limit: usize) -> String {
+    let mut names: Vec<_> = people
         .iter()
         .take(limit)
         .map(|person| person.nickname.as_str())
         .collect();
-    let rest = format!("+{}", reaction.participants.len() - names.len());
-    if names.len() < reaction.participants.len() {
+    let rest = format!("+{}", people.len() - names.len());
+    if names.len() < people.len() {
         names.push(&rest);
     }
     names.join(", ")
@@ -140,7 +140,7 @@ impl Yapper {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = SharedString::from(format!("reaction-{}-{}", message.id, reaction.emoji));
-        let people = SharedString::from(names(reaction, TOOLTIP_NAMES));
+        let people = SharedString::from(names(&reaction.participants, TOOLTIP_NAMES));
         let label = format!("{}: {people}", name(&reaction.emoji, self.language));
         let content = div()
             .flex()
@@ -374,7 +374,7 @@ impl Yapper {
                             .min_w(px(0.))
                             .text_size(text_length(13.))
                             .line_height(text_length(20.))
-                            .child(names(reaction, usize::MAX)),
+                            .child(names(&reaction.participants, usize::MAX)),
                     )
             }))
     }
@@ -396,14 +396,13 @@ fn choice_button(id: &'static str, label: &'static str, cx: &Context<Yapper>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::Reactor;
 
     fn reaction(emoji: &str, people: &[&str]) -> Reaction {
         Reaction {
             emoji: emoji.to_owned(),
             participants: people
                 .iter()
-                .map(|name| Reactor {
+                .map(|name| Person {
                     id: format!("id-{name}"),
                     nickname: (*name).to_owned(),
                 })
@@ -427,10 +426,10 @@ mod tests {
 
     #[test]
     fn a_long_list_of_people_is_cut() {
-        let reaction = reaction("👍", &["Ada", "Jan", "Ola"]);
-        assert_eq!(names(&reaction, 2), "Ada, Jan, +1");
-        assert_eq!(names(&reaction, 3), "Ada, Jan, Ola");
-        assert_eq!(names(&reaction, usize::MAX), "Ada, Jan, Ola");
+        let people = reaction("👍", &["Ada", "Jan", "Ola"]).participants;
+        assert_eq!(names(&people, 2), "Ada, Jan, +1");
+        assert_eq!(names(&people, 3), "Ada, Jan, Ola");
+        assert_eq!(names(&people, usize::MAX), "Ada, Jan, Ola");
     }
 
     #[test]
@@ -445,6 +444,7 @@ mod tests {
             body: "text".to_owned(),
             attachments: Vec::new(),
             reactions: vec![reaction("👍", &["Ada", "Jan"])],
+            poll: None,
             created_at: None,
         };
         assert_eq!(
