@@ -1,4 +1,5 @@
 "access_denied" = "Odmowa dostępu.";
+"addPollOption" = "Dodaj opcję";
 "addReaction" = "Dodaj reakcję";
 "admissionSettings" = "Ustawienia społeczności";
 "archiveChannel" = "Archiwizuj kanał";
@@ -27,6 +28,8 @@
 "channels" = "Kanały";
 "chooseServer" = "Gdzie są Twoi znajomi?";
 "closeAdmission" = "Wymagaj zaproszeń";
+"closePoll" = "Zamknij ankietę";
+"confirmClosePoll" = "Nikt nie będzie mógł zagłosować ani zmienić głosu. Tego nie można cofnąć.";
 "confirmMessageDelete" = "Trwale usunąć treść tej wiadomości?";
 "conflict" = "Ta operacja jest sprzeczna z bieżącym stanem serwera.";
 "connectServer" = "Połącz z serwerem";
@@ -35,7 +38,18 @@
 "copied" = "Skopiowano";
 "copy" = "Kopiuj";
 "create" = "Utwórz";
+"createPoll" = "Utwórz ankietę";
 "currentServer" = "Bieżący serwer";
+"pollClosed" = "Ankieta zamknięta";
+"pollDuplicate" = "Dwie opcje są takie same.";
+"pollHint" = "Możesz wybrać kilka odpowiedzi.";
+"pollOption" = "Opcja";
+"pollQuestion" = "Pytanie";
+"pollVoters" = "Osoby";
+"pollVotes" = "Głosy";
+"removePollOption" = "Usuń opcję";
+"sendPoll" = "Wyślij ankietę";
+"showVotes" = "Pokaż głosy";
 "soundOff" = "Dźwięk wyłączony";
 "listeningOnly" = "Tylko odsłuch";
 "appearance" = "Wygląd";

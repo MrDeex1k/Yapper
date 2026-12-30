@@ -9,11 +9,11 @@ struct Reaction: Decodable {
 
     func includes(participantId: String) -> Bool { participants.contains { $0.id == participantId } }
 
-    func who(limit: Int32) -> String {
-        let limit = Int(limit)
-        let names = participants.prefix(limit).map(\.nickname)
-        return (names + (participants.count > limit ? ["+\(participants.count - limit)"] : [])).joined(separator: ", ")
-    }
+    func who(limit: Int32) -> String { listNames(participants.map(\.nickname), limit: Int(limit)) }
+}
+
+func listNames(_ names: [String], limit: Int) -> String {
+    (names.prefix(limit) + (names.count > limit ? ["+\(names.count - limit)"] : [])).joined(separator: ", ")
 }
 
 struct ReactionChoice: Decodable { let emoji, en, pl: String }

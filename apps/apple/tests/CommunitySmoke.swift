@@ -68,6 +68,53 @@ enum CommunitySmoke {
         guard reader.state.error != nil else { throw Failure(step: "deleted file refused") }
     }
 
+    /// Asks a question, votes as another person and closes the poll.
+    static func polls(_ author: CommunityClient, _ reader: CommunityClient, suffix: String) async throws {
+        guard pollProblem(" ", ["a", "b"]) == "invalid_message", pollProblem("a?", ["Bar", " ", " bar "]) == "pollDuplicate",
+              pollProblem("a?", ["a", ""]) == "invalid_message", pollProblem("a?", ["a\nb", "c"]) == "invalid_message",
+              pollProblem("a?", (0...maxPollOptions).map(String.init)) == "invalid_message",
+              pollProblem(String(repeating: "🙂", count: maxPollQuestion), ["a", String(repeating: "ż", count: maxPollOption)]) == nil,
+              pollProblem("a?", ["a", String(repeating: "ż", count: maxPollOption + 1)]) == "invalid_message"
+        else { throw Failure(step: "poll limits") }
+
+        var refused: Bool?
+        author.sendPoll(question: "a?", options: ["a", "A"]) { refused = !$0 }
+        try await wait("refused poll") { refused != nil && !author.state.sending }
+        guard refused == true, author.state.error == "pollDuplicate" else { throw Failure(step: "refused poll") }
+
+        guard let channel = author.state.channel, let member = reader.state.membership?.participant else { throw Failure(step: "poll channel") }
+        let draft = author.draft(channelId: channel.id)
+        let question = "Pizza \(suffix)?"
+        var shownAtOnce = false
+        author.sendPoll(question: " \(question) ", options: ["Da Grasso", "", " Bar ", "Dom"]) { _ in
+            shownAtOnce = author.state.messages?.last?.body == question
+        }
+        func shown(_ client: CommunityClient) -> Message? { client.state.messages?.last { $0.body == question } }
+        func answers(_ client: CommunityClient) -> [String] { shown(client)?.poll?.options.map { $0.who(limit: .max) } ?? [] }
+        try await wait("peer received poll") { shown(reader) != nil && !author.state.sending }
+        guard shownAtOnce, author.draft(channelId: channel.id) == draft, let message = shown(reader),
+              message.poll?.options.map(\.text) == ["Da Grasso", "Bar", "Dom"], message.poll?.votes == 0 else { throw Failure(step: "poll details") }
+
+        // The second click of a double click is not a change of mind.
+        reader.toggleVote(message: message, option: 0)
+        try await wait("first vote") { answers(author) == [member.nickname, "", ""] && answers(reader) == answers(author) }
+        reader.toggleVote(message: message, option: 0)
+        reader.toggleVote(message: message, option: 2)
+        try await wait("second vote") { answers(author) == [member.nickname, "", member.nickname] && answers(reader) == answers(author) }
+        guard shown(author)?.poll?.votes == 2, shown(author)?.poll?.people == 1 else { throw Failure(step: "votes and people") }
+        try await Task.sleep(for: .milliseconds(600))
+        reader.toggleVote(message: message, option: 0)
+        try await wait("withdrawn vote") { answers(author) == ["", "", member.nickname] }
+
+        author.closePoll(message: message)
+        try await wait("closed poll") { shown(reader)?.poll?.closedAt != nil && !author.state.busy }
+        do {
+            try await reader.request("/api/v1/channels/\(channel.id)/messages/\(message.id)/votes", body: ["option": 1, "active": true])
+            throw Failure(step: "vote after closing")
+        } catch let error as ServiceError where error.code == "poll_closed" {}
+        guard answers(reader) == ["", "", member.nickname] else { throw Failure(step: "votes stay after closing") }
+    }
+
     /// Sends one message and repeats it while the server limits the rate.
     static func write(_ body: String, to channel: Channel, as author: CommunityClient) async throws {
         while true {
@@ -249,6 +296,7 @@ enum CommunitySmoke {
         author.delete(message: original)
         try await wait("peer received deletion") { reader.state.messages?.contains { $0.id == original.id } == false && !author.state.busy }
         try await files(author, reader)
+        try await polls(author, reader, suffix: suffix)
         guard let archive = author.state.membership?.channels.first(where: { $0.kind == "text" && !$0.archived && $0.id != channel.id })
         else { throw Failure(step: "a second text channel") }
         try await search(author, reader, home: channel, archive: archive, suffix: suffix)
@@ -277,6 +325,6 @@ enum CommunitySmoke {
         guard !reader.state.search.results.isEmpty else { throw Failure(step: "results stay until the server changes") }
         reader.switchServer()
         guard reader.state.search.query.isEmpty, reader.state.search.results.isEmpty else { throw Failure(step: "a left server forgets the search") }
-        print("Passed origin, message validation, two guest admissions, live create/edit/delete, files and images, drafts, channel memory, message search, reconnection, and session restoration.")
+        print("Passed origin, message validation, two guest admissions, live create/edit/delete, files and images, polls, drafts, channel memory, message search, reconnection, and session restoration.")
     }
 }

@@ -53,6 +53,10 @@ final class CommunityClient {
     private var images: [String: Task<String?, Never>] = [:]
     /// The message and the emoji of each reaction that is on its way.
     private var changingReactions: Set<[String]> = []
+    private struct Vote: Hashable { let messageID: String, option: Int32 }
+    /// Votes that are on their way.
+    private var changingVotes: Set<Vote> = []
+    private var lastVote: (vote: Vote, at: ContinuousClock.Instant)?
     private let imageLimit = TurnLimit(4)
     private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
     private var report: Task<Void, Never>?
@@ -938,25 +942,59 @@ final class CommunityClient {
         let key = "pending:\(state.origin):\(member.id):\(channel.id)"
         perform(\.sending) { [self] in
             let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            let digest = Data(SHA256.hash(data: Data(([text] + files).joined(separator: "\0").utf8))).base64EncodedString()
-            let pending = store.readSetting(key: key)?.components(separatedBy: "|") ?? []
-            let id = pending.count == 2 && pending[0] == digest ? pending[1].lowercased() : UUID().uuidString.lowercased()
-            store.saveSetting(key: key, value: digest + "|" + id)
+            let id = requestID(key, for: [text] + files)
             let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages", body: ["body": text, "requestId": id, "attachments": files])
             store.saveSetting(key: key, value: "")
             if drafts[draft]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[draft] = nil }
             fileDrafts.sent(draft, files)
-            let sent = try? JSONDecoder().decode(Message.self, from: reply)
-            // The person may have opened a search result while the message was on its way.
-            if state.channel?.id == channel.id { backToNewest() }
-            let target = histories.first { $0.channelId == channel.id } ?? shown
-            if let sent {
-                target.add(sent)
-                publish(target)
+            showSent(reply, in: shown)
+            completion(true)
+        }
+    }
+
+    /// The same content repeats its request after a failure, so the server stores it once.
+    private func requestID(_ key: String, for content: [String]) -> String {
+        let digest = Data(SHA256.hash(data: Data(content.joined(separator: "\0").utf8))).base64EncodedString()
+        let pending = store.readSetting(key: key)?.components(separatedBy: "|") ?? []
+        let id = pending.count == 2 && pending[0] == digest ? pending[1].lowercased() : UUID().uuidString.lowercased()
+        store.saveSetting(key: key, value: digest + "|" + id)
+        return id
+    }
+
+    /// Shows the message that the server has just stored, among the newest ones.
+    private func showSent(_ reply: Data, in shown: History) {
+        let sent = try? JSONDecoder().decode(Message.self, from: reply)
+        // The person may have opened a search result while the message was on its way.
+        if state.channel?.id == shown.channelId { backToNewest() }
+        let target = histories.first { $0.channelId == shown.channelId } ?? shown
+        if let sent {
+            target.add(sent)
+            publish(target)
+        }
+        // The event connection announces the message too and reads the changes before it.
+        if target === history && (sent == nil || !state.connected) { syncChat() }
+    }
+
+    /// Leaves the channel's draft unchanged. After a failure, the same poll repeats its request.
+    func sendPoll(question: String, options: [String], completion: @escaping (Bool) -> Void) {
+        guard !state.sending, let channel = state.channel, !channel.archived, let member = state.membership?.participant,
+              state.connectionProblem == nil, let shown = history, shown.channelId == channel.id else { return }
+        let key = "pending-poll:\(state.origin):\(member.id):\(channel.id)"
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let options = filledOptions(options)
+        perform(\.sending) { [self] in
+            do {
+                if let problem = pollProblem(question, options) { throw ServiceError(problem) }
+                let id = requestID(key, for: [question] + options)
+                let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/polls",
+                                              body: ["requestId": id, "question": question, "options": options])
+                store.saveSetting(key: key, value: "")
+                showSent(reply, in: shown)
+            } catch {
+                if !Self.isCancellation(error) { completion(false) }
+                throw error
             }
             completion(true)
-            // The event connection announces the message too and reads the changes before it.
-            if target === history && (sent == nil || !state.connected) { syncChat() }
         }
     }
 
@@ -993,6 +1031,38 @@ final class CommunityClient {
             } catch { state.error = Self.code(error) }
             changingReactions.remove([message.id, emoji])
             // A failure can mean that the shown message is out of date.
+            syncChat()
+        }
+    }
+
+    /// Votes for the option or takes the vote back. A repeated click waits for the first one.
+    func toggleVote(message: Message, option: Int32) {
+        guard let channel = state.channel, !channel.archived, let member = state.membership?.participant, state.connectionProblem == nil,
+              let poll = (state.messages?.first { $0.id == message.id } ?? message).poll, poll.closedAt == nil,
+              poll.options.indices.contains(Int(option)) else { return }
+        let active = !poll.options[Int(option)].includes(participantId: member.id)
+        let vote = Vote(messageID: message.id, option: option)
+        // The answer of a fast server arrives between the two clicks of a double click.
+        if let lastVote, lastVote.vote == vote, lastVote.at.duration(to: .now) < .milliseconds(500) { return }
+        guard changingVotes.insert(vote).inserted else { return }
+        lastVote = (vote, .now)
+        state.error = nil
+        Task {
+            do {
+                try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/votes",
+                                  body: ["option": option, "active": active])
+            } catch where Self.isCancellation(error) {
+            } catch { state.error = Self.code(error) }
+            changingVotes.remove(vote)
+            // A failure can mean that the shown poll is out of date.
+            syncChat()
+        }
+    }
+
+    func closePoll(message: Message) {
+        guard let channel = state.channel, state.connectionProblem == nil else { return }
+        action { [self] in
+            try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/close", body: [:])
             syncChat()
         }
     }
