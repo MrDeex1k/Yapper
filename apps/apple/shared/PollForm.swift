@@ -144,7 +144,7 @@ struct PollForm: View {
 
     private func send() {
         guard maySend else { return }
-        model.client.sendPoll(question: question.text, options: texts) { success in
+        model.client.sendPoll(form: question.id.uuidString, question: question.text, options: texts) { success in
             let succeeded = appleBool(success)
             // Both clients answer on the main thread.
             MainActor.assumeIsolated {

@@ -71,14 +71,19 @@ enum CommunitySmoke {
     /// Asks a question, votes as another person and closes the poll.
     static func polls(_ author: CommunityClient, _ reader: CommunityClient, suffix: String) async throws {
         guard pollProblem(" ", ["a", "b"]) == "invalid_message", pollProblem("a?", ["Bar", " ", " bar "]) == "pollDuplicate",
-              pollProblem("a?", ["a", ""]) == "invalid_message", pollProblem("a?", ["a\nb", "c"]) == "invalid_message",
+              pollProblem("a?", ["a", ""]) == "invalid_message", pollProblem("a?", ["a\tb", "a b"]) == "pollDuplicate",
               pollProblem("a?", (0...maxPollOptions).map(String.init)) == "invalid_message",
               pollProblem(String(repeating: "🙂", count: maxPollQuestion), ["a", String(repeating: "ż", count: maxPollOption)]) == nil,
               pollProblem("a?", ["a", String(repeating: "ż", count: maxPollOption + 1)]) == "invalid_message"
         else { throw Failure(step: "poll limits") }
+        func request(_ form: String, _ option: String) -> PollRequest {
+            PollRequest(form: form, channelId: "general", question: "a?", options: ["a", option])
+        }
+        guard request("form", "b").repeats(request("form", "b")), !request("form", "b").repeats(request("form", "c")),
+              !request("another form", "b").repeats(request("form", "b")) else { throw Failure(step: "poll request of a discarded form") }
 
         var refused: Bool?
-        author.sendPoll(question: "a?", options: ["a", "A"]) { refused = !$0 }
+        author.sendPoll(form: "form", question: "a?", options: ["a", "A"]) { refused = !$0 }
         try await wait("refused poll") { refused != nil && !author.state.sending }
         guard refused == true, author.state.error == "pollDuplicate" else { throw Failure(step: "refused poll") }
 
@@ -86,7 +91,7 @@ enum CommunitySmoke {
         let draft = author.draft(channelId: channel.id)
         let question = "Pizza \(suffix)?"
         var shownAtOnce = false
-        author.sendPoll(question: " \(question) ", options: ["Da Grasso", "", " Bar ", "Dom"]) { _ in
+        author.sendPoll(form: "form", question: " \(question) ", options: ["Da\tGrasso", "", " Bar ", "Dom"]) { _ in
             shownAtOnce = author.state.messages?.last?.body == question
         }
         func shown(_ client: CommunityClient) -> Message? { client.state.messages?.last { $0.body == question } }

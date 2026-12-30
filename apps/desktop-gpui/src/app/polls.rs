@@ -105,10 +105,15 @@ struct Retry {
     request_id: Uuid,
 }
 
-fn filled(options: &[String]) -> impl Iterator<Item = &str> {
+/// Pasted tabs and line breaks become spaces, because the server accepts only plain lines.
+fn line(text: &str) -> String {
+    text.replace(char::is_control, " ").trim().to_owned()
+}
+
+fn filled(options: &[String]) -> impl Iterator<Item = String> {
     options
         .iter()
-        .map(|option| option.trim())
+        .map(|option| line(option))
         .filter(|option| !option.is_empty())
 }
 
@@ -123,17 +128,17 @@ fn too_long(text: &str, limit: usize) -> bool {
 
 /// Returns the poll of the form when it can be sent.
 fn contents(question: &str, options: &[String]) -> Option<Contents> {
-    let question = question.trim();
-    let filled: Vec<String> = filled(options).map(str::to_owned).collect();
+    let question = line(question);
+    let filled: Vec<String> = filled(options).collect();
     let complete = !question.is_empty()
-        && !too_long(question, MAX_QUESTION_LENGTH)
+        && !too_long(&question, MAX_QUESTION_LENGTH)
         && (MIN_OPTIONS..=MAX_OPTIONS).contains(&filled.len())
         && !filled
             .iter()
             .any(|option| too_long(option, MAX_OPTION_LENGTH))
         && !has_duplicate(options);
-    complete.then(|| Contents {
-        question: question.to_owned(),
+    complete.then_some(Contents {
+        question,
         options: filled,
     })
 }
@@ -897,6 +902,19 @@ mod tests {
                 options: vec!["a".to_owned(), "b".to_owned()],
             })
         );
+    }
+
+    #[test]
+    fn a_pasted_tab_becomes_a_space() {
+        let options = ["\ta\tb", "\t", "c"].map(str::to_owned);
+        assert_eq!(
+            contents("Two\nlines?", &options),
+            Some(Contents {
+                question: "Two lines?".to_owned(),
+                options: vec!["a b".to_owned(), "c".to_owned()],
+            })
+        );
+        assert!(has_duplicate(&["a\tb", "a b"].map(str::to_owned)));
     }
 
     #[test]

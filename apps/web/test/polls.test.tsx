@@ -283,6 +283,25 @@ test("the form refuses equal options and leaves out empty ones", async () => {
   }
 });
 
+test("a pasted tab becomes a space", async () => {
+  const send = spyOn(api, "sendPoll").mockResolvedValue(poll([[], []]));
+  try {
+    await openForm();
+    await type(t.pollQuestion, "Where\tto?");
+    await type(optionLabel(1), "Old\ttown");
+    await type(optionLabel(2), "old town");
+    expect(document.body.textContent).toContain(t.pollDuplicate);
+    await type(optionLabel(2), "\tPark");
+    await submit();
+    expect(send.mock.calls[0]![1]).toMatchObject({
+      question: "Where to?",
+      options: ["Old town", "Park"],
+    });
+  } finally {
+    send.mockRestore();
+  }
+});
+
 test("the form offers two to ten options and keeps the focus when one is removed", async () => {
   await openForm();
   expect(button(`${t.removePollOption} 1`)).toBeUndefined();

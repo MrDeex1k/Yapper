@@ -28,22 +28,35 @@ let maxPollOption = 80
 /// An option stays short; the list of votes names everyone.
 let shownVoters: Int32 = 3
 
+/// A poll on its way to the server. Sending the same form again repeats the request, so the server stores it once.
+struct PollRequest {
+    let form, channelId, question: String
+    let options: [String]
+    let id = UUID().uuidString.lowercased()
+
+    func repeats(_ other: PollRequest) -> Bool {
+        form == other.form && channelId == other.channelId && question == other.question && options == other.options
+    }
+}
+
+/// Pasted tabs and line breaks become spaces, because the server accepts only plain lines.
+func plainLine(_ text: String) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 /// The options as they are sent. Fields left empty do not count.
 func filledOptions(_ options: [String]) -> [String] {
-    options.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    options.map(plainLine).filter { !$0.isEmpty }
 }
 
 /// Returns the key of the text that says why the poll cannot be sent, or nil when it can.
 func pollProblem(_ question: String, _ options: [String]) -> String? {
     let filled = filledOptions(options)
     if Set(filled.map { $0.lowercased() }).count < filled.count { return "pollDuplicate" }
-    let valid = isLine(question, maxPollQuestion) && (minPollOptions...maxPollOptions).contains(filled.count)
-        && filled.allSatisfy { isLine($0, maxPollOption) }
+    let valid = fits(plainLine(question), maxPollQuestion) && (minPollOptions...maxPollOptions).contains(filled.count)
+        && filled.allSatisfy { fits($0, maxPollOption) }
     return valid ? nil : "invalid_message"
 }
 
-private func isLine(_ text: String, _ limit: Int) -> Bool {
-    (1...limit).contains(chatMessageLength(text)) && !text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.contains {
-        $0.value < 32 || (127...159).contains($0.value)
-    }
-}
+private func fits(_ text: String, _ limit: Int) -> Bool { (1...limit).contains(Int(chatMessageLength(text))) }

@@ -100,6 +100,7 @@ class MobileClient internal constructor(
     private var visible = true
     private var unreachableServer: String? = null
     private val pendingSends = PendingSends(store)
+    private var pendingPoll: PollRequest? = null
     /** Reactions on their way, as the message with the emoji. */
     private val changingReactions = mutableSetOf<Pair<String, String>>()
     /** Votes on their way, as the message with the option. */
@@ -996,25 +997,24 @@ class MobileClient internal constructor(
         if (live === history && (sent == null || !state.connected)) syncChat()
     }
 
-    /** Leaves the channel's draft unchanged. After a failure, the same poll repeats its request. */
-    fun sendPoll(question: String, options: List<String>, completion: (Boolean) -> Unit) {
+    /** Leaves the channel's draft unchanged. After a failure, the same poll from the same [form] repeats its request. */
+    fun sendPoll(form: String, question: String, options: List<String>, completion: (Boolean) -> Unit) {
         if (state.sending || state.connectionProblem != null) return
         val current = history ?: return
-        val channel = state.channel?.takeIf { it.id == current.channelId && !it.archived } ?: return
-        val participant = state.membership?.participant ?: return
-        val key = "poll:${state.origin}:${participant.id}:${channel.id}"
-        val asked = question.trim()
-        val answers = filledOptions(options)
+        val channel = state.channel?.takeIf { it.id == current.channelId } ?: return
+        val poll = PollRequest(form, channel.id, plainLine(question), filledOptions(options))
         perform({ copy(sending = it) }) {
             try {
-                pollProblem(asked, answers)?.let { throw ServerError(it) }
-                val id = pendingSends.prepare(key, asked, answers)
+                // The channel may have been archived while the form was open.
+                if (channel.archived) throw ServerError("channel_archived")
+                pollProblem(poll.question, poll.options)?.let { throw ServerError(it) }
+                val sent = pendingPoll?.takeIf { it == poll } ?: poll.also { pendingPoll = it }
                 val reply = request("/api/v1/channels/${channel.id}/polls", buildJsonObject {
-                    put("requestId", id)
-                    put("question", asked)
-                    putJsonArray("options") { answers.forEach { add(it) } }
+                    put("requestId", sent.id)
+                    put("question", sent.question)
+                    putJsonArray("options") { sent.options.forEach { add(it) } }
                 })
-                pendingSends.acknowledge(key)
+                pendingPoll = null
                 showSent(reply, current)
             } catch (failure: Exception) {
                 if (failure !is CancellationException) completion(false)

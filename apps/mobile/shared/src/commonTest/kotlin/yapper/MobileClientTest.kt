@@ -1040,27 +1040,63 @@ class MobileClientTest {
             client.connect(ORIGIN)
             runCurrent()
             client.saveDraft("general", "unsent text")
-            client.sendPoll(" Where? ", listOf(" Here ", "", "There")) { results += it }
+            client.sendPoll("form", " Where? ", listOf(" Here ", "\t", "There")) { results += it }
             runCurrent()
             assertEquals(listOf(false), results)
             assertNotNull(client.state.error)
             assertFalse(client.state.sending)
-            client.sendPoll("Where?", listOf("Here", "There")) { results += it }
+            client.sendPoll("form", "Where?", listOf("Here", "There")) { results += it }
             runCurrent()
             assertEquals(listOf(false, true), results)
             assertNull(client.state.error)
             assertEquals(id(0), id(1))
             assertEquals("Where?", backend.polls[0].getValue("question").jsonPrimitive.content)
             assertEquals("""["Here","There"]""", backend.polls[0].getValue("options").toString())
-            client.sendPoll("Where?", listOf("Here", "There")) { results += it }
+            client.sendPoll("form", "Where?", listOf("Here", "There")) { results += it }
             runCurrent()
             assertNotEquals(id(1), id(2), "a confirmed poll is over")
-            client.sendPoll("Where?", listOf("Here", "here")) { results += it }
+            client.sendPoll("form", "Where?", listOf("Here", "here")) { results += it }
             runCurrent()
             assertEquals(3, backend.polls.size)
             assertEquals("pollDuplicate", client.state.error)
             assertEquals("unsent text", client.draft("general"))
             assertTrue(backend.sends.isEmpty())
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun aDiscardedPollDoesNotLendItsRequestToTheNextOne() = runTest {
+        val backend = Fixture()
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.sendPoll("form", "Where?", listOf("Here", "There")) {}
+            runCurrent()
+            assertNotNull(client.state.error, "the answer was lost")
+            client.sendPoll("another form", "Where?", listOf("Here", "There")) {}
+            runCurrent()
+            assertEquals(2, backend.polls.map { it.getValue("requestId") }.distinct().size)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun aPollForAnArchivedChannelIsRefusedWithAReason() = runTest {
+        val backend = Fixture()
+        backend.intercept = { path ->
+            if (path == "/api/v1/me") Reply(MEMBERSHIP.replace("\"kind\":\"text\"", "\"kind\":\"text\",\"archived\":true")) else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val results = mutableListOf<Boolean>()
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            assertEquals(true, client.state.channel?.archived)
+            client.sendPoll("form", "Where?", listOf("Here", "There")) { results += it }
+            runCurrent()
+            assertEquals(listOf(false), results)
+            assertEquals("channel_archived", client.state.error)
+            assertTrue(backend.polls.isEmpty())
         } finally { client.dispose() }
     }
 
@@ -1084,7 +1120,7 @@ class MobileClientTest {
             client.openMessage("general", 20)
             runCurrent()
             assertTrue(client.state.openedWindow)
-            client.sendPoll("Where?", listOf("Here", "There")) {}
+            client.sendPoll("form", "Where?", listOf("Here", "There")) {}
             runCurrent()
             assertFalse(client.state.openedWindow)
             assertEquals("m101", client.state.messages?.last()?.id)

@@ -20,6 +20,11 @@ export function voterNames(voters: PollOption["voters"]) {
   return names.join(", ") + (rest > 0 ? `, +${rest}` : "");
 }
 
+/** Pasted tabs become spaces, because the server accepts only plain lines. */
+export function plainLine(text: string) {
+  return text.replace(/\p{Cc}/gu, " ").trim();
+}
+
 export function hasDuplicate(options: string[]) {
   return new Set(options.map((option) => option.toLowerCase())).size < options.length;
 }

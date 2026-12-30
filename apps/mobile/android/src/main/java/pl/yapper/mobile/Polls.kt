@@ -40,6 +40,7 @@ import yapper.PollOption
 import yapper.SHOWN_VOTERS
 import yapper.messageLength
 import yapper.pollProblem
+import java.util.UUID
 
 private val OptionShape = RoundedCornerShape(8.dp)
 
@@ -115,6 +116,7 @@ internal class PollField {
 
 /** An unsent poll. The model holds it, so it outlives a rotation but never reaches the disk. */
 internal class PollDraft(val channelId: String) {
+    val id = UUID.randomUUID().toString()
     val question = PollField()
     val options = mutableStateListOf<PollField>().apply { repeat(MIN_POLL_OPTIONS) { add(PollField()) } }
     /** The field that takes the focus once it is on screen. */
@@ -179,7 +181,7 @@ internal fun PollForm(model: MobileModel, draft: PollDraft, sent: () -> Unit) {
                     if (error != null) Text(copy(error), color = Danger, fontSize = 13.sp)
                     else state.connectionProblem?.let { Text(copy(it), color = Danger, fontSize = 13.sp) }
                     Primary(copy("sendPoll"), enabled = problem == null && !state.sending && state.connectionProblem == null) {
-                        model.client.sendPoll(draft.question.text, texts) { stored ->
+                        model.client.sendPoll(draft.id, draft.question.text, texts) { stored ->
                             if (stored && model.pollDraft === draft) {
                                 model.closePollForm()
                                 sent()

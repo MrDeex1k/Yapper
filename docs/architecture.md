@@ -92,7 +92,7 @@ Deleting a message detaches its files in the same transaction. A worker then del
 
 A reaction is a row with the message, the participant, and the emoji, so it cannot count twice. It is deleted with its message. A message has two revisions: `revision` changes with every visible change and drives synchronization, and `body_revision` changes with its text and protects edits. See the [reaction design](plans/reactions-plan.md).
 
-A poll is a message whose text is the question, so history, unread marks, search, retention, and deletion need no separate rules. Its options and votes have their own tables. A vote is a row with the option and the participant, so it cannot count twice. Closing and voting lock the message, so no vote counts after closing. A vote names the wanted state, and a client ignores a repeated press on the same option for half a second. See the [poll design](plans/polls-plan.md).
+A poll is a message whose text is the question, so history, unread marks, search, retention, and deletion need no separate rules. Its options and votes have their own tables. A vote is a row with the option and the participant, so it cannot count twice. Closing and voting lock the channel, so no vote counts after closing. A vote names the wanted state, and a client ignores a repeated press on the same option for half a second. See the [poll design](plans/polls-plan.md).
 
 Message search runs in PostgreSQL with trigram indexes on message text and file names, so it needs no separate service. The query arrives in the body of a `POST` request and stays out of URLs, and Go logs neither the query nor the arguments of a slow statement. Clients keep the query and its results in memory only. See the [search design](plans/message-search-plan.md).
 

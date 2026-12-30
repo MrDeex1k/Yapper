@@ -1,5 +1,6 @@
 package yapper
 
+import kotlin.uuid.Uuid
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -36,17 +37,24 @@ internal fun listNames(names: List<String>, limit: Int): String {
     return names.take(limit).joinToString() + if (rest > 0) ", +$rest" else ""
 }
 
+/** A poll on its way to the server. An equal one repeats its request, so the server stores the poll once. */
+internal data class PollRequest(val form: String, val channelId: String, val question: String, val options: List<String>) {
+    val id = Uuid.random().toString()
+}
+
+/** Pasted tabs and line breaks become spaces, because the server accepts only plain lines. */
+internal fun plainLine(text: String): String = text.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+
 /** The options as they are sent. Fields left empty do not count. */
-internal fun filledOptions(options: List<String>): List<String> = options.map { it.trim() }.filter { it.isNotEmpty() }
+internal fun filledOptions(options: List<String>): List<String> = options.map(::plainLine).filter { it.isNotEmpty() }
 
 /** Returns the key of the text that says why the poll cannot be sent, or null when it can. */
 fun pollProblem(question: String, options: List<String>): String? {
     val filled = filledOptions(options)
     if (filled.distinctBy { it.lowercase() }.size < filled.size) return "pollDuplicate"
-    val valid = isLine(question, MAX_POLL_QUESTION) && filled.size in MIN_POLL_OPTIONS..MAX_POLL_OPTIONS &&
-        filled.all { isLine(it, MAX_POLL_OPTION) }
+    val valid = fits(plainLine(question), MAX_POLL_QUESTION) && filled.size in MIN_POLL_OPTIONS..MAX_POLL_OPTIONS &&
+        filled.all { fits(it, MAX_POLL_OPTION) }
     return if (valid) null else "invalid_message"
 }
 
-private fun isLine(text: String, limit: Int): Boolean =
-    messageLength(text) in 1..limit && text.trim().none { it.isISOControl() }
+private fun fits(text: String, limit: Int): Boolean = messageLength(text) in 1..limit

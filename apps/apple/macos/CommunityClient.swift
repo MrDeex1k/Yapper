@@ -42,6 +42,7 @@ final class CommunityClient {
     /// Ordered from the least to the most recently opened channel.
     private var histories: [History] = []
     private var history: History?
+    private var pendingPoll: PollRequest?
     /// The history opened by a search result. It joins `histories` when it reaches the newest message.
     private var opened: History?
     private var searching: Task<Void, Never>?
@@ -975,20 +976,21 @@ final class CommunityClient {
         if target === history && (sent == nil || !state.connected) { syncChat() }
     }
 
-    /// Leaves the channel's draft unchanged. After a failure, the same poll repeats its request.
-    func sendPoll(question: String, options: [String], completion: @escaping (Bool) -> Void) {
-        guard !state.sending, let channel = state.channel, !channel.archived, let member = state.membership?.participant,
-              state.connectionProblem == nil, let shown = history, shown.channelId == channel.id else { return }
-        let key = "pending-poll:\(state.origin):\(member.id):\(channel.id)"
-        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        let options = filledOptions(options)
+    /// Leaves the channel's draft unchanged. After a failure, the same poll from the same form repeats its request.
+    func sendPoll(form: String, question: String, options: [String], completion: @escaping (Bool) -> Void) {
+        guard !state.sending, let channel = state.channel, state.connectionProblem == nil,
+              let shown = history, shown.channelId == channel.id else { return }
+        let poll = PollRequest(form: form, channelId: channel.id, question: plainLine(question), options: filledOptions(options))
         perform(\.sending) { [self] in
             do {
-                if let problem = pollProblem(question, options) { throw ServiceError(problem) }
-                let id = requestID(key, for: [question] + options)
+                // The channel may have been archived while the form was open.
+                guard !channel.archived else { throw ServiceError("channel_archived") }
+                if let problem = pollProblem(poll.question, poll.options) { throw ServiceError(problem) }
+                let sent = pendingPoll.flatMap { $0.repeats(poll) ? $0 : nil } ?? poll
+                pendingPoll = sent
                 let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/polls",
-                                              body: ["requestId": id, "question": question, "options": options])
-                store.saveSetting(key: key, value: "")
+                                              body: ["requestId": sent.id, "question": sent.question, "options": sent.options])
+                pendingPoll = nil
                 showSent(reply, in: shown)
             } catch {
                 if !Self.isCancellation(error) { completion(false) }

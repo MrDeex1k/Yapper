@@ -86,7 +86,9 @@ class MobileContractTest {
         assertEquals("invalid_message", pollProblem("😀".repeat(201), options(2)))
         assertEquals(null, pollProblem("Where?", listOf("😀".repeat(80), "b")))
         assertEquals("invalid_message", pollProblem("Where?", listOf("😀".repeat(81), "b")))
-        assertEquals("invalid_message", pollProblem("Two\nlines", options(2)))
+        assertEquals(null, pollProblem("Two\nlines", listOf("a\tb", "c")))
+        assertEquals(listOf("a b", "c"), filledOptions(listOf("\ta\tb", "\t", "c")))
+        assertEquals("pollDuplicate", pollProblem("Where?", listOf("a\tb", "a b")))
         assertEquals("pollDuplicate", pollProblem("", listOf("Łódź", " łódŹ ")))
     }
 

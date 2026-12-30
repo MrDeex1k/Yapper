@@ -16,7 +16,7 @@ Tested on 2026-12-30 and 2026-12-31 on Apple Silicon with macOS 27.3 and contain
 | Client         | Checked in the running app                                                                                                      | Automated                                                                    |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Web            | The browser scenarios create, vote, withdraw and close, also at 390 px.                                                         | Unit tests. Chromium, WebKit and Firefox passed all 16 scenarios             |
-| Desktop (GPUI) | Linux arm64 under Xvfb with software rendering, 1200 × 880 and 640 × 600, in Polish and English.                                | rustfmt, Clippy with warnings denied, 79 tests passed                        |
+| Desktop (GPUI) | Linux arm64 under Xvfb with software rendering, 1200 × 880 and 640 × 600, in Polish and English.                                | rustfmt, Clippy with warnings denied, 80 tests passed                        |
 | Android        | Pixel 9 emulator with Android 17, in English: rotation keeps the form, the keyboard leaves the last option visible, large text. | Debug build, lint                                                            |
 | iOS            | iPhone 17 simulator with iOS 27.3, in Polish: the form, the on-screen keyboard, large text.                                     | Shared Kotlin tests on the simulator, debug build                            |
 | macOS          | An isolated copy of the app, in Polish: the form with the keyboard only, voting and the list of voters.                         | Two native clients against a real server, debug build without Swift warnings |
@@ -27,6 +27,8 @@ In all graphical clients the checks included a form with two equal options, an o
 ## Final run
 
 `pnpm check:full` passed all seven parts. Its first run found that the container check still expected one message in the history, and that the linter rejected a clock call in the Web client. Both were corrected before the passing run, and the browser scenarios were repeated afterwards.
+
+A review of the whole branch followed. It led to three corrections, each with a test that failed first: a poll discarded on Android, iOS, or macOS no longer lends its request ID to a later identical poll; a form left open in a channel that was archived says why it cannot send; a pasted tab or line break becomes a space in every client. The full check, the client tests and builds, the macOS smoke test and the browser scenarios were repeated afterwards. The running mobile and desktop apps were not driven by hand again. The message about the archived channel has an automated test only in the code shared by Android and iOS.
 
 ## Not verified
 

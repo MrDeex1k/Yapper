@@ -5,7 +5,14 @@ import { messages, type Locale } from "@yapper/i18n";
 import type { Message, PollInput } from "@yapper/api";
 import { api } from "./api";
 import { errorText } from "./errors";
-import { hasDuplicate, maxOptionLength, maxOptions, maxQuestionLength, minOptions } from "./polls";
+import {
+  hasDuplicate,
+  maxOptionLength,
+  maxOptions,
+  maxQuestionLength,
+  minOptions,
+  plainLine,
+} from "./polls";
 
 type Props = {
   channelId: string;
@@ -79,9 +86,10 @@ function Fields({
   const nextKey = useRef(minOptions);
   const focusOption = useRef<number | null>(null);
   const pending = useRef<PollInput | null>(null);
-  const filled = options.map((option) => option.text.trim()).filter(Boolean);
+  const filled = options.map((option) => plainLine(option.text)).filter(Boolean);
   const duplicate = hasDuplicate(filled);
-  const canSend = !sending && question.trim() !== "" && filled.length >= minOptions && !duplicate;
+  const canSend =
+    !sending && plainLine(question) !== "" && filled.length >= minOptions && !duplicate;
   useEffect(() => {
     if (focusOption.current === null) return;
     form.current?.querySelectorAll<HTMLElement>("li input")[focusOption.current]?.focus();
@@ -109,7 +117,7 @@ function Fields({
     // React also passes the event to the message form around this dialog.
     event.stopPropagation();
     if (!canSend) return;
-    const contents = { question: question.trim(), options: filled };
+    const contents = { question: plainLine(question), options: filled };
     // The same poll repeats its request, so the server cannot store it twice.
     if (
       pending.current?.question !== contents.question ||
