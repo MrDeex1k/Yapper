@@ -11,7 +11,7 @@ use yapper_event_policy::{
 };
 
 use crate::{
-    api::{Change, CreatedMessage, Error, Kind, Membership, Message, Session, Timeline},
+    api::{Change, CreatedMessage, Error, Kind, Membership, Message, Page, Session, Timeline},
     events::{self, Hint, Link},
     voice::{self, Call},
 };
@@ -24,7 +24,17 @@ const KEPT_HISTORIES: usize = 20;
 const CLOSE_LIMIT: Duration = Duration::from_secs(2);
 
 pub(crate) enum Action {
+    /// Opens the newest messages of a channel.
+    Select(Option<Uuid>),
+    /// Opens a channel at the message with this sequence.
+    Open {
+        channel: Uuid,
+        sequence: i64,
+    },
+    /// Leaves a search result for the newest messages of its channel.
+    Newest,
     Older(Uuid),
+    Newer(Uuid),
     Refresh,
     Send {
         channel: Uuid,
@@ -54,33 +64,85 @@ pub(crate) enum Delivery {
     Failed(Error),
 }
 
+/// The message that the user opened from the search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub sequence: i64,
+    /// Differs each time, so the same message can be opened again.
+    pub opening: u64,
+}
+
+/// Loaded messages of a channel, without gaps between the oldest and the newest one.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct History {
     pub channel: Option<Uuid>,
+    /// Tells a window around an old message from the newest history of the same channel.
+    pub window: u64,
+    pub target: Option<Target>,
     pub messages: Vec<Message>,
+    /// Older messages start before this sequence. 0 means that there are none.
     pub before: i64,
+    /// Newer messages start after this sequence. 0 means that there are none.
+    pub after: i64,
     revision: i64,
     pub loaded: bool,
+    /// The newest page has arrived, but changes made around its request are still missing.
+    catching_up: bool,
 }
 
 impl History {
-    fn load(&mut self, timeline: Timeline) {
-        if !self.loaded {
-            self.revision = timeline.revision;
-            self.loaded = true;
-        }
+    fn load_first(&mut self, timeline: Timeline) {
+        self.revision = timeline.revision;
+        self.loaded = true;
         self.before = timeline.before;
-        for message in timeline.messages {
+        self.after = timeline.after;
+        self.add(timeline.messages);
+    }
+
+    fn load_older(&mut self, timeline: Timeline) {
+        self.before = timeline.before;
+        self.add(timeline.messages);
+    }
+
+    /// Adds the page after the window. The changes since the lower revision must be read then.
+    fn load_newer(&mut self, timeline: Timeline) {
+        self.after = timeline.after;
+        self.catching_up = self.after == 0;
+        self.revision = self.revision.min(timeline.revision);
+        self.add(timeline.messages);
+    }
+
+    fn add(&mut self, messages: Vec<Message>) {
+        for message in messages {
             self.upsert(message);
         }
+    }
+
+    /// Returns whether nothing newer is missing, so the shown messages count as read.
+    fn reaches_newest(&self) -> bool {
+        self.loaded && self.after == 0 && !self.catching_up
+    }
+
+    fn covers(&self, sequence: i64) -> bool {
+        (self.before == 0 || sequence >= self.before) && (self.after == 0 || sequence <= self.after)
+    }
+
+    /// Returns whether this history began around a search result.
+    pub fn is_window(&self) -> bool {
+        self.window != 0
+    }
+
+    pub fn has(&self, sequence: i64) -> bool {
+        self.messages
+            .binary_search_by_key(&sequence, |message| message.sequence)
+            .is_ok()
     }
 
     fn apply(&mut self, change: Change) {
         self.revision = self.revision.max(change.revision);
         if let Some(message) = change.message {
-            // Edits to unloaded older messages will arrive with their history page.
-            let in_window = self.before == 0 || message.sequence >= self.before;
-            if in_window {
+            // Changes of messages that are not loaded will arrive with their history page.
+            if self.covers(message.sequence) {
                 self.upsert(message);
             }
         } else {
@@ -97,7 +159,9 @@ impl History {
     /// Adds a new message that directly follows the known revision.
     fn receive(&mut self, message: Message) {
         self.revision = message.revision;
-        self.upsert(message);
+        if self.covers(message.sequence) {
+            self.upsert(message);
+        }
     }
 
     fn upsert(&mut self, message: Message) {
@@ -148,7 +212,8 @@ impl Snapshot {
 }
 
 pub(crate) struct Workspace {
-    pub selected: watch::Sender<Option<Uuid>>,
+    /// The text channel that the user chose. The worker may still be loading it.
+    pub selected: Option<Uuid>,
     pub actions: mpsc::UnboundedSender<Action>,
     pub snapshot: watch::Receiver<Snapshot>,
     pub voice: watch::Receiver<voice::Status>,
@@ -185,7 +250,6 @@ impl Workspace {
             link: Link::Connecting,
             notice: None,
         };
-        let (selected, selection) = watch::channel(first);
         let (actions, commands) = mpsc::unbounded_channel();
         let (output, read) = watch::channel(snapshot.clone());
         let (voice, voice_state) = watch::channel(voice::Status::default());
@@ -211,13 +275,16 @@ impl Workspace {
             catalog: Load::Idle,
             latest: Load::Idle,
             older: Load::Idle,
+            newer: Load::Idle,
+            live: None,
+            openings: 0,
             older_repeated: false,
             catalog_failed: false,
             latest_failed: false,
         };
-        let task = tokio::spawn(worker.run(selection, commands, stopped, wake.clone()));
+        let task = tokio::spawn(worker.run(first, commands, stopped, wake.clone()));
         Self {
-            selected,
+            selected: first,
             actions,
             snapshot: read,
             voice: voice_state,
@@ -227,6 +294,17 @@ impl Workspace {
             stop,
             task,
         }
+    }
+
+    pub fn select(&mut self, channel: Option<Uuid>) {
+        self.selected = channel;
+        let _ = self.actions.send(Action::Select(channel));
+    }
+
+    /// Opens a channel at a found message.
+    pub fn open_message(&mut self, channel: Uuid, sequence: i64) {
+        self.selected = Some(channel);
+        let _ = self.actions.send(Action::Open { channel, sequence });
     }
 
     pub async fn close(self) {
@@ -291,6 +369,7 @@ enum Loaded {
     Latest(Result<Timeline, Error>),
     Changes(Result<Vec<Change>, Error>),
     Older(Result<Timeline, Error>),
+    Newer(Result<Timeline, Error>),
     /// The server did not store this read position.
     Unreported {
         channel: Uuid,
@@ -324,6 +403,11 @@ struct Worker {
     catalog: Load,
     latest: Load,
     older: Load,
+    newer: Load,
+    /// The newest history of the open channel while a window around an old message is shown.
+    live: Option<Arc<History>>,
+    /// Counts the opened search results.
+    openings: u64,
     /// Stops a server whose data went back to an older backup from causing endless requests.
     older_repeated: bool,
     /// Failed updates are repeated soon, even while live events work.
@@ -334,7 +418,7 @@ struct Worker {
 impl Worker {
     async fn run(
         mut self,
-        mut selected: watch::Receiver<Option<Uuid>>,
+        initial: Option<Uuid>,
         mut commands: mpsc::UnboundedReceiver<Action>,
         mut stopped: watch::Receiver<bool>,
         wake: Arc<Notify>,
@@ -342,7 +426,6 @@ impl Worker {
         let (sender, mut hints) = mpsc::unbounded_channel();
         tokio::spawn(events::watch(self.session.clone(), sender, wake));
         let mut checked = Instant::now();
-        let initial = *selected.borrow_and_update();
         self.select(initial);
         self.publish();
         loop {
@@ -364,13 +447,6 @@ impl Worker {
                         self.publish();
                         break;
                     }
-                }
-                change = selected.changed() => {
-                    if change.is_err() {
-                        break;
-                    }
-                    let channel = *selected.borrow_and_update();
-                    self.select(channel);
                 }
                 command = commands.recv() => match command {
                     Some(command) => self.action(command),
@@ -435,7 +511,17 @@ impl Worker {
     }
 
     /// Remembers that the open channel is on screen up to its newest message.
+    ///
+    /// A window that has grown up to the newest message replaces the earlier newest history.
     fn note_read(&mut self) {
+        let history = &self.snapshot.history;
+        if !history.reaches_newest() {
+            return;
+        }
+        self.live = None;
+        if self.unread.show(history.channel) {
+            self.show_unread();
+        }
         let history = &self.snapshot.history;
         let user = self.snapshot.membership.participant.id;
         let newest = history
@@ -498,8 +584,13 @@ impl Worker {
                 self.load_latest();
             }
             Hint::Message {
-                channel, created, ..
+                channel,
+                author,
+                sequence,
+                created,
             } if self.snapshot.history.channel == Some(channel) => {
+                // Behind an old search result, the message stays out of sight for now.
+                self.announce(channel, author, sequence);
                 if let Some(created) =
                     created.filter(|created| self.snapshot.history.is_followed_by(created))
                 {
@@ -518,13 +609,7 @@ impl Worker {
                 author,
                 sequence,
                 ..
-            } => {
-                if author != Some(self.snapshot.membership.participant.id)
-                    && self.unread.announce(channel, sequence)
-                {
-                    self.show_unread();
-                }
-            }
+            } => self.announce(channel, author, sequence),
             Hint::Read { channel, sequence } => {
                 if self.unread.needs_confirmation(&channel) {
                     self.verify_unread();
@@ -537,7 +622,17 @@ impl Worker {
                 self.snapshot.link = Link::Removed(error);
                 self.snapshot.notice = Some(error);
                 self.snapshot.history = Arc::new(History::default());
+                self.live = None;
             }
+        }
+    }
+
+    /// Marks a channel after a message from someone else, unless its newest messages are shown.
+    fn announce(&mut self, channel: Uuid, author: Option<Uuid>, sequence: Option<i64>) {
+        if author != Some(self.snapshot.membership.participant.id)
+            && self.unread.announce(channel, sequence)
+        {
+            self.show_unread();
         }
     }
 
@@ -549,7 +644,13 @@ impl Worker {
                     self.load_older();
                 }
             }
-            Action::Older(_) => {}
+            Action::Newer(channel) if self.snapshot.history.channel == Some(channel) => {
+                self.load_newer();
+            }
+            Action::Older(_) | Action::Newer(_) => {}
+            Action::Select(channel) => self.select(channel),
+            Action::Open { channel, sequence } => self.open(channel, sequence),
+            Action::Newest => self.newest(),
             Action::Refresh => {
                 self.load_catalog();
                 self.load_latest();
@@ -561,6 +662,9 @@ impl Worker {
                     body,
                     delivery: Delivery::Waiting,
                 });
+                if self.snapshot.history.channel == Some(channel) {
+                    self.newest();
+                }
                 self.deliver();
             }
             Action::Retry(channel) => {
@@ -570,6 +674,9 @@ impl Worker {
                 {
                     first.delivery = Delivery::Waiting;
                     self.settle(error);
+                }
+                if self.snapshot.history.channel == Some(channel) {
+                    self.newest();
                 }
                 self.deliver();
             }
@@ -641,6 +748,7 @@ impl Worker {
                 if history.loaded
                     && history.channel == channel
                     && message.revision > history.revision
+                    && history.covers(message.sequence)
                 {
                     Arc::make_mut(&mut self.snapshot.history).upsert(message);
                 }
@@ -667,8 +775,16 @@ impl Worker {
         if self.snapshot.history.channel == channel {
             return;
         }
-        self.latest.cancel();
-        self.older.cancel();
+        self.switch(channel);
+        if self.unread.show(channel) {
+            self.show_unread();
+        }
+        self.refresh();
+    }
+
+    /// Shows the kept history of another channel and keeps the newest one of the last channel.
+    fn switch(&mut self, channel: Option<Uuid>) {
+        self.cancel_pages();
         let kept = self
             .kept
             .iter()
@@ -680,16 +796,71 @@ impl Worker {
                 ..History::default()
             })
         });
-        let previous = std::mem::replace(&mut self.snapshot.history, next);
+        let shown = std::mem::replace(&mut self.snapshot.history, next);
+        let mut previous = self.live.take().unwrap_or(shown);
         if previous.loaded {
+            if previous.target.is_some() {
+                Arc::make_mut(&mut previous).target = None;
+            }
             if self.kept.len() == KEPT_HISTORIES {
                 self.kept.remove(0);
             }
             self.kept.push(previous);
         }
-        if self.unread.show(channel) {
-            self.show_unread();
+    }
+
+    /// Shows the message with this sequence, in a window of its own if it is not loaded.
+    fn open(&mut self, channel: Uuid, sequence: i64) {
+        if self.snapshot.history.channel != Some(channel) {
+            self.switch(Some(channel));
         }
+        self.openings += 1;
+        if !self.snapshot.history.has(sequence) {
+            self.cancel_pages();
+            if let Some(live) = self.live.take_if(|live| live.has(sequence)) {
+                self.snapshot.history = live;
+            } else {
+                let window = Arc::new(History {
+                    channel: Some(channel),
+                    window: self.openings,
+                    ..History::default()
+                });
+                let shown = std::mem::replace(&mut self.snapshot.history, window);
+                self.live.get_or_insert(shown);
+                // New messages stay out of sight, so they mark the channel again.
+                self.unread.show(None);
+            }
+        }
+        Arc::make_mut(&mut self.snapshot.history).target = Some(Target {
+            sequence,
+            opening: self.openings,
+        });
+        self.refresh();
+    }
+
+    /// Leaves a search result. Without one, everything stays as it is.
+    fn newest(&mut self) {
+        if let Some(live) = self.live.take() {
+            self.cancel_pages();
+            self.snapshot.history = live;
+            if self.unread.show(self.snapshot.history.channel) {
+                self.show_unread();
+            }
+            self.refresh();
+        }
+        if self.snapshot.history.target.is_some() {
+            Arc::make_mut(&mut self.snapshot.history).target = None;
+        }
+    }
+
+    fn cancel_pages(&mut self) {
+        self.latest.cancel();
+        self.older.cancel();
+        self.newer.cancel();
+    }
+
+    /// Updates the history that has just been opened.
+    fn refresh(&mut self) {
         self.snapshot.notice = None;
         self.latest_failed = false;
         self.load_latest();
@@ -713,12 +884,16 @@ impl Worker {
         }
     }
 
-    /// Loads the newest page of the open channel, or its changes since the last update.
+    /// Loads the first page of the open history, or its changes since the last update.
     fn load_latest(&mut self) {
         let history = &self.snapshot.history;
         let (Some(channel), loaded, revision) = (history.channel, history.loaded, history.revision)
         else {
             return;
+        };
+        let page = match history.target {
+            Some(target) if self.live.is_some() => Page::Around(target.sequence),
+            _ => Page::Newest,
         };
         if self.latest.claim() {
             let session = self.session.clone();
@@ -726,7 +901,7 @@ impl Worker {
                 if loaded {
                     Loaded::Changes(session.changes(channel, revision).await)
                 } else {
-                    Loaded::Latest(session.timeline(channel, 0).await)
+                    Loaded::Latest(session.timeline(channel, page).await)
                 }
             }));
         }
@@ -739,10 +914,22 @@ impl Worker {
         };
         if before > 0 && self.older.claim() {
             let session = self.session.clone();
-            self.older = Load::Running(
-                self.loads
-                    .spawn(async move { Loaded::Older(session.timeline(channel, before).await) }),
-            );
+            self.older = Load::Running(self.loads.spawn(async move {
+                Loaded::Older(session.timeline(channel, Page::Before(before)).await)
+            }));
+        }
+    }
+
+    fn load_newer(&mut self) {
+        let history = &self.snapshot.history;
+        let (Some(channel), after) = (history.channel, history.after) else {
+            return;
+        };
+        if after > 0 && self.newer.is_idle() {
+            let session = self.session.clone();
+            self.newer = Load::Running(self.loads.spawn(async move {
+                Loaded::Newer(session.timeline(channel, Page::After(after)).await)
+            }));
         }
     }
 
@@ -777,7 +964,7 @@ impl Worker {
                 };
                 match result {
                     Ok(timeline) => {
-                        Arc::make_mut(&mut self.snapshot.history).load(timeline);
+                        Arc::make_mut(&mut self.snapshot.history).load_first(timeline);
                         self.latest_failed = false;
                         self.recover();
                     }
@@ -808,6 +995,22 @@ impl Worker {
                 };
                 if more || outdated {
                     self.load_latest();
+                } else if !self.latest_failed && self.snapshot.history.catching_up {
+                    Arc::make_mut(&mut self.snapshot.history).catching_up = false;
+                }
+            }
+            Loaded::Newer(result) => {
+                if self.newer.finish(id).is_none() {
+                    return;
+                }
+                match result {
+                    Ok(timeline) => {
+                        Arc::make_mut(&mut self.snapshot.history).load_newer(timeline);
+                        // A running read starts at a revision that may be too high by now.
+                        self.latest.cancel();
+                        self.load_latest();
+                    }
+                    Err(error) => self.snapshot.notice = Some(error),
                 }
             }
             Loaded::Older(result) => {
@@ -823,7 +1026,7 @@ impl Worker {
                     }
                     Ok(timeline) => {
                         let newer = timeline.revision > self.snapshot.history.revision;
-                        Arc::make_mut(&mut self.snapshot.history).load(timeline);
+                        Arc::make_mut(&mut self.snapshot.history).load_older(timeline);
                         if newer {
                             self.load_latest();
                         }
@@ -870,8 +1073,8 @@ impl Worker {
             Arc::make_mut(&mut self.snapshot.outbox).retain(|entry| exists(Some(entry.channel)));
         }
         if self.snapshot.history.channel.is_some() && !exists(self.snapshot.history.channel) {
-            self.latest.cancel();
-            self.older.cancel();
+            self.cancel_pages();
+            self.live = None;
             self.snapshot.history = Arc::new(History::default());
             self.unread.show(None);
         }
@@ -921,8 +1124,11 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, CreatedMessage, History, Message, Timeline};
-    use uuid::Uuid;
+    use super::*;
+    use crate::api::{
+        Channel, CreatedMessage, Participant,
+        tests::{account_session, serve},
+    };
 
     #[test]
     fn a_new_message_follows_only_the_known_revision() {
@@ -967,9 +1173,10 @@ mod tests {
             reactions: Vec::new(),
         };
         let mut timeline = History::default();
-        timeline.load(Timeline {
+        timeline.load_first(Timeline {
             messages: vec![message.clone()],
             before: 0,
+            after: 0,
             revision: 1,
         });
         let edited = Message {
@@ -992,5 +1199,263 @@ mod tests {
         });
         assert!(timeline.messages.is_empty());
         assert_eq!(timeline.revision, 3);
+    }
+
+    const CHANNEL: Uuid = Uuid::from_u128(1);
+    const OTHER: Uuid = Uuid::from_u128(2);
+
+    fn text_channel(id: Uuid) -> Channel {
+        Channel {
+            id,
+            name: "room".into(),
+            kind: Kind::Text,
+            archived: false,
+            category_id: String::new(),
+        }
+    }
+
+    /// Starts a worker with an open channel, without its event loop.
+    async fn worker(replies: Vec<&'static str>) -> (Worker, std::thread::JoinHandle<Vec<String>>) {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (origin, requests) = serve(replies);
+        let snapshot = Snapshot {
+            membership: Arc::new(Membership {
+                participant: Participant {
+                    id: Uuid::from_u128(9),
+                    nickname: "guest".into(),
+                    role: "participant".into(),
+                    mic_muted: false,
+                    banned: false,
+                },
+                categories: Vec::new(),
+                unread: None,
+                channels: vec![text_channel(CHANNEL), text_channel(OTHER)],
+            }),
+            history: Arc::default(),
+            outbox: Arc::default(),
+            unread: Arc::default(),
+            link: Link::Online,
+            notice: None,
+        };
+        let worker = Worker {
+            session: account_session(&origin).await,
+            output: watch::channel(snapshot.clone()).0,
+            snapshot,
+            unread: Unread::default(),
+            focused: watch::channel(true).1,
+            report_at: None,
+            verify_at: None,
+            voice: watch::channel(voice::Status::default()).0,
+            voice_settings: watch::channel(voice::Settings::default()).1,
+            call: None,
+            kept: Vec::new(),
+            loads: JoinSet::new(),
+            sends: JoinSet::new(),
+            catalog: Load::Idle,
+            latest: Load::Idle,
+            older: Load::Idle,
+            newer: Load::Idle,
+            live: None,
+            openings: 0,
+            older_repeated: false,
+            catalog_failed: false,
+            latest_failed: false,
+        };
+        (worker, requests)
+    }
+
+    impl Worker {
+        /// Finishes all requests, like the event loop does.
+        async fn settle_loads(&mut self) {
+            while let Some(loaded) = self.loads.join_next_with_id().await {
+                self.loaded(loaded);
+                self.note_read();
+            }
+        }
+
+        fn sequences(&self) -> Vec<i64> {
+            let messages = &self.snapshot.history.messages;
+            messages.iter().map(|message| message.sequence).collect()
+        }
+
+        fn is_marked(&self) -> bool {
+            self.snapshot.unread.contains(&CHANNEL)
+        }
+    }
+
+    fn message_json(sequence: i64, revision: i64) -> String {
+        let id = Uuid::from_u128(sequence as u128);
+        let author = Uuid::from_u128(7);
+        format!(
+            r#"{{"id":"{id}","sequence":{sequence},"revision":{revision},"authorId":"{author}","nickname":"Ada","body":"text {revision}","createdAt":"2026-12-28T10:00:00Z","attachments":[],"reactions":[]}}"#
+        )
+    }
+
+    fn page(sequences: &[i64], before: i64, after: i64, revision: i64) -> &'static str {
+        let messages: Vec<_> = sequences.iter().map(|&at| message_json(at, at)).collect();
+        format!(
+            "200 OK\n{{\"messages\":[{}],\"before\":{before},\"after\":{after},\"revision\":{revision}}}",
+            messages.join(",")
+        )
+        .leak()
+    }
+
+    /// Lists changes as pairs of a sequence and a revision.
+    fn changes(changed: &[(i64, i64)]) -> &'static str {
+        let changes: Vec<_> = changed
+            .iter()
+            .map(|&(sequence, revision)| {
+                format!(
+                    r#"{{"id":"{}","revision":{revision},"message":{}}}"#,
+                    Uuid::from_u128(sequence as u128),
+                    message_json(sequence, revision)
+                )
+            })
+            .collect();
+        format!("200 OK\n{{\"changes\":[{}]}}", changes.join(",")).leak()
+    }
+
+    fn timeline(cursor: &str) -> String {
+        format!("/api/v1/channels/{CHANNEL}/timeline?{cursor}")
+    }
+
+    fn changes_after(revision: i64) -> String {
+        format!("/api/v1/channels/{CHANNEL}/messages/changes?after={revision}")
+    }
+
+    fn arrives(sequence: i64) -> Hint {
+        Hint::Message {
+            channel: CHANNEL,
+            author: Some(Uuid::from_u128(7)),
+            sequence: Some(sequence),
+            created: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_result_opens_a_window_that_grows_into_the_newest_history() {
+        let (mut worker, requests) = worker(vec![
+            page(&[90, 91], 90, 0, 91),
+            page(&[20, 21, 22], 20, 22, 91),
+            // Only changes inside the window belong to it.
+            changes(&[(21, 92), (91, 93), (94, 94)]),
+            page(&[90, 91, 94], 0, 0, 90),
+            changes(&[(91, 93)]),
+        ])
+        .await;
+        worker.select(Some(CHANNEL));
+        worker.settle_loads().await;
+        worker.open(CHANNEL, 21);
+        assert!(!worker.snapshot.history.loaded);
+        worker.settle_loads().await;
+        assert_eq!(worker.sequences(), [20, 21, 22]);
+        assert!(!worker.is_marked());
+
+        // A new message stays out of the window, but marks the channel.
+        worker.hint(arrives(94));
+        worker.settle_loads().await;
+        assert_eq!(worker.sequences(), [20, 21, 22]);
+        assert_eq!(worker.snapshot.history.messages[1].revision, 92);
+        assert!(worker.is_marked() && worker.live.is_some());
+
+        worker.action(Action::Newer(CHANNEL));
+        let page = worker.loads.join_next_with_id().await.unwrap();
+        worker.loaded(page);
+        worker.note_read();
+        assert_eq!(worker.snapshot.history.revision, 90, "the lower one counts");
+        assert!(worker.is_marked(), "changes are still missing");
+        worker.settle_loads().await;
+        assert_eq!(worker.sequences(), [20, 21, 22, 90, 91, 94]);
+        assert_eq!(worker.snapshot.history.messages[4].revision, 93);
+        assert!(!worker.is_marked() && worker.live.is_none());
+        assert_eq!(
+            requests.join().unwrap(),
+            [
+                timeline("before=0"),
+                timeline("around=21"),
+                changes_after(91),
+                timeline("after=22"),
+                changes_after(90),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_result_and_the_way_back_reuse_loaded_messages() {
+        let (mut worker, requests) = worker(vec![
+            page(&[90, 91], 90, 0, 91),
+            page(&[20, 21], 20, 21, 91),
+            page(&[40, 41], 40, 41, 91),
+            changes(&[]),
+            changes(&[]),
+        ])
+        .await;
+        worker.select(Some(CHANNEL));
+        worker.settle_loads().await;
+        worker.open(CHANNEL, 20);
+        worker.settle_loads().await;
+        let first = worker.snapshot.history.target;
+        worker.open(CHANNEL, 40);
+        worker.settle_loads().await;
+        assert_eq!(worker.sequences(), [40, 41]);
+        assert_ne!(worker.snapshot.history.target, first);
+        // This one is in the kept newest history.
+        worker.open(CHANNEL, 90);
+        assert_eq!(worker.sequences(), [90, 91]);
+        assert!(worker.live.is_none());
+        worker.settle_loads().await;
+        worker.newest();
+        assert_eq!(worker.snapshot.history.target, None);
+        // Opening a loaded message again reads only the changes.
+        worker.open(CHANNEL, 91);
+        worker.settle_loads().await;
+        let requests = requests.join().unwrap();
+        assert_eq!(
+            requests[1..3],
+            [timeline("around=20"), timeline("around=40")]
+        );
+        assert_eq!(requests[3..], [changes_after(91), changes_after(91)]);
+    }
+
+    #[tokio::test]
+    async fn sending_returns_to_the_newest_messages() {
+        let (mut worker, _requests) =
+            worker(vec![page(&[90], 90, 0, 90), page(&[20], 20, 20, 90)]).await;
+        worker.select(Some(CHANNEL));
+        worker.settle_loads().await;
+        worker.open(CHANNEL, 20);
+        worker.settle_loads().await;
+        worker.announce(CHANNEL, None, Some(95));
+        assert!(worker.is_marked());
+        worker.action(Action::Send {
+            channel: CHANNEL,
+            body: "Hi".into(),
+        });
+        assert_eq!(worker.sequences(), [90]);
+        assert_eq!(worker.snapshot.history.target, None);
+        assert!(!worker.is_marked());
+    }
+
+    #[tokio::test]
+    async fn a_result_in_another_channel_leaves_newest_histories_in_memory() {
+        let (mut worker, requests) = worker(vec![
+            page(&[90], 90, 0, 90),
+            page(&[20], 20, 20, 95),
+            changes(&[]),
+        ])
+        .await;
+        worker.select(Some(OTHER));
+        worker.settle_loads().await;
+        worker.announce(CHANNEL, None, Some(95));
+        worker.open(CHANNEL, 20);
+        worker.settle_loads().await;
+        assert_eq!(worker.sequences(), [20]);
+        assert!(worker.is_marked(), "the new message is not on screen");
+        // Leaving drops the window, and the other channel needs only its changes.
+        worker.select(Some(OTHER));
+        assert_eq!(worker.sequences(), [90]);
+        assert!(worker.live.is_none() && worker.kept.is_empty());
+        worker.settle_loads().await;
+        assert_eq!(requests.join().unwrap().len(), 3);
     }
 }

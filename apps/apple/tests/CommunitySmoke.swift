@@ -68,6 +68,123 @@ enum CommunitySmoke {
         guard reader.state.error != nil else { throw Failure(step: "deleted file refused") }
     }
 
+    /// Sends one message and repeats it while the server limits the rate.
+    static func write(_ body: String, to channel: Channel, as author: CommunityClient) async throws {
+        while true {
+            do {
+                try await author.request("/api/v1/channels/\(channel.id)/messages",
+                                         body: ["body": body, "requestId": UUID().uuidString.lowercased(), "attachments": [String]()])
+                return
+            } catch let error as ServiceError where error.status == 429 { try await Task.sleep(for: .seconds(1)) }
+        }
+    }
+
+    /// Whether the server still counts the channel as unread for this person.
+    static func unread(_ channel: Channel, for reader: CommunityClient) async throws -> Bool {
+        try await JSONDecoder().decode(Membership.self, from: reader.request("/api/v1/me")).unread?.contains(channel.id) == true
+    }
+
+    /// Finds an old message in another channel, reads from it to the newest one and returns to the live history.
+    static func search(_ author: CommunityClient, _ reader: CommunityClient, home: Channel, archive: Channel, suffix: String) async throws {
+        let needle = "Zażółć \(suffix)"
+        try await write(needle, to: archive, as: author)
+        for index in 1...130 { try await write("row \(index) \(suffix)", to: archive, as: author) }
+        try await wait("unread mark of the other channel") { reader.state.unread.contains(archive.id) }
+
+        reader.search(query: " a ", channelId: nil)
+        guard reader.state.search.error == "searchHint", !reader.state.search.loading else { throw Failure(step: "short query") }
+        reader.search(query: "+++", channelId: nil)
+        try await wait("query without words") { !reader.state.search.loading }
+        guard reader.state.search.error == "searchHint" else { throw Failure(step: "query without words") }
+        reader.search(query: "row 1 \(suffix)", channelId: home.id)
+        reader.search(query: "zazolc \(suffix)", channelId: nil)
+        try await wait("search results") { !reader.state.search.loading }
+        guard reader.state.search.results.count == 1, let found = reader.state.search.results.first, found.channelId == archive.id,
+              found.excerpt.contains(where: { $0.match && $0.text == "Zażółć" }) else { throw Failure(step: "last search wins and marks the match") }
+        reader.search(query: "row \(suffix)", channelId: archive.id)
+        try await wait("first page of results") { !reader.state.search.loading }
+        let firstPage = reader.state.search.results.count
+        guard firstPage > 0, reader.state.search.before != 0 else { throw Failure(step: "more results exist") }
+        reader.searchMore()
+        try await wait("next page of results") { !reader.state.search.loadingMore }
+        let rows = reader.state.search.results
+        guard rows.count > firstPage, Set(rows.map(\.messageId)).count == rows.count else { throw Failure(step: "next page of results") }
+
+        // The second chosen result wins, although the first one was asked for earlier.
+        reader.openMessage(channelId: archive.id, sequence: found.sequence + 70)
+        reader.openMessage(channelId: archive.id, sequence: found.sequence)
+        try await wait("window around the message") { reader.state.messages?.contains { $0.body == needle } == true && !reader.state.catchingUp }
+        guard reader.state.channel?.id == archive.id, reader.state.openedWindow, reader.state.hasNewer, reader.state.targetSequence == found.sequence,
+              reader.state.messages?.contains(where: { $0.body == "row 70 \(suffix)" }) == false else { throw Failure(step: "second result wins") }
+        let window = reader.state.messages?.count
+        reader.openMessage(channelId: archive.id, sequence: found.sequence + 1)
+        guard reader.state.messages?.count == window, reader.state.targetSequence == found.sequence + 1 else { throw Failure(step: "loaded message needs no request") }
+
+        // An old window reports nothing as read, and new messages do not enter it.
+        try await write("live \(suffix)", to: archive, as: author)
+        try await wait("mark for a newer message") { reader.state.newerArrived }
+        try await Task.sleep(for: .seconds(1.5))
+        guard reader.state.messages?.contains(where: { $0.body == "live \(suffix)" }) == false, reader.state.unread.contains(archive.id),
+              try await unread(archive, for: reader) else { throw Failure(step: "old window keeps the channel unread") }
+
+        // Messages sent while the last pages load must not get lost.
+        let writing = Task { for index in 1...20 { try await write("late \(index) \(suffix)", to: archive, as: author) } }
+        while reader.state.hasNewer {
+            reader.loadNewer()
+            try await wait("newer page") { !reader.state.loadingNewer }
+            guard reader.state.error == nil else { throw Failure(step: "newer page") }
+        }
+        try await writing.value
+        let expected = [needle] + (1...130).map { "row \($0) \(suffix)" } + ["live \(suffix)"] + (1...20).map { "late \($0) \(suffix)" }
+        try await wait("complete history up to the newest message") {
+            reader.state.messages?.map(\.body).filter { $0.hasSuffix(suffix) } == expected && !reader.state.catchingUp
+        }
+        guard !reader.state.newerArrived, !reader.state.unread.contains(archive.id) else { throw Failure(step: "read to the end") }
+        try await Task.sleep(for: .seconds(2))
+        guard try await !unread(archive, for: reader) else { throw Failure(step: "reached end is reported as read") }
+
+        // The window that reached the end is now the channel's history, so an old message is there at once.
+        reader.select(channel: home)
+        guard !reader.state.openedWindow, reader.state.targetSequence == nil else { throw Failure(step: "leaving ends the search position") }
+        reader.openMessage(channelId: archive.id, sequence: found.sequence)
+        guard reader.state.messages?.contains(where: { $0.body == needle }) == true, !reader.state.openedWindow else { throw Failure(step: "history kept") }
+        let navigation = reader.state.navigation
+        reader.backToNewest()
+        guard reader.state.targetSequence == nil, reader.state.navigation > navigation, reader.state.messages?.last?.body == expected.last
+        else { throw Failure(step: "back to the newest message") }
+
+        // The author has only the newest page, so sending and choosing the open channel return from a window.
+        author.openMessage(channelId: archive.id, sequence: found.sequence)
+        try await wait("author's window") { author.state.messages?.contains { $0.body == needle } == true && !author.state.catchingUp }
+        guard author.state.openedWindow else { throw Failure(step: "author's window") }
+        author.select(channel: archive)
+        guard !author.state.openedWindow, author.state.targetSequence == nil else { throw Failure(step: "choosing the open channel") }
+        try await wait("author's newest page") { author.state.messages?.last?.body == expected.last }
+        author.openMessage(channelId: archive.id, sequence: found.sequence)
+        try await wait("author's second window") { author.state.messages?.contains { $0.body == needle } == true }
+        author.send(body: "reply \(suffix)") { _ in }
+        guard !author.state.openedWindow else { throw Failure(step: "sending returns to the newest message") }
+        try await wait("reply in the live history") { author.state.messages?.last?.body == "reply \(suffix)" && !author.state.sending }
+
+        // A deleted target shows its neighbours.
+        let fresh = found.sequence
+        author.openMessage(channelId: archive.id, sequence: fresh)
+        try await wait("message to delete") { author.state.messages?.contains { $0.sequence == fresh } == true }
+        guard let old = author.state.messages?.first(where: { $0.sequence == fresh }) else { throw Failure(step: "message to delete") }
+        author.delete(message: old)
+        try await wait("deleted in the window") { author.state.messages?.contains { $0.sequence == fresh } == false && !author.state.busy }
+        author.backToNewest()
+        author.openMessage(channelId: archive.id, sequence: fresh)
+        try await wait("neighbours of a deleted message") { author.state.messages?.contains { $0.body == "row 1 \(suffix)" } == true }
+        guard author.state.targetSequence == fresh, author.state.messages?.contains(where: { $0.sequence == fresh }) == false
+        else { throw Failure(step: "neighbours of a deleted message") }
+        author.select(channel: home)
+        reader.select(channel: home)
+        guard reader.state.search.channelId == home.id, reader.state.search.results.isEmpty else { throw Failure(step: "this channel means the open one") }
+        reader.search(query: "live \(suffix)", channelId: nil)
+        try await wait("results in all channels") { !reader.state.search.loading }
+    }
+
     static func main() async throws {
         guard CommandLine.arguments.count >= 2,
               let url = URL(string: CommandLine.arguments[1]), ["127.0.0.1", "localhost"].contains(url.host)
@@ -132,6 +249,9 @@ enum CommunitySmoke {
         author.delete(message: original)
         try await wait("peer received deletion") { reader.state.messages?.contains { $0.id == original.id } == false && !author.state.busy }
         try await files(author, reader)
+        guard let archive = author.state.membership?.channels.first(where: { $0.kind == "text" && !$0.archived && $0.id != channel.id })
+        else { throw Failure(step: "a second text channel") }
+        try await search(author, reader, home: channel, archive: archive, suffix: suffix)
         let identity = author.state.membership?.participant.id
         author.networkAvailable()
         guard !author.state.connected else { throw Failure(step: "new network replaces the connection") }
@@ -154,7 +274,9 @@ enum CommunitySmoke {
             }
         }
         author.switchServer()
+        guard !reader.state.search.results.isEmpty else { throw Failure(step: "results stay until the server changes") }
         reader.switchServer()
-        print("Passed origin, message validation, two guest admissions, live create/edit/delete, files and images, drafts, channel memory, reconnection, and session restoration.")
+        guard reader.state.search.query.isEmpty, reader.state.search.results.isEmpty else { throw Failure(step: "a left server forgets the search") }
+        print("Passed origin, message validation, two guest admissions, live create/edit/delete, files and images, drafts, channel memory, message search, reconnection, and session restoration.")
     }
 }

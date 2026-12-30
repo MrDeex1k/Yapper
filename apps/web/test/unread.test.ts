@@ -110,3 +110,31 @@ test("a channel read elsewhere during a community read is confirmed with the ser
   expect(state.marks).toEqual([]);
   expect(unread.readElsewhere("a", 7)).toBe(true);
 });
+
+test("a historical window reports what was seen live and nothing else until live resumes", async () => {
+  const reports: [string, number][] = [];
+  const unread = createUnread("me", {
+    onChange: () => {},
+    visible: () => true,
+    report: async (channel, sequence) => {
+      reports.push([channel, sequence]);
+    },
+  });
+  try {
+    unread.seen("a", [{ authorId: "other", sequence: 10 } as Message]);
+    unread.seen("b", [{ authorId: "other", sequence: 20 } as Message]);
+    unread.suspend();
+    expect(reports).toEqual([
+      ["a", 10],
+      ["b", 20],
+    ]);
+    unread.seen("b", [{ authorId: "other", sequence: 30 } as Message]);
+    unread.flush();
+    expect(reports).toHaveLength(2);
+    unread.show("b");
+    unread.flush();
+    expect(reports.at(-1)).toEqual(["b", 30]);
+  } finally {
+    unread.close();
+  }
+});

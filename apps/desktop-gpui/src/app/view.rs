@@ -39,6 +39,40 @@ enum WorkspaceLayout {
 impl Render for Yapper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.previews.next_frame();
+        if self.target_pending
+            && !self.search.open
+            && self
+                .chat
+                .as_ref()
+                .is_some_and(|chat| chat.messages.is_some())
+        {
+            self.target_pending = false;
+            if let Some(chat) = &self.chat {
+                chat.reveal_target();
+            }
+            window.focus(&self.target_focus, cx);
+            let id = self
+                .chat
+                .as_ref()
+                .map(|chat| (chat.generation, chat.id, chat.target));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app
+                        .chat
+                        .as_ref()
+                        .map(|chat| (chat.generation, chat.id, chat.target))
+                        == id
+                    {
+                        app.highlight_target = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let surface = div()
             .size_full()
             .bg(rgb(BACKGROUND))
@@ -849,6 +883,9 @@ impl Yapper {
                         )
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.channels_open = !app.channels_open;
+                            if app.channels_open {
+                                app.search.open = false;
+                            }
                             cx.notify();
                         })),
                 )
@@ -871,6 +908,21 @@ impl Yapper {
                         } else {
                             copy.reconnecting
                         }),
+                )
+            })
+            .when(channel.is_some(), |bar| {
+                bar.child(
+                    message_icon_button(
+                        "search-messages".into(),
+                        "icons/search.svg",
+                        copy.search_messages,
+                        ACCENT,
+                        self.search.open,
+                        cx,
+                    )
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.open_search(window, cx);
+                    })),
                 )
             })
             .child(

@@ -42,6 +42,10 @@ final class CommunityClient {
     /// Ordered from the least to the most recently opened channel.
     private var histories: [History] = []
     private var history: History?
+    /// The history opened by a search result. It joins `histories` when it reaches the newest message.
+    private var opened: History?
+    private var searching: Task<Void, Never>?
+    private var searchID = UUID()
     private var drafts: [String: String] = [:]
     private let local: LocalFiles
     private let fileDrafts: FileDrafts
@@ -88,7 +92,7 @@ final class CommunityClient {
             defer { if current() { state[keyPath: mark] = false } }
             do { try await work() }
             catch where Self.isCancellation(error) { }
-            catch { state.error = Self.code(error) }
+            catch { if current() { state.error = Self.code(error) } }
         }
     }
 
@@ -252,6 +256,7 @@ final class CommunityClient {
     private func apply(_ member: Membership) {
         state.membership = member
         if let channels = member.unread { unread.refreshed(channels) }
+        if !state.search.results.isEmpty { state.search.results = listed(state.search.results) }
         let channel = member.channels.first { $0.id == state.channel?.id }
             ?? member.channels.first { $0.kind == "text" && !$0.archived }
             ?? member.channels.first { $0.kind == "text" }
@@ -371,8 +376,13 @@ final class CommunityClient {
                     if channelId == state.channel?.id { state.missed = true }
                     onUnseenMessage?(channel)
                 }
+                if fromOther, let opened, opened.suspendsRead, opened.channelId == event.payload?.channelId {
+                    opened.newerArrived = true
+                    if opened.messages != nil { state.newerArrived = true }
+                    unread.announce(opened.channelId, sequence: event.payload?.sequence ?? 0)
+                }
                 guard let channelId = event.payload?.channelId, channelId != state.channel?.id else {
-                    if event.type == "message.created", let history, history.channelId == event.payload?.channelId,
+                    if event.type == "message.created", opened?.suspendsRead != true, let history, history.channelId == event.payload?.channelId,
                        let previous = try? JSONDecoder().decode(Announcement.self, from: data).payload.previousRevision,
                        let message = try? JSONDecoder().decode(Announced.self, from: data).payload,
                        history.receive(message, after: previous) {
@@ -403,8 +413,18 @@ final class CommunityClient {
         cancelVoice()
         stopMemberSync()
         stopVerification()
+        stopSearch()
+        if state.search.loading || state.search.loadingMore {
+            // An interrupted search can be tried again after the person reconnects.
+            var search = state.search
+            search.loading = false
+            search.loadingMore = false
+            search.error = problem
+            state.search = search
+        }
         history?.cancel()
         state.loadingOlder = false
+        state.loadingNewer = false
         eventLoop?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
@@ -501,38 +521,99 @@ final class CommunityClient {
     }
 
     func select(channel: Channel) {
-        guard state.connectionProblem == nil, channel.kind == "text", channel.id != state.channel?.id else { return }
-        show(channel)
+        guard state.connectionProblem == nil, channel.kind == "text" else { return }
+        if channel.id == state.channel?.id { backToNewest() } else { show(channel) }
     }
 
     /// Opens a channel from memory at once and reads only what changed since the last visit.
     private func show(_ channel: Channel?) {
-        history?.cancel()
-        history?.trimCache()
+        leaveHistory()
+        opened = nil
         unread.show(channel?.id)
         history = channel.map { channel in histories.first { $0.channelId == channel.id } ?? History(channelId: channel.id) }
-        if let history {
-            histories.removeAll { $0 === history }
-            histories.append(history)
-            if histories.count > Self.keptHistories { histories.removeFirst() }
+        if let history { keep(history) }
+        if channel?.id != state.channel?.id && state.search.channelId != nil {
+            updateSearch(query: state.search.query, channelId: channel?.id)
         }
+        display(channel, target: nil)
+    }
+
+    /// Makes a history the live one of its channel and the most recently opened.
+    private func keep(_ history: History) {
+        histories.removeAll { $0.channelId == history.channelId }
+        histories.append(history)
+        if histories.count > Self.keptHistories { histories.removeFirst() }
+    }
+
+    private func leaveHistory() {
+        history?.cancel()
+        // An opened window that did not reach the newest message is discarded anyway.
+        if let history, histories.contains(where: { $0 === history }) { history.trimCache() }
+    }
+
+    private func display(_ channel: Channel?, target: Int64?) {
         var next = state
         next.channel = channel
         next.missed = false
         next.messages = history?.messages
         next.hasOlder = (history?.before ?? 0) != 0
+        next.hasNewer = (history?.after ?? 0) != 0
+        next.catchingUp = history?.catchingUp ?? false
         next.loadingOlder = false
+        next.loadingNewer = false
+        next.openedWindow = opened != nil
+        next.targetSequence = target
+        next.newerArrived = history?.newerArrived ?? false
         next.files = files(of: channel)
         state = next
         syncChat()
     }
 
+    /// Opens a channel at one message. Only a message that is not loaded yet needs a request.
+    func openMessage(channelId: String, sequence: Int64) {
+        guard state.connectionProblem == nil, sequence > 0,
+              let channel = state.membership?.channels.first(where: { $0.id == channelId && $0.kind == "text" }) else { return }
+        // An older part of the history suspends the reports, so send what the person has seen until now.
+        reportRead()
+        let live = histories.first { $0.channelId == channelId }
+        let window = opened.flatMap { $0.channelId == channelId ? $0 : nil }
+        let target = [live, window].compactMap(\.self).first { $0.messages?.contains { $0.sequence == sequence } == true }
+            ?? History(channelId: channelId, around: sequence)
+        if history === target {
+            state.targetSequence = sequence
+            state.navigation += 1
+            return
+        }
+        leaveHistory()
+        history = target
+        opened = target === live ? nil : target
+        if target === live { keep(target) }
+        unread.show(target.suspendsRead ? nil : channelId)
+        state.navigation += 1
+        display(channel, target: sequence)
+    }
+
+    /// Leaves the opened message or window for the live end of the same channel.
+    func backToNewest() {
+        guard let channel = state.channel, opened != nil || state.targetSequence != nil else { return }
+        show(channel)
+        state.navigation += 1
+    }
+
     private func publish(_ source: History) {
         guard source === history else { return }
+        if source === opened && !source.suspendsRead { keep(source) }
         var next = state
         next.messages = source.messages
         next.hasOlder = source.before != 0
+        next.hasNewer = source.after != 0
+        next.catchingUp = source.catchingUp
+        if !source.suspendsRead { source.newerArrived = false }
+        next.newerArrived = source.newerArrived
         state = next
+        // The newest messages are not on screen, so nothing counts as read.
+        if source.suspendsRead { return }
+        if source === opened { unread.show(source.channelId) }
         let own = state.membership?.participant.id
         guard let newest = source.messages?.last(where: { $0.authorId != own }) else { return }
         unread.seen(source.channelId, sequence: newest.sequence)
@@ -547,7 +628,7 @@ final class CommunityClient {
 
     /// Tells the server how far the person read, so their other devices drop the marks.
     private func reportRead() {
-        guard visible, let owner = session, state.connectionProblem == nil else { return }
+        guard visible, opened?.suspendsRead != true, let owner = session, state.connectionProblem == nil else { return }
         for (channelId, sequence) in unread.takeReports() {
             Task {
                 do { try await request("/api/v1/channels/\(channelId)/read", body: ["sequence": sequence], using: owner) }
@@ -593,16 +674,23 @@ final class CommunityClient {
     }
 
     private func readPage(_ target: History, owner: Session, before: Int64) async throws {
-        struct Page: Decodable { let messages: [Message]; let before, revision: Int64 }
-        let path = "/api/v1/channels/\(pathSegment(target.channelId))/timeline?before=\(before)"
+        let around = before == 0 ? target.around : nil
+        let page = try await page(target, owner: owner, cursor: around.map { "around=\($0)" } ?? "before=\(before)")
+        target.before = page.before
+        if before == 0 {
+            target.revision = page.revision
+            // The first page without a target always holds the newest messages.
+            target.after = around == nil ? 0 : page.after ?? 0
+        }
+        target.merge(page.messages)
+        publish(target)
+    }
+
+    private func page(_ target: History, owner: Session, cursor: String) async throws -> Page {
+        let path = "/api/v1/channels/\(pathSegment(target.channelId))/timeline?\(cursor)"
         let page = try await JSONDecoder().decode(Page.self, from: request(path, using: owner))
         try Task.checkCancellation()
-        var items = Dictionary(uniqueKeysWithValues: page.messages.map { ($0.id, $0) })
-        for message in target.messages ?? [] { items[message.id] = message }
-        target.before = page.before
-        if before == 0 { target.revision = page.revision }
-        target.messages = items.values.sorted { $0.sequence < $1.sequence }
-        publish(target)
+        return page
     }
 
     private func readLatest(_ target: History, owner: Session) async throws {
@@ -613,18 +701,20 @@ final class CommunityClient {
             let path = "/api/v1/channels/\(pathSegment(target.channelId))/messages/changes?after=\(cursor)"
             let changes = try await JSONDecoder().decode(Changes.self, from: request(path, using: owner)).changes
             try Task.checkCancellation()
-            guard let latest = changes.map(\.revision).max(), latest > cursor else { return }
+            guard let latest = changes.map(\.revision).max(), latest > cursor else { break }
             var items = Dictionary(uniqueKeysWithValues: (target.messages ?? []).map { ($0.id, $0) })
             for change in changes where change.revision > (items[change.id]?.revision ?? -1) {
                 if let message = change.message {
-                    if message.sequence >= target.before { items[change.id] = message }
+                    if message.sequence >= target.before && (target.after == 0 || message.sequence <= target.after) { items[change.id] = message }
                 } else { items.removeValue(forKey: change.id) }
             }
             target.revision = max(latest, target.revision ?? 0)
             target.messages = items.values.sorted { $0.sequence < $1.sequence }
+            if changes.count < 100 { break }
             publish(target)
-            if changes.count < 100 { return }
         }
+        target.catchingUp = false
+        publish(target)
     }
 
     func loadOlder() {
@@ -633,6 +723,94 @@ final class CommunityClient {
             try await target.exclusively {
                 if target.before != 0 { try await self.readPage(target, owner: owner, before: target.before) }
             }
+        }
+    }
+
+    func loadNewer() {
+        guard let target = opened, let owner = session, !state.loadingNewer, state.connectionProblem == nil, target.after != 0 else { return }
+        target.newer = perform(\.loadingNewer, while: { target === self.history }) {
+            var needsSync = false
+            try await target.exclusively {
+                guard target.after != 0 else { return }
+                let page = try await self.page(target, owner: owner, cursor: "after=\(target.after)")
+                target.merge(page.messages)
+                target.after = page.after ?? 0
+                let staleRevision = target.revision.map { page.revision < $0 } ?? false
+                if target.after == 0 || staleRevision {
+                    // Messages created between the two reads are in the changes since the older one.
+                    target.revision = min(target.revision ?? page.revision, page.revision)
+                    if target.after == 0 { target.catchingUp = true }
+                    needsSync = true
+                }
+                self.publish(target)
+            }
+            if needsSync && target === self.history { self.syncChat() }
+        }
+    }
+
+    /// Keeps the text and the scope while the person writes. Only `search` asks the server.
+    func updateSearch(query: String, channelId: String?) {
+        guard state.search.query != query || state.search.channelId != channelId else { return }
+        stopSearch()
+        state.search = MessageSearchState(query: query, channelId: channelId)
+    }
+
+    func search(query: String, channelId: String?) {
+        guard state.connectionProblem == nil else { return }
+        stopSearch()
+        state.search = MessageSearchState(query: query, channelId: channelId, submitted: true)
+        if chatMessageLength(query) < 3 { state.search.error = "searchHint" } else { readSearch(before: 0) }
+    }
+
+    func searchMore() {
+        guard state.connectionProblem == nil, state.search.before != 0, !state.search.loading, !state.search.loadingMore else { return }
+        readSearch(before: state.search.before)
+    }
+
+    private func stopSearch() {
+        searching?.cancel()
+        searching = nil
+        searchID = UUID()
+    }
+
+    /// Results from the channels that the person can still see.
+    private func listed(_ results: [SearchResult]) -> [SearchResult] {
+        let channels = Set(state.membership?.channels.map(\.id) ?? [])
+        return results.filter { channels.contains($0.channelId) }
+    }
+
+    private func readSearch(before: Int64) {
+        guard let owner = session else { return }
+        struct Found: Decodable { let results: [SearchResult]; let before: Int64 }
+        let id = UUID()
+        searchID = id
+        let more = before != 0
+        var started = state.search
+        started.loading = !more
+        started.loadingMore = more
+        started.error = nil
+        state.search = started
+        var body: [String: Any] = ["query": state.search.query.trimmingCharacters(in: .whitespacesAndNewlines)]
+        body["channelId"] = state.search.channelId
+        if more { body["before"] = before }
+        searching = Task {
+            let answer: Result<Found, Error>
+            do { answer = .success(try await JSONDecoder().decode(Found.self, from: request("/api/v1/messages/search", body: body, using: owner))) }
+            catch { answer = .failure(error) }
+            // A newer search or another server has replaced this one.
+            guard id == searchID else { return }
+            var next = state.search
+            next.loading = false
+            next.loadingMore = false
+            switch answer {
+            case .success(let found):
+                let known = Set(next.results.map(\.messageId))
+                next.results += listed(found.results).filter { !known.contains($0.messageId) }
+                next.before = found.before
+            case .failure(let error):
+                next.error = (error as? ServiceError)?.status == 400 ? "searchHint" : Self.code(error)
+            }
+            state.search = next
         }
     }
 
@@ -751,8 +929,10 @@ final class CommunityClient {
 
     /// Clears the channel's draft on success, unless it changed while the message was on its way.
     func send(body: String, completion: @escaping (Bool) -> Void) {
-        guard !state.sending, let target = history, let channel = state.channel, channel.id == target.channelId,
+        guard !state.sending, let channel = state.channel,
               let member = state.membership?.participant, !channel.archived, canSend(body, state.files), state.connectionProblem == nil else { return }
+        backToNewest()
+        guard let shown = history, shown.channelId == channel.id else { return }
         let draft = draftKey(channel.id)
         let files = state.files.compactMap(\.id)
         let key = "pending:\(state.origin):\(member.id):\(channel.id)"
@@ -767,6 +947,9 @@ final class CommunityClient {
             if drafts[draft]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[draft] = nil }
             fileDrafts.sent(draft, files)
             let sent = try? JSONDecoder().decode(Message.self, from: reply)
+            // The person may have opened a search result while the message was on its way.
+            if state.channel?.id == channel.id { backToNewest() }
+            let target = histories.first { $0.channelId == channel.id } ?? shown
             if let sent {
                 target.add(sent)
                 publish(target)
@@ -937,7 +1120,9 @@ final class CommunityClient {
         memberFailures = 0
         history?.cancel()
         history = nil
+        opened = nil
         histories = []
+        stopSearch()
         report?.cancel()
         report = nil
         stopVerification()
@@ -952,13 +1137,27 @@ final class CommunityClient {
     }
 }
 
+/// `after` is missing on older servers, where the first page always holds the newest messages.
+private struct Page: Decodable {
+    let messages: [Message]
+    let before, revision: Int64
+    let after: Int64?
+}
+
 /// One text channel's loaded messages. They outlive the visit, so returning shows them at once.
 @MainActor
 private final class History {
     let channelId: String
+    /// The chosen message of an opened window. Nil for the live history.
+    let around: Int64?
     var messages: [Message]?
     var revision: Int64?
     var before: Int64 = 0
+    /// The newest loaded message while newer ones exist, otherwise 0.
+    var after: Int64 = 0
+    /// Set until all changes since the loaded pages are read.
+    var catchingUp: Bool
+    var newer: Task<Void, Never>?
     var sync: Task<Void, Never>?
     var syncID: UUID?
     var older: Task<Void, Never>?
@@ -968,7 +1167,22 @@ private final class History {
     var reported: String?
     private var turn: Task<Void, Error>?
 
-    init(channelId: String) { self.channelId = channelId }
+    init(channelId: String, around: Int64? = nil) {
+        self.channelId = channelId
+        self.around = around
+        catchingUp = around != nil
+    }
+
+    /// Whether newer messages may exist that are not on screen.
+    var newerArrived = false
+    var suspendsRead: Bool { messages == nil && around != nil || after != 0 || catchingUp }
+
+    /// Adds a page. Messages that are already here can be newer than the page.
+    func merge(_ page: [Message]) {
+        var items = Dictionary(uniqueKeysWithValues: page.map { ($0.id, $0) })
+        for message in messages ?? [] { items[message.id] = message }
+        messages = items.values.sorted { $0.sequence < $1.sequence }
+    }
 
     /// Page reads and change reads take turns, so a late page cannot restore a deleted message.
     func exclusively(_ work: @escaping () async throws -> Void) async throws {
@@ -1028,6 +1242,8 @@ private final class History {
         stopSync()
         older?.cancel()
         older = nil
+        newer?.cancel()
+        newer = nil
     }
 }
 

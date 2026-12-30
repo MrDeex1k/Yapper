@@ -105,6 +105,10 @@ export const MessageHistory = memo(function MessageHistory({
   hasOlder,
   loadingOlder,
   onLoadOlder,
+  hasNewer = false,
+  loadingNewer = false,
+  onLoadNewer,
+  target,
   onChanged,
   onModerate,
   onModerationError,
@@ -122,6 +126,10 @@ export const MessageHistory = memo(function MessageHistory({
   hasOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
+  hasNewer?: boolean;
+  loadingNewer?: boolean;
+  onLoadNewer?: () => void;
+  target?: { sequence: number; request: number } | null;
   onChanged: (channel: string) => void;
   onModerate: (id: string) => void;
   onModerationError: (error: unknown) => void;
@@ -171,11 +179,33 @@ export const MessageHistory = memo(function MessageHistory({
       node.removeEventListener("contextmenu", context);
     };
   }, []);
-  const followLatest = useRef(true);
+  const followLatest = useRef(!target);
+  const previousTarget = useRef(target);
+  const focusedTarget = useRef<number | undefined>(undefined);
+  const highlight = useRef<{ row: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null);
+  useEffect(
+    () => () => {
+      if (highlight.current) {
+        clearTimeout(highlight.current.timer);
+        delete highlight.current.row.dataset.searchTarget;
+      }
+    },
+    [],
+  );
   const viewHeight = useRef(0);
   const anchor = useRef({ id: "", top: 0 });
   const liveSince = useRef(Infinity);
   const newest = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const targetCleared = previousTarget.current !== target && !target;
+    if (previousTarget.current !== target) followLatest.current = !target;
+    if (hasNewer) followLatest.current = false;
+    previousTarget.current = target;
+    if (targetCleared && !hasNewer && history.current) {
+      history.current.scrollTop = history.current.scrollHeight;
+      anchor.current = topMessage(history.current);
+    }
+  }, [hasNewer, target]);
   useEffect(() => {
     liveSince.current = live && historyReady ? performance.now() : Infinity;
   }, [live, historyReady]);
@@ -204,6 +234,34 @@ export const MessageHistory = memo(function MessageHistory({
     }
     anchor.current = topMessage(node);
   }, [items]);
+  useLayoutEffect(() => {
+    if (!target && highlight.current) {
+      clearTimeout(highlight.current.timer);
+      delete highlight.current.row.dataset.searchTarget;
+      highlight.current = null;
+    }
+    if (!target || !historyReady || focusedTarget.current === target.request) return;
+    if (highlight.current) {
+      clearTimeout(highlight.current.timer);
+      delete highlight.current.row.dataset.searchTarget;
+      highlight.current = null;
+    }
+    const node = history.current;
+    const row = node?.querySelector<HTMLElement>(`[data-sequence="${target.sequence}"]`);
+    const destination = row ?? node?.querySelector<HTMLElement>("[data-message-missing]");
+    if (!destination || !node) return;
+    focusedTarget.current = target.request;
+    destination.scrollIntoView({ block: "center", behavior: "instant" });
+    destination.focus({ preventScroll: true });
+    anchor.current = topMessage(node);
+    if (!row) return;
+    row.dataset.searchTarget = "true";
+    const timer = setTimeout(() => {
+      delete row.dataset.searchTarget;
+      if (highlight.current?.timer === timer) highlight.current = null;
+    }, 1800);
+    highlight.current = { row, timer };
+  }, [target, historyReady, items]);
   useEffect(() => {
     const node = history.current;
     if (!node) return;
@@ -217,6 +275,17 @@ export const MessageHistory = memo(function MessageHistory({
     return () => observer.disconnect();
   }, []);
   const days = items.map((item) => dayLabel(item, locale));
+  // The notice takes the place of a removed target, between its neighbours.
+  let missingIndex = -1;
+  if (target && historyReady && !items.some((item) => item.sequence === target.sequence)) {
+    const next = items.findIndex((item) => item.sequence > target.sequence);
+    missingIndex = next < 0 ? items.length : next;
+  }
+  const missing = (
+    <output className="composer-hint" data-message-missing tabIndex={-1}>
+      {t.messageMissing}
+    </output>
+  );
   return (
     <section
       ref={history}
@@ -229,9 +298,17 @@ export const MessageHistory = memo(function MessageHistory({
         const node = event.currentTarget;
         // A scroll event can arrive before the resize is handled, and then says nothing about intent.
         if (node.clientHeight === viewHeight.current)
-          followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+          followLatest.current =
+            !hasNewer && node.scrollHeight - node.scrollTop - node.clientHeight < 32;
         anchor.current = topMessage(node);
         if (hasOlder && !loadingOlder && !locked && node.scrollTop < loadOlderPx) onLoadOlder();
+        if (
+          hasNewer &&
+          !loadingNewer &&
+          !locked &&
+          node.scrollHeight - node.scrollTop - node.clientHeight < loadOlderPx
+        )
+          onLoadNewer?.();
       }}
     >
       {hasOlder && (
@@ -262,6 +339,7 @@ export const MessageHistory = memo(function MessageHistory({
       )}
       {items.map((message, index) => (
         <Fragment key={message.id}>
+          {index === missingIndex && missing}
           {days[index] !== days[index - 1] && <p className="message-day">{days[index]}</p>}
           <MessageRow
             grouped={continuesGroup(items[index - 1], message)}
@@ -279,6 +357,19 @@ export const MessageHistory = memo(function MessageHistory({
           />
         </Fragment>
       ))}
+      {missingIndex === items.length && missing}
+      {hasNewer && (
+        <div className="history-pagination">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={locked || loadingNewer}
+            onClick={onLoadNewer}
+          >
+            {loadingNewer ? t.loadingHistory : t.loadNewer}
+          </Button>
+        </div>
+      )}
     </section>
   );
 });
@@ -391,7 +482,14 @@ const MessageRow = memo(function MessageRow({
     }
   }
   return (
-    <article ref={row} className="message-row" data-grouped={grouped} data-message={message.id}>
+    <article
+      ref={row}
+      className="message-row"
+      data-grouped={grouped}
+      data-message={message.id}
+      data-sequence={message.sequence}
+      tabIndex={-1}
+    >
       <span aria-hidden="true" className="person-avatar" data-tone={avatarTone(message.authorId)}>
         {message.nickname.slice(0, 1).toUpperCase()}
       </span>

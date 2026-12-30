@@ -85,6 +85,9 @@ class MobileClient internal constructor(
     /** Ordered from the least to the most recently opened channel. */
     private val histories = LinkedHashMap<String, History>()
     private var history: History? = null
+    private var opened: History? = null
+    private var searchJob: Job? = null
+    private var searchGeneration = 0L
     private val drafts = mutableMapOf<String, String>()
     private val local = LocalFiles(cache)
     private val fileDrafts: FileDrafts = FileDrafts(scope, local, ::showFiles)
@@ -115,11 +118,11 @@ class MobileClient internal constructor(
     }
 
     private fun action(work: suspend () -> Unit) {
-        if (!state.busy) perform({ copy(busy = it) }, work)
+        if (!state.busy) perform({ copy(busy = it) }, work = work)
     }
 
     /** Marks only its own kind of work, so sending or loading does not block the other actions. */
-    private fun perform(mark: MobileState.(Boolean) -> MobileState, work: suspend () -> Unit): Job {
+    private fun perform(mark: MobileState.(Boolean) -> MobileState, valid: () -> Boolean = { true }, work: suspend () -> Unit): Job {
         set(state.mark(true).copy(error = null))
         return scope.launch {
             try {
@@ -127,9 +130,9 @@ class MobileClient internal constructor(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                set(state.copy(error = failure.errorCode))
+                if (valid()) set(state.copy(error = failure.errorCode))
             } finally {
-                set(state.mark(false))
+                if (valid()) set(state.mark(false))
             }
         }
     }
@@ -301,7 +304,9 @@ class MobileClient internal constructor(
     /** Keeps the unread list apart, because it changes more often than the rest of the membership. */
     private fun acceptMembership(member: Membership) {
         member.unread?.let(unread::refreshed)
-        set(state.copy(membership = member.copy(unread = null), unread = unread.channels))
+        val channels = member.channels.map { it.id }.toSet()
+        set(state.copy(membership = member.copy(unread = null), unread = unread.channels,
+            search = state.search.copy(results = state.search.results.filter { it.channelId in channels })))
     }
 
     private fun Membership.defaultTextChannel() = channels.firstOrNull { it.kind == "text" && !it.archived }
@@ -387,6 +392,14 @@ class MobileClient internal constructor(
             "message.created", "messages.changed" -> {
                 val channelId = event.payload?.get("channelId")?.jsonPrimitive?.contentOrNull
                 if (channelId == null || channelId == state.channel?.id) {
+                    if (opened != null && history?.suspendsRead == true &&
+                        event.type == "message.created" && event.payload?.get("authorId")?.jsonPrimitive?.contentOrNull != state.membership?.participant?.id
+                    ) {
+                        // The mark stays in the channel list when the person leaves without reading on.
+                        unread.announce(channelId ?: return, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: 0)
+                        opened?.newerArrived = true
+                        set(state.copy(newerArrived = history?.messages != null, unread = unread.channels))
+                    }
                     if (!receiveMessage(event)) syncChat()
                     return
                 }
@@ -409,6 +422,7 @@ class MobileClient internal constructor(
     private fun receiveMessage(event: Event): Boolean {
         val payload = event.payload ?: return false
         val target = history ?: return false
+        if (opened?.suspendsRead == true) return false
         // Older servers do not name the previous revision.
         val previous = payload["previousRevision"]?.jsonPrimitive?.longOrNull ?: return false
         val message = runCatching { wire.decodeFromJsonElement<Message>(payload) }.getOrNull() ?: return false
@@ -423,8 +437,13 @@ class MobileClient internal constructor(
         cancelVoice()
         memberSync?.cancel()
         verification?.cancel()
+        searchGeneration++
+        searchJob?.cancel()
         history?.cancel()
-        set(state.copy(connected = false, connectionProblem = problem, loadingOlder = false))
+        val search = state.search
+        set(state.copy(connected = false, connectionProblem = problem, loadingOlder = false, loadingNewer = false,
+            // An interrupted search can be tried again after the person reconnects.
+            search = if (search.loading || search.loadingMore) search.copy(loading = false, loadingMore = false, error = problem) else search))
         socket?.cancel()
     }
 
@@ -518,29 +537,47 @@ class MobileClient internal constructor(
     }
 
     fun select(channel: Channel) {
-        if (state.connectionProblem != null || channel.kind != "text" || state.channel?.id == channel.id) return
+        if (state.connectionProblem != null || channel.kind != "text") return
+        if (state.channel?.id == channel.id) {
+            if (opened != null || state.targetSequence != null) backToNewest()
+            return
+        }
         show(channel)
     }
 
+    private fun keepHistory(item: History) {
+        histories.remove(item.channelId)
+        histories[item.channelId] = item
+        if (histories.size > KEPT_HISTORIES) histories.remove(histories.keys.first())
+    }
+
     /** Opens a channel from memory at once and reads only what changed since the last visit. */
-    private fun show(channel: Channel?) {
+    private fun show(channel: Channel?, bumpNavigation: Boolean = false) {
         history?.cancel()
-        history?.trimCache()
+        history?.let { if (it === histories[it.channelId]) it.trimCache() }
+        opened = null
+        if (channel?.id != state.channel?.id && state.search.channelId != null) updateSearch(state.search.query, channel?.id)
         val next = channel?.let { histories.remove(it.id) ?: History(it.id) }
         history = next
-        if (next != null) {
-            histories[next.channelId] = next
-            if (histories.size > KEPT_HISTORIES) histories.remove(histories.keys.first())
-        }
+        if (next != null) keepHistory(next)
         unread.show(channel?.id)
         set(state.copy(channel = channel, messages = next?.messages, files = currentFiles(channel), hasOlder = next != null && next.before != 0L,
-            loadingOlder = false, unread = unread.channels))
+            loadingOlder = false, loadingNewer = false, hasNewer = false, catchingUp = false,
+            openedWindow = false, targetSequence = null, newerArrived = false, unread = unread.channels,
+            navigation = if (bumpNavigation) state.navigation + 1 else state.navigation))
         syncChat()
     }
 
     private fun publish(source: History) {
         if (source !== history) return
-        set(state.copy(messages = source.messages, hasOlder = source.before != 0L))
+        if (!source.suspendsRead) source.newerArrived = false
+        if (opened === source && !source.suspendsRead) keepHistory(source)
+        set(state.copy(messages = source.messages, hasOlder = source.before != 0L,
+            hasNewer = source.after != 0L, catchingUp = source.catchingUp,
+            newerArrived = source.newerArrived))
+        if (source.suspendsRead) return
+        unread.show(source.channelId)
+        if (state.unread != unread.channels) set(state.copy(unread = unread.channels))
         val self = state.membership?.participant?.id
         val newest = source.messages?.lastOrNull { it.authorId != self } ?: return
         unread.seen(source.channelId, newest.sequence)
@@ -554,7 +591,7 @@ class MobileClient internal constructor(
     /** Tells the server how far the person read, so their other devices drop the marks. */
     private fun reportRead() {
         val authenticated = session ?: return
-        if (!visible || state.connectionProblem != null) return
+        if (!visible || state.connectionProblem != null || opened?.suspendsRead == true) return
         val source = unread
         for ((channelId, sequence) in source.takeReports()) scope.launch {
             try {
@@ -587,6 +624,7 @@ class MobileClient internal constructor(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
+                    if (target !== history || session !== authenticated) return@launch
                     val denied = failure is ServerError && (failure.status == 401 || failure.status == 403)
                     // A background refresh retries quietly, but an empty channel needs an explanation.
                     if (denied || target.messages == null && target.reported == null) {
@@ -604,11 +642,16 @@ class MobileClient internal constructor(
     }
 
     private suspend fun readPage(target: History, authenticated: Session, before: Long) {
+        val cursor = if (before == 0L && target.around != null) "around=${target.around}" else "before=$before"
         val page = wire.decodeFromString<Timeline>(
-            request("/api/v1/channels/${target.channelId}/timeline?before=$before", authenticated = authenticated),
+            request("/api/v1/channels/${target.channelId}/timeline?$cursor", authenticated = authenticated),
         )
+        if (session !== authenticated || target !== history) return
         target.before = page.before
-        if (before == 0L) target.revision = page.revision
+        if (before == 0L) {
+            target.revision = page.revision
+            target.after = page.after
+        }
         target.messages = (target.messages.orEmpty() + page.messages).distinctBy { it.id }.sortedBy { it.sequence }
         publish(target)
     }
@@ -620,12 +663,21 @@ class MobileClient internal constructor(
             val batch = wire.decodeFromString<Changes>(
                 request("/api/v1/channels/${target.channelId}/messages/changes?after=$cursor", authenticated = authenticated),
             ).changes
-            val next = batch.maxOfOrNull { it.revision } ?: return
-            if (next <= cursor) return
-            target.messages = reconcileMessages(target.messages.orEmpty(), batch, target.before)
+            if (session !== authenticated || target !== history) return
+            val next = batch.maxOfOrNull { it.revision } ?: cursor
+            if (next <= cursor) {
+                target.catchingUp = false
+                publish(target)
+                return
+            }
+            target.messages = reconcileMessages(target.messages.orEmpty(), batch, target.before, target.after)
             target.revision = next
+            if (batch.size < 100) {
+                target.catchingUp = false
+                publish(target)
+                return
+            }
             publish(target)
-            if (batch.size < 100) return
         }
     }
 
@@ -633,8 +685,121 @@ class MobileClient internal constructor(
         val target = history ?: return
         val authenticated = session ?: return
         if (state.loadingOlder || state.connectionProblem != null || target.before == 0L) return
-        target.older = perform({ if (target === history) copy(loadingOlder = it) else this }) {
+        target.older = perform({ copy(loadingOlder = it) }, valid = { target === history }) {
             target.lock.withLock { if (target.before != 0L) readPage(target, authenticated, target.before) }
+        }
+    }
+
+    fun loadNewer() {
+        val target = opened ?: return
+        val authenticated = session ?: return
+        if (state.loadingNewer || state.connectionProblem != null || target.after == 0L) return
+        target.newer = perform({ copy(loadingNewer = it) }, valid = { target === history }) {
+            var needsSync = false
+            target.lock.withLock {
+                if (target.after == 0L) return@withLock
+                val page = wire.decodeFromString<Timeline>(request(
+                    "/api/v1/channels/${target.channelId}/timeline?after=${target.after}", authenticated = authenticated,
+                ))
+                if (session !== authenticated || target !== history) return@withLock
+                target.messages = (target.messages.orEmpty() + page.messages).distinctBy { it.id }.sortedBy { it.sequence }
+                target.after = page.after
+                val staleRevision = target.revision?.let { page.revision < it } == true
+                if (page.after == 0L || staleRevision) {
+                    target.revision = minOf(target.revision ?: page.revision, page.revision)
+                    if (page.after == 0L) target.catchingUp = true
+                    needsSync = true
+                }
+                publish(target)
+            }
+            // syncChat owns retries, including a failed final change read after the revision rewind.
+            if (needsSync && target === history) syncChat()
+        }
+    }
+
+    fun openMessage(channelId: String, sequence: Long) {
+        val channel = state.membership?.channels?.find { it.id == channelId && it.kind == "text" } ?: return
+        if (state.connectionProblem != null || sequence <= 0) return
+        // Flush the messages already seen before suspending reports for an old window.
+        reportRead()
+        // The live list comes first, then the window on screen. Only a target in neither needs a request.
+        val target = listOfNotNull(histories[channelId], opened?.takeIf { it.channelId == channelId })
+            .firstOrNull { it.messages.orEmpty().any { message -> message.sequence == sequence } } ?: History(channelId, sequence)
+        if (history === target) {
+            set(state.copy(targetSequence = sequence, navigation = state.navigation + 1))
+            return
+        }
+        history?.cancel()
+        history?.let { if (it === histories[it.channelId]) it.trimCache() }
+        history = target
+        opened = target.takeIf { it !== histories[channelId] }
+        if (target.suspendsRead) unread.show(null) else unread.show(channelId)
+        set(state.copy(channel = channel, messages = target.messages, files = currentFiles(channel),
+            hasOlder = target.before != 0L, hasNewer = target.after != 0L, catchingUp = target.catchingUp,
+            loadingOlder = false, loadingNewer = false, openedWindow = opened != null,
+            targetSequence = sequence, navigation = state.navigation + 1, newerArrived = target.newerArrived, unread = unread.channels))
+        syncChat()
+    }
+
+    fun backToNewest() {
+        val channel = state.channel ?: return
+        if (opened == null && state.targetSequence == null) return
+        show(channel, bumpNavigation = true)
+    }
+
+    /** Called only by an explicit submit action. Editing text and scope makes no request. */
+    fun updateSearch(query: String, channelId: String?) {
+        if (state.search.query == query && state.search.channelId == channelId) return
+        searchGeneration++
+        searchJob?.cancel()
+        set(state.copy(search = MessageSearchState(query = query, channelId = channelId)))
+    }
+
+    fun search(query: String, channelId: String?) {
+        if (state.connectionProblem != null) return
+        searchGeneration++
+        searchJob?.cancel()
+        set(state.copy(search = MessageSearchState(query = query, channelId = channelId, submitted = true)))
+        readSearch(false)
+    }
+
+    fun searchMore() {
+        if (state.connectionProblem != null || state.search.before == 0L || state.search.loading || state.search.loadingMore) return
+        readSearch(true)
+    }
+
+    private fun readSearch(more: Boolean) {
+        val authenticated = session ?: return
+        val submitted = state.search
+        val generation = ++searchGeneration
+        if (messageLength(submitted.query.trim()) < 3) {
+            set(state.copy(search = submitted.copy(error = "searchHint")))
+            return
+        }
+        set(state.copy(search = submitted.copy(loading = !more, loadingMore = more, error = null)))
+        searchJob = scope.launch {
+            try {
+                val page = wire.decodeFromString<SearchPage>(request("/api/v1/messages/search", buildJsonObject {
+                    put("query", submitted.query.trim())
+                    submitted.channelId?.let { put("channelId", it) }
+                    if (more) put("before", submitted.before)
+                }, authenticated = authenticated))
+                if (generation != searchGeneration || session !== authenticated) return@launch
+                val listed = state.membership?.channels.orEmpty().map { it.id }.toSet()
+                val current = state.search
+                set(state.copy(search = current.copy(
+                    results = ((if (more) current.results else emptyList()) + page.results)
+                        .distinctBy { it.messageId }.filter { it.channelId in listed },
+                    before = page.before, loading = false, loadingMore = false, error = null,
+                )))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (generation == searchGeneration && session === authenticated) set(state.copy(search = state.search.copy(
+                    loading = false, loadingMore = false,
+                    error = if (failure is ServerError && failure.status == 400) "searchHint" else failure.errorCode,
+                )))
+            }
         }
     }
 
@@ -788,8 +953,8 @@ class MobileClient internal constructor(
     /** Clears the channel's draft on success, unless it changed while the message was on its way. */
     fun send(body: String, completion: (Boolean) -> Unit) {
         if (state.sending || state.connectionProblem != null) return
-        val target = history ?: return
-        val channel = state.channel?.takeIf { it.id == target.channelId && !it.archived } ?: return
+        val current = history ?: return
+        val channel = state.channel?.takeIf { it.id == current.channelId && !it.archived } ?: return
         val participant = state.membership?.participant ?: return
         val draft = draftKey(channel.id)
         val key = "send:${state.origin}:${participant.id}:${channel.id}"
@@ -797,6 +962,8 @@ class MobileClient internal constructor(
         val files = fileDrafts.of(draft)
         if (files.any { it.id == null }) return
         val ids = files.mapNotNull { it.id }
+        if (canSend(trimmed, files) && (opened != null || state.targetSequence != null)) backToNewest()
+        val target = history ?: return
         perform({ copy(sending = it) }) {
             if (!canSend(trimmed, files)) throw ServerError("invalid_message")
             val id = pendingSends.prepare(key, trimmed, ids)
@@ -808,10 +975,12 @@ class MobileClient internal constructor(
             pendingSends.acknowledge(key)
             if (drafts[draft]?.trim() == trimmed) drafts.remove(draft)
             fileDrafts.sent(draft, ids)
+            if (state.channel?.id == channel.id && (opened != null || state.targetSequence != null)) backToNewest()
+            val live = histories[channel.id] ?: target
             val sent = runCatching { wire.decodeFromString<Message>(reply) }.getOrNull()
             if (sent != null) {
-                target.add(sent)
-                publish(target)
+                live.add(sent)
+                publish(live)
             }
             completion(true)
             // The event connection announces the message too and reads the changes before it.
@@ -1055,6 +1224,9 @@ class MobileClient internal constructor(
         memberFailures = 0
         history?.cancel()
         history = null
+        opened = null
+        searchGeneration++
+        searchJob?.cancel()
         histories.clear()
         report?.cancel()
         verification?.cancel()
@@ -1066,7 +1238,9 @@ class MobileClient internal constructor(
         local.clear()
         set(state.copy(membership = null, channel = null, messages = null, files = emptyList(), downloads = emptyMap(), hasOlder = false, unread = emptySet(),
             voice = null, connected = false,
-            connectionProblem = null, sending = false, loadingOlder = false, joiningVoice = false))
+            connectionProblem = null, sending = false, loadingOlder = false, joiningVoice = false,
+            hasNewer = false, loadingNewer = false, catchingUp = false, openedWindow = false,
+            targetSequence = null, newerArrived = false, search = MessageSearchState()))
     }
 
     fun dismissError() = set(state.copy(error = null))

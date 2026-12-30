@@ -35,3 +35,8 @@ export type Reaction = components["schemas"]["Reaction"];
 export type ReactionEmoji = components["schemas"]["ReactionEmoji"];
 export type ReactionInput = components["schemas"]["ReactionInput"];
 export type AttachmentStorage = components["schemas"]["AttachmentStorage"];
+
+export type SearchRequest = components["schemas"]["SearchRequest"];
+export type SearchPage = components["schemas"]["SearchPage"];
+export type SearchResult = components["schemas"]["SearchResult"];
+export type Segment = components["schemas"]["Segment"];

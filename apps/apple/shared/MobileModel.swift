@@ -64,6 +64,11 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         didSet { UserDefaults.standard.set(microphoneOnJoin, forKey: "microphoneOnJoin") }
     }
 
+    @Published var searchOpen = false
+    #if os(iOS)
+    @Published var messageOverlayOpen = false
+    #endif
+
     let client: CommunityClient
     #if os(macOS)
     private let attention = Attention()
@@ -115,6 +120,9 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
                 UIApplication.shared.isIdleTimerDisabled = state.voice != nil
             }
             #endif
+            if self.state.channel?.id != state.channel?.id || self.state.origin != state.origin || state.membership == nil {
+                searchOpen = false
+            }
             self.state = state
             if state.membership == nil && !downloaded.isEmpty { downloaded = [] }
             #if os(macOS)
@@ -169,6 +177,14 @@ final class CommunityModel: NSObject, ObservableObject, RoomDelegate {
         showWindow?()
         // NSApp.activate() is only a request, and macOS can leave the window behind the app in use.
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// Another dialog keeps its place, so the search opens only over a free window.
+    func openSearch() {
+        guard state.membership != nil else { return }
+        if !windowOpen || !NSApp.isActive || NSApp.keyWindow?.canBecomeMain != true { showApp() }
+        guard !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else { return }
+        searchOpen = true
     }
 
     /// Text channels in the order of the sidebar.

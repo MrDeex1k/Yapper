@@ -16,6 +16,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -316,7 +320,14 @@ private fun Workspace(model: MobileModel) {
                     VerticalDivider(color = Line)
                 }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    WorkspaceHeader(state, expanded) { focus.clearFocus(); scope.launch { drawer.open() } }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { WorkspaceHeader(state, expanded) { focus.clearFocus(); scope.launch { drawer.open() } } }
+                        IconButton(onClick = { focus.clearFocus(); model.searchOpen = true }, enabled =
+                            state.channel != null && !drawer.isOpen && !audioPanel && voiceStaffTarget == null &&
+                            model.staffPanel == null && model.accountDialog == null && model.messageEdit == null && !model.messageOverlayOpen) {
+                            Glyph(R.drawable.yapper_search, label = copy("searchMessages"))
+                        }
+                    }
                     val connectionProblem = state.connectionProblem
                     if (connectionProblem != null) {
                         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -430,6 +441,7 @@ private fun Workspace(model: MobileModel) {
             if (audio.peers.isEmpty()) Text(copy("noResults"), color = Muted, modifier = Modifier.padding(vertical = 12.dp))
         }
     }
+    if (model.searchOpen) MessageSearch(model)
     voiceStaffTarget?.let { target ->
         VoiceStaffActions(model, target, onDismiss = { voiceStaffTarget = null })
     }
@@ -578,11 +590,39 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     var previousLatest by remember(list) { mutableLongStateOf(0L) }
     SideEffect {
         val latest = messages?.lastOrNull()?.sequence ?: 0L
-        if (previousLatest > 0 && latest > previousLatest && !list.canScrollBackward) {
+        if (state.targetSequence == null && !state.hasNewer && previousLatest > 0 && latest > previousLatest && !list.canScrollBackward) {
             // Override key anchoring only when the reader was already at the newest end.
             list.requestScrollToItem(0)
         }
         previousLatest = latest
+    }
+    val target = state.targetSequence
+    var highlighted by remember(state.navigation) { mutableStateOf(target.takeIf { model.shownNavigation != state.navigation }) }
+    val targetFocus = remember(state.navigation) { FocusRequester() }
+    val missing = target != null && messages != null && messages.none { it.sequence == target }
+    // The missing notice belongs to its sequence, between the returned neighbours.
+    val rows = remember(messages, target) {
+        messages.orEmpty().asReversed().map<Message, Message?> { it }.toMutableList().apply {
+            if (missing) add(indexOfFirst { it != null && it.sequence < target }.let { if (it < 0) size else it }, null)
+        }
+    }
+    LaunchedEffect(state.navigation, messages != null) {
+        // A rotation or another channel must not repeat a scroll that already happened.
+        if (messages == null || model.shownNavigation == state.navigation) return@LaunchedEffect
+        model.shownNavigation = state.navigation
+        if (target != null) {
+            val index = rows.indexOfFirst { it?.sequence == target || it == null }
+            if (index >= 0) {
+                if (list.layoutInfo.viewportSize.height == 0) withFrameNanos { }
+                // Leave room for the messages after it, which are below in a reversed list.
+                list.scrollToItem(index, -list.layoutInfo.viewportSize.height / 3)
+                // Wait for the selected lazy row to be placed before requesting focus.
+                withFrameNanos { }
+                try { targetFocus.requestFocus() } catch (_: IllegalStateException) { /* The row may have left the screen. */ }
+            }
+            delay(1800)
+            highlighted = null
+        } else list.scrollToItem(0)
     }
     val actionsAllowed = !state.busy && state.connectionProblem == null
     val context = LocalContext.current
@@ -608,6 +648,11 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             list.canScrollBackward && (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) >= layout.totalItemsCount - 5
         }.collect { nearOldest -> if (nearOldest) model.client.loadOlder() }
     }
+    LaunchedEffect(list, state.hasNewer, state.loadingNewer) {
+        if (state.hasNewer && !state.loadingNewer) snapshotFlow {
+            !list.canScrollBackward && list.isScrollInProgress
+        }.collect { atNewest -> if (atNewest) model.client.loadNewer() }
+    }
     val haptics = LocalHapticFeedback.current
     val actionsLabel = copy("actions")
     val copyLabel = copy("copyMessage")
@@ -625,11 +670,20 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         saver.launch(file)
     }
     var enlarged by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
+    SideEffect { model.messageOverlayOpen = delete != null || reacting != null || enlarged != null }
+    DisposableEffect(model) { onDispose { model.messageOverlayOpen = false } }
     val received = remember(model) { FileReceiver(model::addFiles) }
     val maySend = canSend(draft, state.files) && !state.sending && state.connectionProblem == null
     fun send() = model.sendDraft { list.requestScrollToItem(0) }
     Column(modifier.fillMaxWidth()) {
-        if (channel == null || messages == null || messages.isEmpty() && !state.hasOlder) {
+        if (state.openedWindow || target != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = model.client::backToNewest, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                Text(copy("backToNewest") + if (state.newerArrived) " •" else "")
+            }
+            if (state.hasNewer) TextButton(onClick = model.client::loadNewer, enabled = !state.loadingNewer,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(copy("loadNewer")) }
+        }
+        if (channel == null || messages == null || messages.isEmpty() && !state.hasOlder && !missing) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (channel != null && messages != null) {
@@ -646,10 +700,14 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         } else {
             LazyColumn(state = list, reverseLayout = true, contentPadding = PaddingValues(vertical = 10.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val newestFirst = messages.asReversed()
-                itemsIndexed(newestFirst, key = { _, message -> message.id }) { index, message ->
+                itemsIndexed(rows, key = { _, message -> message?.id ?: "missing-target" }) { index, message ->
+                    if (message == null) {
+                        Text(copy("messageMissing"), Modifier.fillMaxWidth().padding(16.dp)
+                            .focusRequester(targetFocus).focusable(), color = Muted)
+                        return@itemsIndexed
+                    }
                     // Each day starts with its date, in the reader's time zone.
-                    val previous = newestFirst.getOrNull(index + 1)
+                    val previous = rows.getOrNull(index + 1) ?: rows.getOrNull(index + 2)
                     val older = previous?.createdAt
                     val day = remember(message.createdAt, older, days) {
                         days.dayOf(message.createdAt)?.takeIf { it != older?.let(days::dayOf) }
@@ -665,7 +723,9 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                     val own = message.authorId == me?.id
                     var actionsOpen by remember { mutableStateOf(false) }
                     val mayDelete = own || me?.role in setOf("owner", "moderator")
-                    Column {
+                    Column(Modifier.fillMaxWidth()
+                        .background(if (message.sequence == highlighted) Selected else Background)
+                        .then(if (message.sequence == target) Modifier.focusRequester(targetFocus).focusable() else Modifier)) {
                         if (day != null) Text(day, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).semantics { heading() },
                             color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (model.denseChat) 1.dp else 5.dp),

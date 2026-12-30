@@ -7,6 +7,18 @@ pub enum Language {
 }
 
 pub struct Copy {
+    pub search_messages: &'static str,
+    pub search_all_channels: &'static str,
+    pub search_this_channel: &'static str,
+    pub search_hint: &'static str,
+    pub search_empty: &'static str,
+    pub search_more: &'static str,
+    pub search_loading: &'static str,
+    pub retry_search: &'static str,
+    pub back_to_newest: &'static str,
+    pub message_missing: &'static str,
+    pub load_newer: &'static str,
+
     pub server: &'static str,
     pub address: &'static str,
     pub connect: &'static str,
@@ -147,6 +159,18 @@ pub struct Copy {
 }
 
 const EN: Copy = Copy {
+    search_messages: "Search messages",
+    search_all_channels: "All channels",
+    search_this_channel: "This channel",
+    search_hint: "Enter at least 3 letters or digits in a row.",
+    search_empty: "No messages found",
+    search_more: "Show more results",
+    search_loading: "Searching…",
+    retry_search: "Try again",
+    back_to_newest: "Back to newest",
+    message_missing: "This message is no longer available",
+    load_newer: "Load newer messages",
+
     server: "Where are your people?",
     address: "Server address",
     connect: "Connect to server",
@@ -287,6 +311,18 @@ const EN: Copy = Copy {
 };
 
 const PL: Copy = Copy {
+    search_messages: "Szukaj wiadomości",
+    search_all_channels: "Wszystkie kanały",
+    search_this_channel: "Ten kanał",
+    search_hint: "Wpisz co najmniej 3 litery lub cyfry z rzędu.",
+    search_empty: "Nie znaleziono wiadomości",
+    search_more: "Pokaż więcej wyników",
+    search_loading: "Szukanie…",
+    retry_search: "Spróbuj ponownie",
+    back_to_newest: "Wróć do najnowszych",
+    message_missing: "Ta wiadomość nie jest już dostępna",
+    load_newer: "Wczytaj nowsze wiadomości",
+
     server: "Gdzie są Twoi znajomi?",
     address: "Adres serwera",
     connect: "Połącz z serwerem",

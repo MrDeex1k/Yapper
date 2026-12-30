@@ -80,7 +80,7 @@ Persist messages before acknowledging delivery or broadcasting committed events.
 
 Go owns installations/settings, participants, account bindings, memberships, invitations, bans, categories, channels, messages, and moderation audit records. AUTH owns accounts, credentials, sessions, and signing-key persistence. Each service owns migrations for its own database and uses its own least-privilege database role.
 
-Go applies numbered SQL files from `server/internal/community/migrations` in one transaction and records each version in `schema_migrations`. Version 1 is an idempotent baseline, so a database from before numbered migrations upgrades the same way as an empty one. Go refuses a database whose recorded version is newer than the release. Add schema changes as the next numbered file and leave released files unchanged.
+Go applies numbered SQL files from `server/internal/community/migrations` in one transaction and records each version in `schema_migrations`. `0001_schema.sql` holds the complete schema. No installation exists yet, so until the first release schema changes go into that file, and development databases are created again. After it, add each change as the next numbered file and leave released files unchanged. Go refuses a database whose recorded version is newer than the release.
 
 Database sessions limit a statement to 10 seconds, a lock wait to 5 seconds, and an idle transaction to 30 seconds. A setting in the connection string takes precedence. An API request has 12 seconds for its database and AUTH work, except the event stream. Go logs statements of 500 ms or longer without their arguments.
 
@@ -91,6 +91,10 @@ Go stores the files of messages through the S3 API as `attachments/<id>` and nev
 Deleting a message detaches its files in the same transaction. A worker then deletes the object first and the row second, so a failure leaves work to repeat and no unknown object. It also deletes files that were not sent within 24 hours. The application starts and chat works while the file store is unavailable. See the [attachment design](plans/attachments-plan.md).
 
 A reaction is a row with the message, the participant, and the emoji, so it cannot count twice. It is deleted with its message. A message has two revisions: `revision` changes with every visible change and drives synchronization, and `body_revision` changes with its text and protects edits. See the [reaction design](plans/reactions-plan.md).
+
+Message search runs in PostgreSQL with trigram indexes on message text and file names, so it needs no separate service. The query arrives in the body of a `POST` request and stays out of URLs, and Go logs neither the query nor the arguments of a slow statement. Clients keep the query and its results in memory only. See the [search design](plans/message-search-plan.md).
+
+A client opens a found message as a separate window of the history, read with `around`, and extends it with `before` and `after`. Its live history stays untouched until the window reaches the newest message. Messages in the window are not reported as read before that.
 
 ## Media admission and moderation
 

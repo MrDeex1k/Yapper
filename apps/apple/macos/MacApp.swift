@@ -63,6 +63,10 @@ struct MacApp: App {
                     .keyboardShortcut(.downArrow, modifiers: [.command, .option])
             }
             CommandMenu(Text(model.text("conversation"))) {
+                Button(model.text("searchMessages"), action: model.openSearch)
+                    .keyboardShortcut("f", modifiers: .command)
+                    .disabled(model.state.channel == nil)
+                Divider()
                 VoiceCommands(model: model, pushToTalk: pushToTalk)
             }
         }
@@ -252,6 +256,8 @@ struct DesktopWorkspace: View {
                         }
                         .accessibilityElement(children: .combine)
                         Divider().frame(height: 16)
+                        SymbolButton(symbol: "magnifyingglass", title: t("searchMessages"), color: foreground, action: model.openSearch)
+                            .disabled(state.channel == nil)
                         Menu {
                             Picker(t("language"), selection: Binding(get: { model.language }, set: { language in
                                 if language != model.language { model.changeLanguage() }
@@ -277,12 +283,13 @@ struct DesktopWorkspace: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .sheet(isPresented: $model.searchOpen) { MessageSearch() }
         .sheet(item: $voiceStaffTarget) { StaffTargetSheet(target: .voice($0)) }
         .sheet(isPresented: $staff) { StaffSettings() }
         .accountDialogs(passwordForm: $passwordForm, signOutEverywhere: $signOutEverywhere)
         .sheet(isPresented: $audio) { DesktopAudioSettings(pushToTalk: $pushToTalk) }
         .background(PushToTalkKey(enabled: pushToTalk && state.voice?.connected == true && state.voice?.canPublish == true
-                                  && state.voice?.deafened == false && !composerFocused && !audio && !staff && !passwordForm && voiceStaffTarget == nil,
+                                  && state.voice?.deafened == false && !composerFocused && !audio && !staff && !passwordForm && voiceStaffTarget == nil && !model.searchOpen,
                                   setHeld: model.setPushToTalkHeld))
     }
 

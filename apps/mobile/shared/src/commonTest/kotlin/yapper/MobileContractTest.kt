@@ -9,6 +9,14 @@ import kotlin.test.assertNotEquals
 
 class MobileContractTest {
     @Test
+    fun windowChangesStayBetweenItsCursors() {
+        fun message(sequence: Long) = Message("$sequence", "friend", "Friend", "text", sequence, 100 + sequence, 0)
+        val changes = listOf(4L, 5L, 7L, 8L).map { Change("$it", 100 + it, message(it)) }
+        assertEquals(listOf(5L, 7L), reconcileMessages(emptyList(), changes, 5, 7).map { it.sequence })
+        assertEquals(listOf(5L, 7L, 8L), reconcileMessages(emptyList(), changes, 5, 0).map { it.sequence })
+    }
+
+    @Test
     fun addressesAreScopedToCanonicalOrigins() {
         assertEquals("https://voice.example", serverOrigin("VOICE.example:443/", false))
         assertEquals("https://voice.example:8443", serverOrigin("https://voice.example:8443", false))

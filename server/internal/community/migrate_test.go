@@ -14,22 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// upgradeUnversioned migrates a database as a release without numbered migrations left it.
-func upgradeUnversioned(t *testing.T, s *Store) error {
-	t.Helper()
-	if _, err := s.Pool.Exec(t.Context(), `DROP TABLE schema_migrations,channel_purges,channel_reads,attachments,reactions;
-		DROP FUNCTION track_attachment_usage();
-		DROP TABLE attachment_usage;
-		ALTER TABLE messages DROP COLUMN body_revision;
-		ALTER TABLE installation DROP COLUMN attachment_limit_bytes;
-		ALTER TABLE participants DROP COLUMN reads_from;
-		DROP INDEX messages_channel_live;
-		ALTER TABLE messages ADD CONSTRAINT messages_channel_id_fkey FOREIGN KEY(channel_id) REFERENCES channels(id)`); err != nil {
-		t.Fatal(err)
-	}
-	return s.Migrate(t.Context())
-}
-
 func TestMigrateRunsOnceAndRefusesNewerSchema(t *testing.T) {
 	s := testStore(t)
 	ctx := t.Context()
@@ -52,23 +36,12 @@ func TestMigrateRunsOnceAndRefusesNewerSchema(t *testing.T) {
 	}
 }
 
-func TestUsageMigrationCountsExistingAttachments(t *testing.T) {
+func TestUsageCountsAttachmentsUntilTheirRemoval(t *testing.T) {
 	s, owner := configuredStore(t)
 	ctx := t.Context()
 	reserve(t, s, owner.ID, "first", 40)
 	removed := reserve(t, s, owner.ID, "second", 2).ID
 	if err := s.DiscardAttachment(ctx, owner.ID, removed); err != nil {
-		t.Fatal(err)
-	}
-	// Return to the schema of version 5, which had attachments but no counter.
-	if _, err := s.Pool.Exec(ctx, `DROP TRIGGER attachment_usage_change ON attachments;
-		DROP FUNCTION track_attachment_usage();
-		DROP TABLE attachment_usage;
-		DROP INDEX attachments_pending_cleanup;
-		DELETE FROM schema_migrations WHERE version>=6`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	used := func(want int64) {

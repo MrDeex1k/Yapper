@@ -1633,8 +1633,29 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "around",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
           }
-        ]
+        ],
+        "description": "At most one of before, after, or around may be supplied. Around returns up to 25 below and 25 from the target upward, including neighbours of a deleted target. After returns up to 50 strictly above the cursor. Messages remain chronological. Before and after are the oldest/newest returned sequences when more exist in that direction, otherwise zero. Revision is read in the same repeatable-read snapshot."
       }
     },
     "/api/v1/channels/{id}/messages/changes": {
@@ -2330,6 +2351,52 @@
           }
         },
         "description": "Zero turns uploads off."
+      }
+    },
+    "/api/v1/messages/search": {
+      "post": {
+        "operationId": "searchMessages",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "description": "Search all readable channels, including archives. Literal folded substrings, all words in the text or one file name. Newest first, 25 per page. Limited to 60 searches/minute per participant, burst 20. Queries must not be logged.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -3294,9 +3361,14 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "after": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
-        "required": ["messages", "before", "revision"]
+        "required": ["messages", "before", "revision", "after"]
       },
       "MessageChange": {
         "type": "object",
@@ -3591,6 +3663,110 @@
           }
         },
         "required": ["limitBytes"]
+      },
+      "Segment": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "match": {
+            "type": "boolean"
+          }
+        },
+        "required": ["text", "match"]
+      },
+      "SearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 100,
+            "description": "At most eight whitespace-separated words; at least one contains three consecutive Unicode letters or digits."
+          },
+          "channelId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "before": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": ["query"]
+      },
+      "SearchResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channelId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "authorId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "nickname": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "excerpt": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Segment"
+            }
+          },
+          "fileName": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Segment"
+            }
+          }
+        },
+        "required": [
+          "messageId",
+          "channelId",
+          "authorId",
+          "sequence",
+          "nickname",
+          "createdAt",
+          "excerpt"
+        ]
+      },
+      "SearchPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchResult"
+            }
+          },
+          "before": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": ["results", "before"]
       }
     },
     "securitySchemes": {

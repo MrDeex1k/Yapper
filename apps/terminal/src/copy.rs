@@ -1,3 +1,4 @@
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -192,6 +193,12 @@ impl Language {
         }
     }
 
+    /// Formats when a found message was sent. Results can be older than a year.
+    pub fn date_time(self, time: DateTime<Local>) -> String {
+        time.format(self.text("%b %-d, %Y, %H:%M", "%d.%m.%Y, %H:%M"))
+            .to_string()
+    }
+
     pub fn storage(self, storage: Storage) -> &'static str {
         match storage {
             Storage::Remember => self.text("Remember this guest", "Zapamiętaj gościa"),
@@ -257,6 +264,17 @@ pub(crate) enum Label {
     Download,
     CancelDownload,
     SavedAs,
+    SearchMessages,
+    SearchAllChannels,
+    SearchThisChannel,
+    SearchScope,
+    SearchHint,
+    SearchEmpty,
+    SearchLoading,
+    SearchMore,
+    OpenResult,
+    BackToNewest,
+    MessageMissing,
 }
 
 impl Language {
@@ -330,6 +348,23 @@ impl Language {
             Label::Download => self.text("Download", "Pobierz"),
             Label::CancelDownload => self.text("Cancel download", "Anuluj pobieranie"),
             Label::SavedAs => self.text("Saved as", "Zapisano jako"),
+            Label::SearchMessages => self.text("Search messages", "Szukaj wiadomości"),
+            Label::SearchAllChannels => self.text("All channels", "Wszystkie kanały"),
+            Label::SearchThisChannel => self.text("This channel", "Ten kanał"),
+            Label::SearchScope => self.text("Where to search", "Gdzie szukać"),
+            Label::SearchHint => self.text(
+                "Enter at least 3 letters or digits in a row.",
+                "Wpisz co najmniej 3 litery lub cyfry z rzędu.",
+            ),
+            Label::SearchEmpty => self.text("No messages found", "Nie znaleziono wiadomości"),
+            Label::SearchLoading => self.text("Searching…", "Szukanie…"),
+            Label::SearchMore => self.text("Show more results", "Pokaż więcej wyników"),
+            Label::OpenResult => self.text("Open", "Otwórz"),
+            Label::BackToNewest => self.text("Back to newest", "Wróć do najnowszych"),
+            Label::MessageMissing => self.text(
+                "This message is no longer available",
+                "Ta wiadomość nie jest już dostępna",
+            ),
             Label::UseOrMute => self.text("Use device / mute", "Użyj urządzenia / wycisz"),
         }
     }
@@ -346,6 +381,7 @@ impl Language {
             Shortcut::Older => self.text("Older messages", "Starsze wiadomości"),
             Shortcut::Voice => self.label(Label::VoiceSettings),
             Shortcut::Files => self.label(Label::Files),
+            Shortcut::Search => self.label(Label::SearchMessages),
             Shortcut::Leave => self.text("Leave voice", "Opuść rozmowę"),
             Shortcut::Refresh => self.text("Refresh", "Odśwież"),
             Shortcut::Language => self.text("Change language", "Zmień język"),

@@ -9,6 +9,8 @@ import type {
   SetupInput,
   Message,
   HistoryPage,
+  SearchRequest,
+  SearchPage,
   MessageChanges,
   ReactionInput,
   MessageEdit,
@@ -372,12 +374,18 @@ export const api = {
     request(`/api/v1/channels/${id}/move`, { direction }),
   archiveChannel: (id: string) => request(`/api/v1/channels/${id}/archive`, {}),
   deleteChannel: (id: string) => request(`/api/v1/channels/${id}/delete`, {}),
-  timeline: (channelId: string, beforeSequence: number, signal: AbortSignal) =>
+  timeline: (
+    channelId: string,
+    cursor: number | { around: number } | { after: number },
+    signal: AbortSignal,
+  ) =>
     request<HistoryPage>(
-      `/api/v1/channels/${channelId}/timeline?before=${beforeSequence}`,
+      `/api/v1/channels/${channelId}/timeline?${typeof cursor === "number" ? `before=${cursor}` : "around" in cursor ? `around=${cursor.around}` : `after=${cursor.after}`}`,
       undefined,
       signal,
     ),
+  searchMessages: (input: SearchRequest, signal?: AbortSignal) =>
+    request<SearchPage>("/api/v1/messages/search", input, signal),
   messageChanges: (channelId: string, afterRevision: number, signal: AbortSignal) =>
     request<MessageChanges>(
       `/api/v1/channels/${channelId}/messages/changes?after=${afterRevision}`,

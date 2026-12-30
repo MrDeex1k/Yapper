@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, time::Duration};
 
 use chrono::{Datelike, Local, NaiveDate};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -9,7 +9,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::mpsc,
+    time::{Instant, sleep_until},
+};
 use uuid::Uuid;
 use yapper_message_text::Day;
 
@@ -21,7 +24,7 @@ use crate::{
     field::{Direction, Field, safe_message, safe_text},
     files, files_view,
     launcher::Joined,
-    read_event,
+    read_event, search_view,
     settings::Settings,
     shortcut_view,
     shortcuts::{Binding, Shortcut, Shortcuts},
@@ -35,6 +38,8 @@ const COMPOSE_LIMIT: usize = 2000;
 const COMPOSE_ROWS: u16 = 5;
 /// How many people an emoji names before it only counts the others.
 const NAMED_REACTORS: usize = 3;
+/// How long an opened search result stands out.
+const HIGHLIGHT: Duration = Duration::from_secs(3);
 const WIDE_TERMINAL: u16 = 76;
 const ACCENT: Color = Color::Cyan;
 
@@ -50,7 +55,7 @@ pub(crate) async fn run(
     let mut model = App {
         name: joined.name,
         storage: joined.storage,
-        cursor: *work.selected.borrow(),
+        cursor: work.selected,
         folder: Field::with_text(files::download_folder().display().to_string()),
         ..App::default()
     };
@@ -80,21 +85,19 @@ async fn interact(
     loop {
         let snapshot = work.snapshot.borrow_and_update().clone();
         let voice = work.voice.borrow_and_update().clone();
-        let selected = *work.selected.borrow();
-        let selected = if selected.is_some_and(|id| {
+        if work.selected.is_some_and(|id| {
             !channel_entries(&snapshot)
                 .any(|entry| entry.id == id && matches!(entry.kind, Kind::Text))
         }) {
-            work.selected.send_replace(None);
-            None
-        } else {
-            selected
-        };
+            work.select(None);
+        }
+        let selected = work.selected;
         model.update(&snapshot, &work.actions);
         let language = settings.language;
         terminal
             .draw(|frame| model.draw(frame, &snapshot, &voice, language, shortcuts, selected))?;
-        model.load_older(&snapshot, &work.actions);
+        model.load_pages(&snapshot, &work.actions);
+        let highlighted = model.highlighted_until;
         tokio::select! {
             event = read_event(input, InputMode::Normal) => match event? {
                 None => return Ok(false),
@@ -129,6 +132,20 @@ async fn interact(
                             return Ok(false);
                         }
                     }
+                    Some(Shortcut::Search) if !matches!(snapshot.link, Link::Removed(_)) => {
+                        let search = &mut model.search;
+                        match search_view::browse(
+                            terminal, input, language, shortcuts, session, work, search,
+                        )
+                        .await?
+                        {
+                            search_view::Outcome::Closed => {}
+                            search_view::Outcome::Open { channel, sequence } => {
+                                model.open_result(channel, sequence, work);
+                            }
+                            search_view::Outcome::Quit => return Ok(false),
+                        }
+                    }
                     Some(Shortcut::Staff) if snapshot.membership.participant.staff() => {
                         match staff::manage(terminal, input, language, session, work, model.cursor).await? {
                             Outcome::Closed => {}
@@ -150,6 +167,9 @@ async fn interact(
             },
             updated = work.snapshot.changed(), if snapshot_open => snapshot_open = updated.is_ok(),
             updated = work.voice.changed(), if voice_open => voice_open = updated.is_ok(),
+            () = sleep_until(highlighted.unwrap_or_else(Instant::now)), if highlighted.is_some() => {
+                model.highlighted_until = None;
+            }
         }
     }
 }
@@ -170,15 +190,27 @@ struct App {
     at_top: bool,
     /// The page of older messages that was requested last.
     requested: Option<(Uuid, i64)>,
+    /// Whether the end of the loaded messages is on screen.
+    at_bottom: bool,
+    /// The page of newer messages that was requested last, with its window.
+    requested_newer: Option<(u64, i64)>,
+    search: search_view::Search,
+    /// The last opened search result that the view has moved to.
+    placed: u64,
+    highlighted_until: Option<Instant>,
 }
 
 /// The end of the history as it was last drawn.
 struct Shown {
     channel: Uuid,
+    /// The part of the history, which differs for a search result among old messages.
+    window: u64,
     /// The newest received message.
     sequence: i64,
     /// Rows below that message.
     below: usize,
+    /// Messages that arrive below must not move the view, even at the end.
+    hold: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -210,8 +242,8 @@ impl App {
         }
     }
 
-    /// Requests older messages when the user reaches the oldest loaded one.
-    fn load_older(&mut self, snapshot: &Snapshot, actions: &mpsc::UnboundedSender<Action>) {
+    /// Requests more messages when the user reaches either end of the loaded ones.
+    fn load_pages(&mut self, snapshot: &Snapshot, actions: &mpsc::UnboundedSender<Action>) {
         let history = &snapshot.history;
         if let Some(channel) = history.channel
             && self.at_top
@@ -222,12 +254,48 @@ impl App {
             self.requested = Some((channel, history.before));
             let _ = actions.send(Action::Older(channel));
         }
+        if let Some(channel) = history.channel
+            && self.at_bottom
+            && history.loaded
+            && history.after > 0
+            && self.requested_newer != Some((history.window, history.after))
+        {
+            self.requested_newer = Some((history.window, history.after));
+            let _ = actions.send(Action::Newer(channel));
+        }
+    }
+
+    fn open_result(&mut self, channel: Uuid, sequence: i64, work: &mut Workspace) {
+        work.open_message(channel, sequence);
+        self.cursor = Some(channel);
+        self.focus = Focus::Compose;
+        // Opening the same place again repeats requests that failed.
+        self.requested = None;
+        self.requested_newer = None;
+    }
+
+    /// Returns whether an opened search result keeps the newest messages out of sight.
+    fn is_away(&self, snapshot: &Snapshot) -> bool {
+        let history = &snapshot.history;
+        history.target.is_some() && (!history.loaded || history.after > 0 || self.scroll_back > 0)
+    }
+
+    fn return_to_newest(&mut self, work: &Workspace) {
+        let _ = work.actions.send(Action::Newest);
+        self.show_end();
+    }
+
+    /// Moves the view to the end, where it follows new messages.
+    fn show_end(&mut self) {
+        self.scroll_back = 0;
+        self.highlighted_until = None;
+        self.shown = None;
     }
 
     fn paste(&mut self, text: &str, snapshot: &Snapshot, work: &Workspace) {
         if self.focus == Focus::Compose
             && !matches!(snapshot.link, Link::Removed(_))
-            && let Some(channel) = composer_channel(snapshot, *work.selected.borrow())
+            && let Some(channel) = composer_channel(snapshot, work.selected)
         {
             let field = self.drafts.entry(channel).or_default();
             field.paste_lines(text, COMPOSE_LIMIT);
@@ -239,7 +307,7 @@ impl App {
         key: KeyEvent,
         action: Option<Shortcut>,
         snapshot: &Snapshot,
-        work: &Workspace,
+        work: &mut Workspace,
     ) {
         if matches!(snapshot.link, Link::Removed(_)) {
             return;
@@ -253,11 +321,13 @@ impl App {
                 };
             }
             Some(Shortcut::Older) => {
-                if let Some(channel) = *work.selected.borrow() {
+                if let Some(channel) = work.selected {
                     let _ = work.actions.send(Action::Older(channel));
                 }
             }
             Some(Shortcut::Refresh) => {
+                self.requested = None;
+                self.requested_newer = None;
                 let _ = work.actions.send(Action::Refresh);
                 work.wake.notify_one();
             }
@@ -266,7 +336,11 @@ impl App {
                 // Scrolling again repeats a request that failed.
                 self.requested = None;
             }
-            Some(Shortcut::ScrollDown) => self.scroll_back = self.scroll_back.saturating_sub(8),
+            Some(Shortcut::ScrollDown) => {
+                self.scroll_back = self.scroll_back.saturating_sub(8);
+                self.highlighted_until = None;
+                self.requested_newer = None;
+            }
             Some(Shortcut::Open) if self.focus == Focus::Channels => self.open(snapshot, work),
             Some(Shortcut::Open) => self.send(snapshot, work),
             None => self.edit_key(key, snapshot, work),
@@ -276,6 +350,7 @@ impl App {
 
     fn edit_key(&mut self, key: KeyEvent, snapshot: &Snapshot, work: &Workspace) {
         match key.code {
+            KeyCode::Esc if self.is_away(snapshot) => self.return_to_newest(work),
             KeyCode::Esc => self.focus = Focus::Channels,
             KeyCode::Up | KeyCode::Down if self.focus == Focus::Channels => {
                 let choices: Vec<_> = channel_entries(snapshot).map(|entry| entry.id).collect();
@@ -296,16 +371,18 @@ impl App {
         }
     }
 
-    fn open(&mut self, snapshot: &Snapshot, work: &Workspace) {
+    fn open(&mut self, snapshot: &Snapshot, work: &mut Workspace) {
         let Some(channel) = channel_entries(snapshot).find(|entry| Some(entry.id) == self.cursor)
         else {
             return;
         };
         match channel.kind {
             Kind::Text => {
-                if *work.selected.borrow() != Some(channel.id) {
-                    work.selected.send_replace(Some(channel.id));
-                    self.scroll_back = 0;
+                if work.selected != Some(channel.id) {
+                    work.select(Some(channel.id));
+                    self.show_end();
+                } else if self.is_away(snapshot) {
+                    self.return_to_newest(work);
                 }
                 self.focus = Focus::Compose;
             }
@@ -318,13 +395,14 @@ impl App {
 
     /// Queues the written message, and first repeats one that could not be delivered.
     fn send(&mut self, snapshot: &Snapshot, work: &Workspace) {
-        let Some(channel) = composer_channel(snapshot, *work.selected.borrow()) else {
+        let Some(channel) = composer_channel(snapshot, work.selected) else {
             return;
         };
         if let Some((_, error)) = snapshot.failed(channel)
             && error.is_temporary()
         {
             let _ = work.actions.send(Action::Retry(channel));
+            self.show_end();
         }
         let field = self.drafts.entry(channel).or_default();
         let body = field.text.trim();
@@ -334,12 +412,12 @@ impl App {
                 body: body.to_owned(),
             });
             *field = Field::default();
-            self.scroll_back = 0;
+            self.show_end();
         }
     }
 
     fn write(&mut self, key: KeyEvent, snapshot: &Snapshot, work: &Workspace) {
-        let Some(channel) = composer_channel(snapshot, *work.selected.borrow()) else {
+        let Some(channel) = composer_channel(snapshot, work.selected) else {
             return;
         };
         let field = self.drafts.entry(channel).or_default();
@@ -517,6 +595,7 @@ impl App {
         selected: Option<Uuid>,
     ) {
         self.at_top = false;
+        self.at_bottom = false;
         let empty = Field::default();
         let draft = selected
             .and_then(|id| self.drafts.get(&id))
@@ -547,22 +626,25 @@ impl App {
             frame.render_widget(Paragraph::new(lang.label(Label::SelectChannel)), title);
             return;
         };
-        frame.render_widget(
-            Paragraph::new(format!("# {}", safe_text(&channel.name)))
-                .style(Style::default().bold()),
-            title,
-        );
         let mut lines = Vec::new();
         let anchor = self
             .shown
             .as_ref()
-            .filter(|shown| shown.channel == channel.id)
+            .filter(|shown| shown.channel == channel.id && shown.window == history_data.window)
             .map(|shown| shown.sequence);
         // Where the lines below the last drawn message start.
         let mut newer = 0;
         let mut day = None;
+        let target = history_data.target.filter(|_| history_data.loaded);
+        // The lines of the opened search result.
+        let mut result = None;
+        let missing = target.filter(|target| !history_data.has(target.sequence));
         let me = &snapshot.membership.participant;
         for (index, entry) in history_data.messages.iter().enumerate() {
+            if missing.is_some_and(|target| result.is_none() && target.sequence < entry.sequence) {
+                result = Some(lines.len()..lines.len() + 1);
+                lines.push(missing_line(lang));
+            }
             let time = entry.created_at.map(|time| time.with_timezone(&Local));
             // Keep the name visible when the start of a group scrolls out of view.
             let grouped = index.checked_sub(1).is_some_and(|i| {
@@ -587,20 +669,32 @@ impl App {
                 }
                 heading.push(Span::raw(format!("  {}", time.format("%H:%M"))).dim());
             }
+            let start = lines.len();
             lines.extend(message_lines(heading, &entry.body));
             lines.extend(entry.attachments.iter().map(|file| file_line(file, lang)));
             lines.extend(reaction_line(&entry.reactions, me.id));
+            if target.is_some_and(|target| target.sequence == entry.sequence) {
+                result = Some(start..lines.len());
+            }
             if anchor.is_some_and(|sequence| entry.sequence <= sequence) {
                 newer = lines.len();
             }
         }
         let received = lines.len();
+        if missing.is_some() && result.is_none() {
+            result = Some(received..received + 1);
+            lines.push(missing_line(lang));
+        }
         // A failed message holds back the later ones, so none of them is on its way.
         let held = snapshot.failed(channel.id).is_some();
         let unsent = snapshot
             .outbox
             .iter()
-            .filter(|entry| entry.channel == channel.id);
+            .filter(|entry| entry.channel == channel.id)
+            // Unsent messages follow the newest one, which an old result does not show.
+            .filter(|_| {
+                history_data.after == 0 && (history_data.loaded || !history_data.is_window())
+            });
         for entry in unsent {
             let state = match entry.delivery {
                 Delivery::Waiting | Delivery::Sending if !held => {
@@ -626,22 +720,61 @@ impl App {
         if let Some(shown) = self
             .shown
             .as_ref()
-            .filter(|shown| shown.channel == channel.id)
-            && self.scroll_back > 0
+            .filter(|shown| shown.channel == channel.id && shown.window == history_data.window)
+            && (self.scroll_back > 0 || shown.hold)
             && newer > 0
         {
             // The text that the user reads stays in place when messages arrive below it.
+            let minimum = usize::from(self.scroll_back > 0);
             self.scroll_back = (self.scroll_back + rows_of(&lines[newer..], history.width))
                 .saturating_sub(shown.below)
-                .max(1);
+                .max(minimum);
+        }
+        if let (Some(target), Some(result)) = (target, &result)
+            && target.opening != self.placed
+        {
+            self.placed = target.opening;
+            self.highlighted_until = Some(Instant::now() + HIGHLIGHT);
+            self.scroll_back = scroll_to(&lines, result.start, history);
+        }
+        if let Some(result) = result.filter(|_| self.highlighted_until.is_some()) {
+            for line in &mut lines[result] {
+                *line = std::mem::take(line).reversed();
+            }
         }
         self.shown = history_data.messages.last().map(|newest| Shown {
             channel: channel.id,
+            window: history_data.window,
             sequence: newest.sequence,
             below: rows_of(&lines[received..], history.width),
+            hold: history_data.after > 0 || self.highlighted_until.is_some(),
         });
         let (first, offset) = history_window(&lines, history, &mut self.scroll_back);
         self.at_top = (first, offset) == (0, 0);
+        self.at_bottom = self.scroll_back == 0;
+        let mut title = title;
+        if self.is_away(snapshot) {
+            let mut back = vec![
+                Span::raw("[Esc]").style(Style::default().fg(ACCENT).bold()),
+                Span::raw(format!(" {}", lang.label(Label::BackToNewest))),
+            ];
+            if snapshot.unread.contains(&channel.id) {
+                back.insert(0, Span::raw("● ").style(Style::default().fg(ACCENT).bold()));
+            }
+            let back = Line::from(back);
+            let width = u16::try_from(back.width()).unwrap_or(u16::MAX);
+            let [name, action] =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(width)])
+                    .spacing(1)
+                    .areas(title);
+            title = name;
+            frame.render_widget(Paragraph::new(back), action);
+        }
+        frame.render_widget(
+            Paragraph::new(format!("# {}", safe_text(&channel.name)))
+                .style(Style::default().bold()),
+            title,
+        );
         frame.render_widget(
             Paragraph::new(lines.split_off(first))
                 .wrap(Wrap { trim: false })
@@ -723,6 +856,11 @@ fn message_lines(
     lines.into_iter()
 }
 
+/// Stands where a found message was before someone deleted it.
+fn missing_line(lang: Language) -> Line<'static> {
+    Line::raw(lang.label(Label::MessageMissing)).yellow()
+}
+
 fn file_line(file: &Attachment, lang: Language) -> Line<'static> {
     Line::from(vec![
         Span::raw("↳ ").fg(ACCENT),
@@ -787,6 +925,14 @@ fn composer_channel(snapshot: &Snapshot, selected: Option<Uuid>) -> Option<Uuid>
         .then_some(id)
 }
 
+/// Returns how many rows to hide at the end, so that this line is in the upper part of the view.
+fn scroll_to(lines: &[Line<'_>], line: usize, area: Rect) -> usize {
+    let height = usize::from(area.height);
+    let above = rows_of(&lines[..line], area.width);
+    let below = rows_of(&lines[line..], area.width);
+    (below + above.min(height / 3)).saturating_sub(height)
+}
+
 fn history_window(lines: &[Line<'_>], area: Rect, scroll_back: &mut usize) -> (usize, u16) {
     let height = usize::from(area.height);
     let target = scroll_back.saturating_add(height);
@@ -823,7 +969,7 @@ fn focus_style(active: bool) -> Style {
 mod tests {
     use std::sync::Arc;
 
-    use ratatui::{layout::Rect, text::Line};
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
     use uuid::Uuid;
 
     use tokio::sync::mpsc;
@@ -832,10 +978,13 @@ mod tests {
         ACCENT, App, composer_channel, file_line, history_window, message_lines, reaction_line,
     };
     use crate::{
-        api::{Attachment, Channel, Error, Kind, Membership, Participant, Reaction, Reactor},
+        api::{
+            Attachment, Channel, Error, Kind, Membership, Message, Participant, Reaction, Reactor,
+        },
         copy::Language,
         events::Link,
-        workspace::{Action, Delivery, History, Outgoing, Snapshot},
+        shortcuts::Binding,
+        workspace::{Action, Delivery, History, Outgoing, Snapshot, Target},
     };
 
     #[test]
@@ -1010,5 +1159,127 @@ mod tests {
         scroll = usize::MAX;
         assert_eq!(history_window(&lines, area, &mut scroll), (0, 0));
         assert_eq!(scroll, 80_001);
+    }
+
+    fn found(messages: std::ops::RangeInclusive<i64>, after: i64, target: Target) -> Snapshot {
+        let channel = Uuid::from_u128(1);
+        let mut history = History::default();
+        history.channel = Some(channel);
+        history.window = 1;
+        history.loaded = true;
+        history.after = after;
+        history.target = Some(target);
+        history.messages = messages
+            .filter(|&sequence| sequence != 13)
+            .map(|sequence| Message {
+                id: Uuid::from_u128(sequence as u128),
+                sequence,
+                revision: sequence,
+                author_id: Uuid::nil(),
+                nickname: "Ada".into(),
+                body: format!("text {sequence}"),
+                created_at: None,
+                attachments: Vec::new(),
+                reactions: Vec::new(),
+            })
+            .collect();
+        Snapshot {
+            membership: Arc::new(Membership {
+                participant: Participant {
+                    id: Uuid::nil(),
+                    nickname: "guest".into(),
+                    role: "participant".into(),
+                    mic_muted: false,
+                    banned: false,
+                },
+                categories: Vec::new(),
+                unread: None,
+                channels: vec![Channel {
+                    id: channel,
+                    name: "room".into(),
+                    kind: Kind::Text,
+                    archived: false,
+                    category_id: String::new(),
+                }],
+            }),
+            history: Arc::new(history),
+            outbox: Arc::default(),
+            unread: Arc::new([channel].into()),
+            link: Link::Online,
+            notice: None,
+        }
+    }
+
+    fn draw(app: &mut App, snapshot: &Snapshot) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        let open = Binding::Enter;
+        terminal
+            .draw(|frame| {
+                let selected = snapshot.history.channel;
+                app.draw_chat(
+                    frame,
+                    frame.area(),
+                    snapshot,
+                    Language::English,
+                    open,
+                    selected,
+                );
+            })
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn an_opened_result_stays_in_view_while_newer_messages_load() {
+        let target = Target {
+            sequence: 14,
+            opening: 1,
+        };
+        let mut app = App::default();
+        let screen = draw(&mut app, &found(1..=30, 30, target));
+        assert!(screen.contains("text 14"), "{screen}");
+        assert!(screen.contains("● [Esc] Back to newest"), "{screen}");
+        assert!(app.highlighted_until.is_some());
+        assert!(!app.at_bottom && !app.at_top);
+
+        // At the end of the window, the next page arrives below the text on screen.
+        app.highlighted_until = None;
+        app.scroll_back = 0;
+        let screen = draw(&mut app, &found(1..=30, 30, target));
+        assert!(app.at_bottom && screen.contains("text 30"), "{screen}");
+        let screen = draw(&mut app, &found(1..=60, 0, target));
+        assert!(screen.contains("text 30"), "{screen}");
+        assert!(!screen.contains("text 31"), "{screen}");
+
+        // The same message can be opened again.
+        let again = Target {
+            opening: 2,
+            ..target
+        };
+        let screen = draw(&mut app, &found(1..=60, 0, again));
+        assert!(screen.contains("text 14"), "{screen}");
+    }
+
+    #[test]
+    fn a_missing_result_shows_a_notice_between_its_neighbors() {
+        let target = Target {
+            sequence: 13,
+            opening: 1,
+        };
+        let screen = draw(&mut App::default(), &found(1..=30, 30, target));
+        let at = |text: &str| {
+            screen
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}\n{screen}"))
+        };
+        let notice = at("This message is no longer available");
+        assert!(at("text 12") < notice && notice < at("text 14"));
+        // At the end, the notice does not move the view with every frame.
+        let mut app = App::default();
+        let end = found(1..=13, 13, target);
+        let first = draw(&mut app, &end);
+        assert!(first.contains("This message is no longer available"));
+        assert_eq!(draw(&mut app, &end), draw(&mut app, &end));
+        assert!(app.at_bottom);
     }
 }

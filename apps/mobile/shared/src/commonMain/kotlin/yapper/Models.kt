@@ -60,7 +60,26 @@ data class Message(
 )
 
 @Serializable
-internal data class Timeline(val messages: List<Message>, val before: Long, val revision: Long)
+internal data class Timeline(val messages: List<Message>, val before: Long, val revision: Long, val after: Long = 0)
+
+@Serializable
+data class Segment(val text: String, val match: Boolean)
+
+@Serializable
+data class SearchResult(
+    val messageId: String, val sequence: Long, val channelId: String, val authorId: String,
+    val nickname: String, val createdAt: String, val excerpt: List<Segment>, val fileName: List<Segment>? = null,
+)
+
+@Serializable
+internal data class SearchPage(val results: List<SearchResult>, val before: Long)
+
+/** Private text and results are deliberately absent from DeviceStore and saved instance state. */
+data class MessageSearchState(
+    val query: String = "", val channelId: String? = null, val results: List<SearchResult> = emptyList(),
+    val before: Long = 0, val submitted: Boolean = false, val loading: Boolean = false,
+    val loadingMore: Boolean = false, val error: String? = null,
+)
 
 @Serializable
 internal data class Change(val id: String, val revision: Long, val message: Message?)
@@ -110,6 +129,15 @@ data class MobileState(
     val channel: Channel? = null,
     val messages: List<Message>? = null,
     val hasOlder: Boolean = false,
+    val hasNewer: Boolean = false,
+    val loadingNewer: Boolean = false,
+    val catchingUp: Boolean = false,
+    val openedWindow: Boolean = false,
+    val targetSequence: Long? = null,
+    /** Changes only for explicit navigation, including returning to uncached newest history. */
+    val navigation: Long = 0,
+    val newerArrived: Boolean = false,
+    val search: MessageSearchState = MessageSearchState(),
     /** Channels with messages that the person has not read on any device. */
     val unread: Set<String> = emptySet(),
     val savedServers: List<SavedServer> = emptyList(),
@@ -146,6 +174,7 @@ internal fun reconcileMessages(
     messages: List<Message>,
     changes: List<Change>,
     oldest: Long,
+    after: Long = 0,
 ): List<Message> {
     val timeline = messages.associateBy { it.id }.toMutableMap()
     for (change in changes) {
@@ -153,7 +182,7 @@ internal fun reconcileMessages(
         if (current != null && current.revision >= change.revision) continue
         val incoming = change.message
         if (incoming == null) timeline.remove(change.id)
-        else if (incoming.sequence >= oldest) timeline[incoming.id] = incoming
+        else if (incoming.sequence >= oldest && (after == 0L || incoming.sequence <= after)) timeline[incoming.id] = incoming
     }
     return timeline.values.sortedBy { it.sequence }
 }

@@ -23,6 +23,7 @@ export function createUnread(participantId: string, observer: UnreadObserver) {
   let open = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  let suspended = false;
 
   function mark(channelId: string, sequence: number) {
     changed.add(channelId);
@@ -41,7 +42,7 @@ export function createUnread(participantId: string, observer: UnreadObserver) {
   function flush() {
     clearTimeout(timer);
     timer = undefined;
-    if (closed || !observer.visible()) return;
+    if (closed || suspended || !observer.visible()) return;
     for (const [channelId, sequence] of pending) {
       pending.delete(channelId);
       reported.set(channelId, sequence);
@@ -57,7 +58,16 @@ export function createUnread(participantId: string, observer: UnreadObserver) {
     announce({ channelId, authorId, sequence }: Message) {
       if (channelId !== open && authorId !== participantId) mark(channelId, sequence);
     },
+    /** Reports nothing until a channel shows its newest messages again. */
+    suspend() {
+      // These messages were seen before the older ones replaced them on screen.
+      flush();
+      suspended = true;
+      open = "";
+    },
     show(channelId: string) {
+      suspended = false;
+      if (pending.size) timer ??= setTimeout(flush, REPORT_DELAY);
       open = channelId;
       clear(channelId);
     },

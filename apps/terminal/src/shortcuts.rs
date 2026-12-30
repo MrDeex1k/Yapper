@@ -20,6 +20,7 @@ pub(crate) enum Shortcut {
     Leave,
     Voice,
     Files,
+    Search,
     Refresh,
     Staff,
     Language,
@@ -28,7 +29,7 @@ pub(crate) enum Shortcut {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Focus,
         Self::Open,
         Self::ScrollUp,
@@ -38,6 +39,7 @@ impl Shortcut {
         Self::Leave,
         Self::Voice,
         Self::Files,
+        Self::Search,
         Self::Refresh,
         Self::Staff,
         Self::Language,
@@ -56,6 +58,7 @@ impl Shortcut {
             Self::Leave => Binding::Function(7),
             Self::Voice => Binding::Function(9),
             Self::Files => Binding::Function(10),
+            Self::Search => Binding::Function(3),
             Self::Refresh => Binding::Function(8),
             Self::Staff => Binding::ShiftF9,
             Self::Language => Binding::Function(1),
@@ -207,10 +210,19 @@ fn key(overrides: &BTreeMap<Shortcut, Binding>, action: Shortcut) -> Binding {
         .get(&action)
         .copied()
         .unwrap_or_else(|| match action {
-            Shortcut::Voice => free_key(overrides, action, None),
+            Shortcut::Voice => free_key(overrides, action, &[]),
             Shortcut::Files => {
                 let voice = key(overrides, Shortcut::Voice);
-                free_key(overrides, action, Some(voice))
+                free_key(overrides, action, &[voice])
+            }
+            // The newest action gives way to all others, so their keys stay as they were.
+            Shortcut::Search => {
+                let others: Vec<_> = Shortcut::ALL
+                    .into_iter()
+                    .filter(|&other| other != action)
+                    .map(|other| key(overrides, other))
+                    .collect();
+                free_key(overrides, action, &others)
             }
             _ => action.default_key(),
         })
@@ -219,17 +231,17 @@ fn key(overrides: &BTreeMap<Shortcut, Binding>, action: Shortcut) -> Binding {
 /// Returns the default key of an action, or the next free one.
 ///
 /// Saved preferences may already use the key of an action that is newer than they are.
-/// `taken` is the key of another such action, which the preferences may not hold.
+/// `taken` holds the keys of other actions that the preferences may not list.
 fn free_key(
     overrides: &BTreeMap<Shortcut, Binding>,
     action: Shortcut,
-    taken: Option<Binding>,
+    taken: &[Binding],
 ) -> Binding {
     let default = action.default_key();
     std::iter::once(default)
         .chain((9..=12).map(Binding::Function))
         .chain(('a'..='z').map(Binding::Alt))
-        .find(|key| taken != Some(*key) && !overrides.values().any(|used| used == key))
+        .find(|key| !taken.contains(key) && !overrides.values().any(|used| used == key))
         .unwrap_or(default)
 }
 
@@ -345,6 +357,35 @@ mod tests {
         assert_eq!(shortcuts.key(Shortcut::Microphone), Binding::Function(9));
         assert_eq!(shortcuts.key(Shortcut::Voice), Binding::Function(10));
         assert_eq!(shortcuts.key(Shortcut::Files), Binding::Function(11));
+    }
+
+    #[test]
+    fn older_preferences_get_a_free_key_for_the_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shortcuts.json");
+        for (contents, voice, files, search) in [
+            (r#"{"microphone":{"function":12}}"#, 9, 10, 3),
+            (r#"{"microphone":{"function":3}}"#, 9, 10, 11),
+            // Voice and files move first, and the search takes what they leave.
+            (
+                r#"{"microphone":{"function":3},"refresh":{"function":9}}"#,
+                10,
+                11,
+                12,
+            ),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            let shortcuts = Shortcuts::at(Some(path.clone()));
+            assert_eq!(shortcuts.startup_notice, None, "{contents}");
+            for (action, number) in [
+                (Shortcut::Voice, voice),
+                (Shortcut::Files, files),
+                (Shortcut::Search, search),
+            ] {
+                let key = shortcuts.key(action);
+                assert_eq!(key, Binding::Function(number), "{contents} {action:?}");
+            }
+        }
     }
 
     #[test]

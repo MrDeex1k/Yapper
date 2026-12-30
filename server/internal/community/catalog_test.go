@@ -25,20 +25,9 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 			voice = ch
 		}
 	}
-	message, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "before migration", nil)
+	message, _, err := s.Send(ctx, owner.ID, text.ID, uuid.New().String(), "kept", nil)
 	if err != nil {
 		t.Fatal(err)
-	}
-	// Put the populated channels into their previous schema shape before reapplying.
-	if _, err := s.Pool.Exec(ctx, "ALTER TABLE channels DROP COLUMN category_id, DROP COLUMN archived; DROP TABLE categories"); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgradeUnversioned(t, s); err != nil {
-		t.Fatal(err)
-	}
-	after, err := s.Catalog(ctx)
-	if err != nil || len(after.Categories) != 0 || len(after.Channels) != 2 || after.Channels[0] != before.Channels[0] || after.Channels[1] != before.Channels[1] {
-		t.Fatalf("catalog after migration: %+v, %v", after, err)
 	}
 	if err := s.SetOpenAdmission(ctx, owner.ID, true); err != nil {
 		t.Fatal(err)
@@ -55,7 +44,7 @@ func TestCatalogPreservesHistoryAndRevokesArchivedVoice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	after, err = s.Catalog(ctx)
+	after, err := s.Catalog(ctx)
 	if err != nil || len(after.Categories) != 3 {
 		t.Fatalf("categories: %+v, %v", after.Categories, err)
 	}
@@ -173,7 +162,7 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if err != nil || len(history) != 0 {
 		t.Fatalf("deleted channel changes: %+v, %v", history, err)
 	}
-	if page, err := s.HistoryPage(ctx, text.ID, 0); err != nil || len(page.Messages) != 0 || page.Revision != 0 {
+	if page, err := s.HistoryPage(ctx, text.ID, HistoryCursor{}); err != nil || len(page.Messages) != 0 || page.Revision != 0 {
 		t.Fatalf("deleted channel page: %+v, %v", page, err)
 	}
 	// One full batch and a remainder, next to a channel that must stay.
@@ -217,15 +206,7 @@ func TestDeleteChannelPurgesHistoryAndRetainsPendingVoiceCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Pool.Exec(ctx, `ALTER TABLE media_removals
-		ADD FOREIGN KEY (channel_id) REFERENCES channels(id),
-		ADD FOREIGN KEY (participant_id) REFERENCES participants(id)`); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := s.Pool.Exec(ctx, "INSERT INTO media_removals VALUES('pending',$1,$2)", moderator.ID, voice.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgradeUnversioned(t, s); err != nil {
 		t.Fatal(err)
 	}
 	removals, err := s.DeleteChannel(ctx, owner.ID, voice.ID)

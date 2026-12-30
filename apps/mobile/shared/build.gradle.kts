@@ -20,6 +20,11 @@ fun jsonConstant(task: String, file: String, constant: String) = tasks.register(
 val eventExamples = jsonConstant("generateEventExamples", "event-examples.json", "EVENT_EXAMPLES")
 val reactionChoices = jsonConstant("generateReactionChoices", "reactions.json", "REACTION_CHOICES")
 
+// The Android host-test lint model reads generated commonTest sources as well.
+tasks.matching { it.name.contains("AndroidHostTest") && it.name.contains("lint", ignoreCase = true) }.configureEach {
+    dependsOn(eventExamples)
+}
+
 kotlin {
     android {
         namespace = "pl.yapper.mobile.shared"
@@ -27,6 +32,7 @@ kotlin {
             version = release(37) { minorApiLevel = 1 }
         }
         minSdk = 26
+        withHostTest {}
     }
     listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
         target.binaries.framework {

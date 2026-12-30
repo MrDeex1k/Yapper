@@ -202,6 +202,7 @@ const readTimeline = mock(async (channel: string) => ({
   before: 0,
   revision: 1,
 }));
+const readReport = mock(async () => ({}));
 const sendMessage = mock(async (channelId: string, input: { requestId: string; body: string }) => ({
   ...sample,
   ...input,
@@ -218,6 +219,7 @@ mock.module("../src/api", () => ({
     members: readMembers,
     audit: readAudit,
     timeline: readTimeline,
+    markRead: readReport,
     send: sendMessage,
     messageChanges: async (channel: string, revision: number) => {
       calls.push(channel);
@@ -1635,5 +1637,199 @@ test("audio output selection uses the active room and supports the system defaul
     if (original) Object.defineProperty(media, "setSinkId", original);
     else Reflect.deleteProperty(media, "setSinkId");
     controller.dispose();
+  }
+});
+
+test("search windows suppress all read paths, preserve live history, and sending returns to live", async () => {
+  const app = mountConversation();
+  changes = [];
+  jest.useFakeTimers();
+  try {
+    await app.open("a");
+    readReport.mockClear();
+    readTimeline.mockImplementationOnce(async () => ({
+      messages: [{ ...sample, id: "old", sequence: 50, revision: 50 }],
+      before: 50,
+      after: 60,
+      revision: 100,
+    }));
+    await act(async () => app.view.current.openMessage("a", 50));
+    expect(app.view.current.hasNewer).toBe(true);
+    await act(async () => {
+      document.dispatchEvent(new browser.Event("visibilitychange") as unknown as Event);
+      window.dispatchEvent(new browser.Event("focus") as unknown as Event);
+      TestSocket.last.emit("ready");
+      TestSocket.last.emit("message.created", {
+        ...sample,
+        id: "new",
+        sequence: 101,
+        revision: 101,
+        previousRevision: 100,
+        authorId: "other",
+      });
+      jest.advanceTimersByTime(2000);
+    });
+    expect(readReport).not.toHaveBeenCalled();
+    expect(app.view.current.messages.map((item) => item.id)).toEqual(["old"]);
+    expect(app.view.current.newerArrived).toBe(true);
+    const pageReads = readTimeline.mock.calls.length;
+    await act(async () => app.view.current.backToNewest());
+    expect(app.view.current.messages.map((item) => item.id)).toEqual(["first"]);
+    expect(readTimeline.mock.calls.length).toBe(pageReads);
+    readTimeline.mockImplementationOnce(async () => ({
+      messages: [{ ...sample, id: "old", sequence: 50 }],
+      before: 50,
+      after: 60,
+      revision: 100,
+    }));
+    await act(async () => app.view.current.openMessage("a", 50));
+    await act(async () =>
+      app.view.current.sent({ ...sample, id: "sent", sequence: 102, revision: 102 }),
+    );
+    expect(app.view.current.hasNewer).toBe(false);
+    expect(app.view.current.messages.map((item) => item.id)).toEqual(["first", "sent"]);
+  } finally {
+    await app.close();
+    jest.useRealTimers();
+  }
+});
+
+test("a second result wins across channels and leaving discards an unfinished window", async () => {
+  const app = mountConversation();
+  changes = [];
+  const slow = Promise.withResolvers<{
+    messages: Message[];
+    before: number;
+    after: number;
+    revision: number;
+  }>();
+  try {
+    await app.open("a");
+    readTimeline.mockImplementationOnce(() => slow.promise);
+    await act(async () => app.view.current.openMessage("a", 50));
+    readTimeline.mockImplementationOnce(async () => ({
+      messages: [{ ...sample, channelId: "b", id: "second", sequence: 80 }],
+      before: 80,
+      after: 90,
+      revision: 100,
+    }));
+    await act(async () => app.view.current.openMessage("b", 80));
+    await app.open("b");
+    expect(app.view.current.messages[0]?.id).toBe("second");
+    await act(async () =>
+      slow.resolve({
+        messages: [{ ...sample, id: "late", sequence: 50 }],
+        before: 50,
+        after: 60,
+        revision: 100,
+      }),
+    );
+    expect(app.view.current.messages[0]?.id).toBe("second");
+    await app.open("a");
+    expect(app.view.current.messages[0]?.id).toBe("first");
+    await app.open("b");
+    expect(app.view.current.messages[0]?.id).toBe("first");
+    expect(app.view.current.target).toBeNull();
+  } finally {
+    await app.close();
+  }
+});
+
+test("reaching the end promotes the window, while choosing a loaded target only moves focus", async () => {
+  const app = mountConversation();
+  changes = [];
+  try {
+    await app.open("a");
+    readTimeline.mockImplementationOnce(async () => ({
+      messages: [{ ...sample, id: "old", sequence: 50 }],
+      before: 50,
+      after: 60,
+      revision: 100,
+    }));
+    await act(async () => app.view.current.openMessage("a", 50));
+    const reads = readTimeline.mock.calls.length;
+    await act(async () => app.view.current.openMessage("a", 50));
+    expect(readTimeline.mock.calls.length).toBe(reads);
+    readTimeline.mockImplementationOnce(async () => ({
+      messages: [{ ...sample, id: "end", sequence: 70 }],
+      before: 70,
+      after: 0,
+      revision: 100,
+    }));
+    await act(async () => app.view.current.loadNewer());
+    expect(app.view.current.hasNewer).toBe(false);
+    await app.open("b");
+    const afterLeaving = readTimeline.mock.calls.length;
+    await app.open("a");
+    expect(readTimeline.mock.calls.length).toBe(afterLeaving);
+    expect(app.view.current.messages.map((item) => item.id)).toEqual(["old", "end"]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("search targets receive focus and a brief highlight; a removed target exposes its neighbours and notice", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const user: CurrentUser = {
+    participant: { id: "viewer", nickname: "Viewer", role: "participant", micMuted: false },
+    channels: [],
+    categories: [],
+    account: false,
+    unread: [],
+  };
+  const drafts = createDrafts("viewer");
+  const items = [sample];
+  const props = {
+    items,
+    user,
+    locale: "en" as const,
+    drafts,
+    archived: false,
+    locked: false,
+    live: false,
+    historyReady: true,
+    loadingHistory: false,
+    hasOlder: false,
+    loadingOlder: false,
+    hasNewer: true,
+    onLoadOlder: () => {},
+    onChanged: () => {},
+    onModerate: () => {},
+    onModerationError: () => {},
+    onModerationNotice: () => {},
+  };
+  jest.useFakeTimers();
+  try {
+    await act(async () =>
+      root.render(<MessageHistory {...props} target={{ sequence: 1, request: 1 }} />),
+    );
+    const row = container.querySelector("article")!;
+    expect(document.activeElement).toBe(row);
+    expect(row.getAttribute("data-search-target")).toBe("true");
+    await act(async () => {
+      jest.advanceTimersByTime(1800);
+    });
+    expect(row.hasAttribute("data-search-target")).toBe(false);
+    await act(async () =>
+      root.render(
+        <MessageHistory
+          {...props}
+          items={[sample, { ...sample, id: "after", sequence: 3 }]}
+          target={{ sequence: 2, request: 2 }}
+        />,
+      ),
+    );
+    const notice = container.querySelector("[data-message-missing]")!;
+    expect(notice.previousElementSibling?.getAttribute("data-sequence")).toBe("1");
+    expect(notice.nextElementSibling?.getAttribute("data-sequence")).toBe("3");
+    expect(container.textContent).toContain("before");
+    expect(container.textContent).toContain("This message is no longer available");
+    expect(document.activeElement).toBe(container.querySelector("[data-message-missing]"));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    jest.useRealTimers();
   }
 });

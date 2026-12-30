@@ -92,9 +92,7 @@ pub(crate) async fn browse(
     let mut open = true;
     loop {
         let history = work.snapshot.borrow_and_update().history.clone();
-        let channel = history
-            .channel
-            .filter(|&id| *work.selected.borrow() == Some(id));
+        let channel = history.channel.filter(|&id| work.selected == Some(id));
         let files = if channel.is_some() {
             files_of(&history)
         } else {

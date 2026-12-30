@@ -216,7 +216,33 @@ pub struct MemberPage {
 pub struct Timeline {
     pub messages: Vec<Message>,
     pub before: i64,
+    #[serde(default)]
+    pub after: i64,
     pub revision: i64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Segment {
+    pub text: String,
+    pub r#match: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub sequence: i64,
+    pub channel_id: String,
+    pub nickname: String,
+    #[serde(default, deserialize_with = "timestamp")]
+    pub created_at: Option<Timestamp>,
+    pub excerpt: Vec<Segment>,
+    pub file_name: Option<Vec<Segment>>,
+}
+
+#[derive(Deserialize)]
+pub struct SearchPage {
+    pub results: Vec<SearchResult>,
+    pub before: i64,
 }
 
 #[derive(Deserialize)]
@@ -593,14 +619,33 @@ impl Session {
         self.request(Method::GET, "/api/v1/me", None).await
     }
 
-    pub async fn timeline(&self, channel: &str, before: i64) -> Result<Timeline, Failure> {
+    pub async fn timeline_cursor(
+        &self,
+        channel: &str,
+        cursor: &str,
+        sequence: i64,
+    ) -> Result<Timeline, Failure> {
         let id = uuid::Uuid::parse_str(channel).map_err(|_| Failure::Data)?;
         self.request(
             Method::GET,
-            &format!("/api/v1/channels/{id}/timeline?before={before}"),
+            &format!("/api/v1/channels/{id}/timeline?{cursor}={sequence}"),
             None,
         )
         .await
+    }
+
+    pub async fn search_messages(
+        &self,
+        query: &str,
+        channel: Option<&str>,
+        before: i64,
+    ) -> Result<SearchPage, Failure> {
+        let mut body = json!({ "query": query, "before": before });
+        if let Some(channel) = channel {
+            body["channelId"] = json!(channel);
+        }
+        self.request(Method::POST, "/api/v1/messages/search", Some(body))
+            .await
     }
 
     pub async fn changes(&self, channel: &str, after: i64) -> Result<Vec<MessageChange>, Failure> {
@@ -852,6 +897,30 @@ pub(crate) mod tests {
                 .collect()
         });
         (origin, requests)
+    }
+
+    #[tokio::test]
+    async fn search_uses_a_private_post_and_invalid_queries_are_not_retryable() {
+        crate::ensure_tls_provider_for_tests();
+        let (origin, requests) = serve(vec![
+            "200 OK\n{\"results\":[],\"before\":0}",
+            "400 Bad Request\n{\"code\":\"invalid_request\"}",
+        ]);
+        let server = Server::new(&origin).unwrap();
+        let session = server.session("searchtest").unwrap();
+        let page = session
+            .search_messages("private search phrase", None, 0)
+            .await
+            .unwrap();
+        assert!(page.results.is_empty());
+        assert!(matches!(
+            session.search_messages("invalid", None, 0).await,
+            Err(Failure::Refused)
+        ));
+        assert_eq!(
+            requests.join().unwrap(),
+            vec!["/api/v1/messages/search", "/api/v1/messages/search"]
+        );
     }
 
     #[test]

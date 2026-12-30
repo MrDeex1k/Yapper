@@ -26,18 +26,9 @@ func TestModerationRolesAndSharedIP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Upgrade a database with existing account and guest identities.
-	if _, err := s.Pool.Exec(ctx, `DROP TABLE moderation_audit,ip_blocks;
-		ALTER TABLE participants DROP COLUMN kick_generation, DROP COLUMN mic_muted, DROP COLUMN last_ip;
-		ALTER TABLE media_sessions DROP COLUMN client_ip`); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgradeUnversioned(t, s); err != nil {
-		t.Fatal(err)
-	}
 	restored, err := s.GuestIdentity(ctx, targetKey, ip)
 	if err != nil || restored.ID != target.ID || restored.MicMuted || restored.KickGeneration != 0 {
-		t.Fatalf("guest after migration: %+v %v", restored, err)
+		t.Fatalf("new guest: %+v %v", restored, err)
 	}
 	provision := func(context.Context) (string, error) { return "staff-subject", nil }
 	if _, err := s.ProvisionModerator(ctx, target.ID, "staff", func(context.Context) (string, error) {

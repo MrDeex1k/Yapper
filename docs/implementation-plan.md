@@ -50,16 +50,31 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Attachments
 
-**Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS send and show files. The terminal lists and saves them. RustFS or an external S3 service holds the contents, and backups include them. See the [design](plans/attachments-plan.md) and the [verification record](evidence/attachments.md), which lists what was not verified.
+**Status: implemented, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS send and show files. The terminal lists and saves them. RustFS or an external S3 service holds the contents, and backups include them. See the [design](plans/attachments-plan.md) and the [verification record](evidence/attachments.md), which lists what was not verified.
 
 ## Reactions
 
-**Status: implemented on `feat/cc-attachments-reactions`, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal shows them. See the [design](plans/reactions-plan.md) and the [verification record](evidence/reactions.md), which lists what was not verified.
+**Status: implemented, with platform acceptance open.** Web, GPUI, Android, iOS, and macOS add and show reactions. The terminal shows them. See the [design](plans/reactions-plan.md) and the [verification record](evidence/reactions.md), which lists what was not verified.
 
 ## Client interface improvements
 
 **Status: in progress.** The [cross-platform UI plan](plans/client-ui-plan.md) covers call controls, conversation layout, mobile navigation, accessibility and optional appearance preferences. Track [acceptance](validation.md#client-interface-acceptance) separately for each client.
 
+## Message search
+
+**Status: implemented on `feat/message-search`, with platform acceptance open.** Every client searches message text and file names and opens the conversation at the found message. See the [design and plan](plans/message-search-plan.md) and the [verification record](evidence/message-search.md), which lists what was not verified.
+
+## Polls
+
+**Status: planned, not started.** Participants can run polls in text channels. A poll shows:
+
+- the total number of votes;
+- who voted for which option, so votes are not anonymous.
+
+A poll has no expiry date.
+
+Decide in the design, before implementation: one or several choices per person, changing or withdrawing a vote, who may close or delete a poll, the limits on options and text, unread state and search, and what the terminal client supports.
+
 ## Later feature backlog
 
-Direct messages, screen sharing, camera, search, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.
+Direct messages, screen sharing, camera, custom roles, account linking, optional Google login, and wider hosting topologies remain candidates. Order them using feedback when stabilization resumes.

@@ -132,6 +132,10 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
     /** The draft of the open channel. */
     val draftField = TextFieldState()
     val draft get() = draftField.text.toString()
+    internal var searchOpen by mutableStateOf(false)
+    internal var messageOverlayOpen by mutableStateOf(false)
+    /** The last search navigation already scrolled to. It outlives a rotation, like the reading position. */
+    internal var shownNavigation = 0L
     internal var staffPanel by mutableStateOf<StaffPanelState?>(null)
         private set
     internal var accountDialog by mutableStateOf<AccountDialog?>(null)
@@ -183,7 +187,7 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
                 accountDialog = null
             }
             val chatChanged = identityChanged || state.channel?.id != it.channel?.id
-            if (chatChanged) closeMessageEdit()
+            if (chatChanged) { searchOpen = false; closeMessageEdit() }
             state = it
             if (chatChanged) {
                 restoreDraft(it)

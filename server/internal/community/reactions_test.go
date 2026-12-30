@@ -100,7 +100,7 @@ func TestReactions(t *testing.T) {
 		t.Fatalf("stale edit: %v", err)
 	}
 	set(guest.ID, "🎉", false, true)
-	page, err := s.HistoryPage(ctx, channel, 0)
+	page, err := s.HistoryPage(ctx, channel, HistoryCursor{})
 	if err != nil || len(page.Messages) != 1 || page.Messages[0].BodyRevision != 1 || reactionSummary(page.Messages[0]) != "👍 owner guest" {
 		t.Fatalf("page=%+v, %v", page, err)
 	}
@@ -120,7 +120,7 @@ func TestReactions(t *testing.T) {
 	if _, err := s.SetReaction(ctx, owner.ID, channel, message.ID, "👍", false); !errors.Is(err, ErrArchived) {
 		t.Fatalf("archived channel: %v", err)
 	}
-	if page, err = s.HistoryPage(ctx, channel, 0); err != nil || reactionSummary(page.Messages[0]) != "👍 owner guest" {
+	if page, err = s.HistoryPage(ctx, channel, HistoryCursor{}); err != nil || reactionSummary(page.Messages[0]) != "👍 owner guest" {
 		t.Fatalf("archived page=%+v, %v", page, err)
 	}
 	if _, err := s.DeleteMessage(ctx, owner.ID, channel, message.ID); err != nil {
