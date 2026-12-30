@@ -66,14 +66,7 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Polls
 
-**Status: planned, not started.** Participants can run polls in text channels. A poll shows:
-
-- the total number of votes;
-- who voted for which option, so votes are not anonymous.
-
-A poll has no expiry date.
-
-Decide in the design, before implementation: one or several choices per person, changing or withdrawing a vote, who may close or delete a poll, the limits on options and text, unread state and search, and what the terminal client supports.
+**Status: designed, implementation not started.** Participants can run polls in text channels. A poll shows the total number of votes and who voted for which option. People can choose several options and change their votes, and a poll has no expiry date. See the [design and plan](plans/polls-plan.md).
 
 ## Later feature backlog
 
