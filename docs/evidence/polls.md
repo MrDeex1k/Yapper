@@ -37,3 +37,25 @@ A review of the whole branch followed. It led to three corrections, each with a 
 - Screen readers. The labels were read from the accessibility tree on Android and iOS only.
 - The confirmation before closing a poll on macOS, which uses the same code as iOS.
 - Rotation on iOS.
+
+## PR 48 follow-up, 2026-12-31
+
+- All seven parts of `pnpm check:full` passed, including Go analysis, 193 race-enabled Go tests with two expected skips, AUTH integration, the API contract and container restart. No schema change was needed for these fixes.
+- All 16 Web poll unit tests passed, including the 200/80 code point boundaries and Unicode separators. The poll and channel archival scenarios passed in Chromium, Firefox and WebKit (six runs). Archiving from another session kept the question visible and disabled submission.
+- Terminal formatting, Clippy with warnings denied and 73 tests passed. F12 showed the fourth name, a long list scrolled to its last voter, and closed polls kept the totals.
+- GPUI formatting passed. All eight poll tests and Clippy with warnings denied passed in a temporary copy with the target guards adjusted for macOS. This does not verify the Linux or Windows builds.
+- Android debug build and lint, shared Android host and iOS simulator tests (72 on each), and Xcode debug builds for macOS and iOS Simulator passed. The Android panel dismissal after remote deletion and SwiftUI rendering were not exercised on devices in this pass. The macOS smoke scenario was not rerun.
+
+### Database measurements
+
+A changing vote now takes four SQL statements between BEGIN and COMMIT instead of six. The poll lookup also checks the option, and the mutation advances the revision only when it returns a row. The existing channel lock still covers both operations.
+
+On local PostgreSQL 19.0 in Docker on Apple Silicon, we compared the poll projection with and without recursive JSON null stripping. Go already omits a nil `closedAt` when encoding a message. The fixture had 1,000 messages, 50 polls, 10 options per poll and 100 voters on each option. After ANALYZE, we alternated the two queries four times per case with `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`. The first pair warmed the cache.
+
+| Rows selected by sequence | Previous median | New median |
+| ------------------------- | --------------: | ---------: |
+| 50 ordinary messages      |        0.072 ms |   0.070 ms |
+| One poll                  |        0.692 ms |   0.582 ms |
+| 50 polls                  |       33.258 ms |  25.756 ms |
+
+These are single-session execution times for the SQL projection. They exclude transport, client rendering and concurrent writers.

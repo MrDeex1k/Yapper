@@ -79,7 +79,7 @@ pub(crate) async fn browse(
     work: &mut Workspace,
 ) -> io::Result<bool> {
     let mut selected = None;
-    let mut top = 0;
+    let mut scroll = Scroll::default();
     let mut votes = Votes::default();
     let mut requests = JoinSet::new();
     let mut problem = None;
@@ -95,10 +95,14 @@ pub(crate) async fn browse(
         let archived = channel.is_none_or(|channel| channel.archived);
         let places = places_of(history);
         let index = position(&places, selected);
-        selected = index.map(|index| places[index]);
+        let current = index.map(|index| places[index]);
+        if current != selected {
+            scroll.offset = 0;
+        }
+        selected = current;
         terminal.draw(|frame| {
             let body = draw(frame, archived, problem, shortcuts, lang);
-            draw_list(frame, body, history, selected, me, &mut top, lang);
+            draw_list(frame, body, history, selected, me, &mut scroll, lang);
         })?;
         let event = tokio::select! {
             event = read_event(input, InputMode::Normal) => match event {
@@ -125,6 +129,9 @@ pub(crate) async fn browse(
             Some(_) => continue,
         };
         let index = index.unwrap_or_default();
+        if matches!(key.code, KeyCode::Up | KeyCode::Down) {
+            scroll.offset = 0;
+        }
         match key.code {
             KeyCode::Esc => break Ok(true),
             KeyCode::Up => selected = places.get(index.saturating_sub(1)).copied(),
@@ -145,6 +152,8 @@ pub(crate) async fn browse(
             }
             _ => match shortcuts.action(key) {
                 Some(Shortcut::Polls) => break Ok(true),
+                Some(Shortcut::ScrollUp) => scroll.offset = scroll.offset.saturating_sub(1),
+                Some(Shortcut::ScrollDown) => scroll.offset = scroll.offset.saturating_add(1),
                 Some(Shortcut::Older) => {
                     if let Some(channel) = channel {
                         let _ = work.actions.send(Action::Older(channel.id));
@@ -161,6 +170,10 @@ pub(crate) async fn browse(
 
 /// Shows each option with its voters, and the totals below them.
 pub(crate) fn poll_lines(poll: &Poll, me: Uuid, lang: Language) -> Vec<Line<'static>> {
+    results(poll, me, lang, false)
+}
+
+fn results(poll: &Poll, me: Uuid, lang: Language, full: bool) -> Vec<Line<'static>> {
     let mut lines: Vec<_> = poll
         .options
         .iter()
@@ -173,14 +186,22 @@ pub(crate) fn poll_lines(poll: &Poll, me: Uuid, lang: Language) -> Vec<Line<'sta
                 Span::raw(format!("  {}", option.voters.len())).bold(),
             ];
             if !option.voters.is_empty() {
-                spans.push(Span::raw(format!("  {}", names(&option.voters))).dim());
+                let list = if full {
+                    option
+                        .voters
+                        .iter()
+                        .map(|person| safe_text(&person.nickname))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    names(&option.voters)
+                };
+                spans.push(Span::raw(format!("  {list}")).dim());
             }
             Line::from(spans)
         })
         .collect();
-    let summary = if poll.closed_at.is_some() {
-        lang.label(Label::PollClosed).to_owned()
-    } else {
+    let mut summary = {
         let voters = poll.options.iter().flat_map(|option| &option.voters);
         let people: HashSet<_> = voters.clone().map(|person| person.id).collect();
         format!(
@@ -191,6 +212,10 @@ pub(crate) fn poll_lines(poll: &Poll, me: Uuid, lang: Language) -> Vec<Line<'sta
             people.len()
         )
     };
+    if poll.closed_at.is_some() {
+        summary.push_str(" · ");
+        summary.push_str(lang.label(Label::PollClosed));
+    }
     lines.push(Line::raw(summary).dim());
     lines
 }
@@ -239,6 +264,14 @@ fn draw(
         shortcuts.key(Shortcut::Older).to_string(),
         lang.shortcut(Shortcut::Older),
     ));
+    entries.push((
+        format!(
+            "{}/{}",
+            shortcuts.key(Shortcut::ScrollUp),
+            shortcuts.key(Shortcut::ScrollDown)
+        ),
+        lang.label(Label::PollVoters),
+    ));
     entries.push((back.0.to_owned(), back.1));
     let help_lines = grid(&entries, back, frame.area());
     let [heading, body, feedback, help] = Layout::vertical([
@@ -264,19 +297,27 @@ fn draw(
     body
 }
 
-/// Draws the polls. `top` is the first shown line and follows the selection.
+#[derive(Default)]
+struct Scroll {
+    top: usize,
+    // Wrapped rows within an option too tall for the viewport.
+    offset: u16,
+}
+
+/// Keep the selected option visible even when the names span several screens.
 fn draw_list(
     frame: &mut Frame,
     area: Rect,
     history: &History,
     selected: Option<Place>,
     me: Uuid,
-    top: &mut usize,
+    scroll: &mut Scroll,
     lang: Language,
 ) {
     let mut lines = Vec::new();
     // The question stays with the first option.
     let mut wanted = 0..0;
+    let mut show_totals = false;
     for (message, poll) in polls_of(history) {
         if !lines.is_empty() {
             lines.push(Line::default());
@@ -286,12 +327,13 @@ fn draw_list(
             Span::raw(safe_text(&message.body)).bold(),
             Span::raw(format!("  {}", safe_text(&message.nickname))).dim(),
         ]));
-        for (option, mut line) in poll_lines(poll, me, lang).into_iter().enumerate() {
+        for (option, mut line) in results(poll, me, lang, true).into_iter().enumerate() {
             let chosen = selected == Some((message.id, option));
             line.spans
                 .insert(0, Span::raw(if chosen { "› " } else { "  " }));
             if chosen {
                 wanted = if option == 0 { question } else { lines.len() }..lines.len() + 1;
+                show_totals = option + 1 == poll.options.len();
                 line = line.bold();
             }
             lines.push(line);
@@ -300,14 +342,29 @@ fn draw_list(
     if lines.is_empty() {
         lines.push(Line::raw(lang.label(Label::NoPolls)));
     }
-    *top = (*top).min(wanted.start);
-    while *top + 1 < wanted.end
-        && rows_of(&lines[*top..wanted.end], area.width) > usize::from(area.height)
-    {
-        *top += 1;
+    let height = usize::from(area.height);
+    let last = wanted.end.saturating_sub(1);
+    // Keep the totals reachable below the last option of a poll.
+    let end = wanted.end + usize::from(show_totals);
+    // Measure each wrapped line once, starting at the selection and working upward.
+    let earliest = scroll.top.min(wanted.start);
+    scroll.top = last;
+    let mut rows = rows_of(&lines[last..end], area.width);
+    let overflow = rows.saturating_sub(height);
+    while scroll.top > earliest && rows < height {
+        rows += rows_of(&lines[scroll.top - 1..scroll.top], area.width);
+        if rows > height {
+            break;
+        }
+        scroll.top -= 1;
     }
+    scroll.offset = scroll
+        .offset
+        .min(u16::try_from(overflow).unwrap_or(u16::MAX));
     frame.render_widget(
-        Paragraph::new(lines.split_off(*top)).wrap(Wrap { trim: false }),
+        Paragraph::new(lines.split_off(scroll.top))
+            .wrap(Wrap { trim: false })
+            .scroll((scroll.offset, 0)),
         area,
     );
 }
@@ -388,7 +445,10 @@ mod tests {
             ]
         );
         shown.closed_at = Some("2026-12-30T10:00:00Z".into());
-        assert_eq!(text(&shown)[3], "Ankieta zamknięta");
+        assert_eq!(text(&shown)[3], "Głosy: 5 · Osoby: 4 · Ankieta zamknięta");
+        let history = history(vec![message(1, Some(shown))]);
+        let rendered = screen(&history, Some((ME, 0)), 80, 24);
+        assert!(rendered.contains("Kuba, Ola, Jan, Ewa"), "{rendered}");
         assert_eq!(
             text(&poll(&[("A", &[]), ("B", &[])])),
             ["[ ] A  0", "[ ] B  0", "Głosy: 0 · Osoby: 0"]
@@ -493,7 +553,7 @@ mod tests {
                     history,
                     selected,
                     ME,
-                    &mut 0,
+                    &mut Scroll::default(),
                     Language::English,
                 )
             })
@@ -515,6 +575,35 @@ mod tests {
     }
 
     #[test]
+    fn the_last_voter_is_reachable_on_a_small_screen() {
+        let voters = (1..=60)
+            .map(|id| (id, "Someone"))
+            .chain([(61, "Last")])
+            .collect::<Vec<_>>();
+        let history = history(vec![message(1, Some(poll(&[("A", &voters), ("B", &[])])))]);
+        let mut terminal = Terminal::new(TestBackend::new(32, 5)).unwrap();
+        let mut scroll = Scroll {
+            top: 0,
+            offset: u16::MAX,
+        };
+        terminal
+            .draw(|frame| {
+                draw_list(
+                    frame,
+                    frame.area(),
+                    &history,
+                    Some((ME, 0)),
+                    ME,
+                    &mut scroll,
+                    Language::English,
+                )
+            })
+            .unwrap();
+        assert!(scroll.offset > 0);
+        assert!(terminal.backend().to_string().contains("Last"));
+    }
+
+    #[test]
     fn the_selected_option_stays_on_a_small_screen() {
         let options: Vec<_> = (0..10).map(|index| format!("option {index}")).collect();
         let options: Vec<(&str, &[(u128, &str)])> = options
@@ -526,7 +615,7 @@ mod tests {
                 .map(|sequence| message(sequence, Some(poll(&options))))
                 .collect(),
         );
-        let mut top = 0;
+        let mut scroll = Scroll::default();
         let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
         for place in places_of(&history)
             .into_iter()
@@ -540,7 +629,7 @@ mod tests {
                         &history,
                         Some(place),
                         ME,
-                        &mut top,
+                        &mut scroll,
                         Language::English,
                     )
                 })

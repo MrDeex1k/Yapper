@@ -16,12 +16,14 @@ import {
 
 type Props = {
   channelId: string;
+  archived?: boolean;
+  disabled: boolean;
   locale: Locale;
   onSent: (message: Message) => void;
 };
 
 /** Opens the form for a new poll. Leaving the form discards it. */
-export function PollForm({ disabled, ...props }: Props & { disabled: boolean }) {
+export function PollForm(props: Props) {
   const t = messages[props.locale];
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -37,7 +39,7 @@ export function PollForm({ disabled, ...props }: Props & { disabled: boolean }) 
     >
       <Dialog.Trigger
         render={<Button type="button" size="icon" variant="ghost" />}
-        disabled={disabled}
+        disabled={props.disabled || props.archived}
         aria-label={t.createPoll}
         title={t.createPoll}
       >
@@ -65,6 +67,8 @@ export function PollForm({ disabled, ...props }: Props & { disabled: boolean }) 
 
 function Fields({
   channelId,
+  archived,
+  disabled,
   locale,
   question: first,
   sending,
@@ -88,8 +92,18 @@ function Fields({
   const pending = useRef<PollInput | null>(null);
   const filled = options.map((option) => plainLine(option.text)).filter(Boolean);
   const duplicate = hasDuplicate(filled);
+  const normalized = plainLine(question);
+  const tooLong =
+    Array.from(normalized).length > maxQuestionLength ||
+    filled.some((option) => Array.from(option).length > maxOptionLength);
   const canSend =
-    !sending && plainLine(question) !== "" && filled.length >= minOptions && !duplicate;
+    !archived &&
+    !disabled &&
+    !sending &&
+    !tooLong &&
+    normalized !== "" &&
+    filled.length >= minOptions &&
+    !duplicate;
   useEffect(() => {
     if (focusOption.current === null) return;
     form.current?.querySelectorAll<HTMLElement>("li input")[focusOption.current]?.focus();
@@ -117,7 +131,7 @@ function Fields({
     // React also passes the event to the message form around this dialog.
     event.stopPropagation();
     if (!canSend) return;
-    const contents = { question: plainLine(question), options: filled };
+    const contents = { question: normalized, options: filled };
     // The same poll repeats its request, so the server cannot store it twice.
     if (
       pending.current?.question !== contents.question ||
@@ -142,7 +156,6 @@ function Fields({
           ref={first}
           aria-label={t.pollQuestion}
           value={question}
-          maxLength={maxQuestionLength}
           readOnly={sending}
           onChange={(event) => setQuestion(event.target.value)}
           onKeyDown={advance}
@@ -155,7 +168,6 @@ function Fields({
               aria-label={`${t.pollOption} ${index + 1}`}
               placeholder={`${t.pollOption} ${index + 1}`}
               value={option.text}
-              maxLength={maxOptionLength}
               readOnly={sending}
               onChange={(event) =>
                 setOptions(
@@ -187,6 +199,16 @@ function Fields({
           <Plus size={16} aria-hidden="true" />
           {t.addPollOption}
         </Button>
+      )}
+      {archived && (
+        <p className="error-message" role="alert">
+          {t.archivedNotice}
+        </p>
+      )}
+      {tooLong && (
+        <p className="error-message" role="alert">
+          {t.pollLengthError}
+        </p>
       )}
       {duplicate && (
         <p className="error-message" role="alert">

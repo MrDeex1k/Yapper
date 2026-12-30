@@ -22,7 +22,7 @@ export function voterNames(voters: PollOption["voters"]) {
 
 /** Pasted tabs become spaces, because the server accepts only plain lines. */
 export function plainLine(text: string) {
-  return text.replace(/\p{Cc}/gu, " ").trim();
+  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
 }
 
 export function hasDuplicate(options: string[]) {

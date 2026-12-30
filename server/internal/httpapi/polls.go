@@ -13,7 +13,7 @@ const (
 )
 
 func validLine(value string, limit int) bool {
-	return validText(value, 1, limit) && !strings.ContainsAny(value, "\n\t")
+	return validText(value, 1, limit) && !strings.ContainsAny(value, "\n\t\u2028\u2029")
 }
 
 func validOptions(options []string) bool {

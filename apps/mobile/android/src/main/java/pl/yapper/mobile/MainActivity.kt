@@ -673,8 +673,18 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
         saver.launch(file)
     }
     var enlarged by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
+    val shownFile = enlarged?.let { id -> messages.orEmpty().firstNotNullOfOrNull { message -> message.attachments.find { it.id == id } } }
+    val reactionMessage = reacting?.let { id -> messages?.find { it.id == id } }
+    val shownPoll = votes?.let { id -> messages?.find { it.id == id }?.poll }
+    // A remote deletion removes the sheet without invoking its dismiss callback.
     SideEffect {
-        model.messageOverlayOpen = delete != null || reacting != null || enlarged != null || votes != null || closing != null || pollDraft != null
+        if (messages != null) {
+            if (shownFile == null) enlarged = null
+            if (reactionMessage == null) reacting = null
+            if (shownPoll == null) votes = null
+        }
+        model.messageOverlayOpen = delete != null || reactionMessage != null || shownFile != null ||
+            shownPoll != null || closing != null || pollDraft != null
     }
     DisposableEffect(model) { onDispose { model.messageOverlayOpen = false } }
     val received = remember(model) { FileReceiver(model::addFiles) }
@@ -853,14 +863,14 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
             }
         }
     }
-    enlarged?.let { id -> messages.orEmpty().firstNotNullOfOrNull { message -> message.attachments.find { it.id == id } } }?.let { file ->
+    shownFile?.let { file ->
         ImageViewer(model, file, save = { save(file) }, close = { enlarged = null })
     }
-    messages?.find { it.id == reacting }?.let { message ->
+    reactionMessage?.let { message ->
         ReactionSheet(message, me?.id, readOnly = channel?.archived != false, enabled = state.connectionProblem == null,
             toggle = { model.client.toggleReaction(message, it) }, close = { reacting = null })
     }
-    messages?.find { it.id == votes }?.poll?.let { VotesSheet(it) { votes = null } }
+    shownPoll?.let { VotesSheet(it) { votes = null } }
     pollDraft?.let { PollForm(model, it) { list.requestScrollToItem(0) } }
     closing?.let { message ->
         AlertDialog(onDismissRequest = { closing = null }, title = { Text(copy("closePoll")) },

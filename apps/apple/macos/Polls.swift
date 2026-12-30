@@ -41,7 +41,12 @@ struct PollRequest {
 
 /// Pasted tabs and line breaks become spaces, because the server accepts only plain lines.
 func plainLine(_ text: String) -> String {
-    String(String.UnicodeScalarView(text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
+    String(String.UnicodeScalarView(text.unicodeScalars.map {
+        switch $0.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: " "
+        default: $0
+        }
+    }))
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 

@@ -369,6 +369,58 @@ test("sending a poll leaves the message draft alone", async () => {
   } finally {
     sendPoll.mockRestore();
     send.mockRestore();
-    drafts.clear();
+    await act(async () => drafts.clear());
   }
+});
+
+test("archiving keeps an open poll but blocks submission", async () => {
+  const drafts = createDrafts("me");
+  const render = (archived: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(MessageComposer, {
+          channelId: "general",
+          name: "general",
+          locale: "en",
+          drafts,
+          onSent: () => {},
+          disabled: false,
+          archived,
+        }),
+      ),
+    );
+  await render(false);
+  await act(async () => button(t.createPoll)!.click());
+  await type(t.pollQuestion, "Where?");
+  await type(optionLabel(1), "Here");
+  await type(optionLabel(2), "There");
+  await render(true);
+  expect(document.querySelector(".poll-form")?.textContent).toContain(t.archivedNotice);
+  expect(button(t.sendPoll)!.disabled).toBe(true);
+  await render(false);
+  expect(button(t.sendPoll)!.disabled).toBe(false);
+  expect(
+    Array.from(
+      document.querySelectorAll<HTMLInputElement>(".poll-form input"),
+      (input) => input.value,
+    ),
+  ).toEqual(["Where?", "Here", "There"]);
+});
+
+test("poll limits count code points and normalize Unicode line separators", async () => {
+  await openForm();
+  await type(t.pollQuestion, "😀".repeat(200));
+  await type(optionLabel(1), "😀".repeat(80));
+  await type(optionLabel(2), "other");
+  expect(document.querySelector(".poll-form input[maxlength]")).toBeNull();
+  expect(button(t.sendPoll)!.disabled).toBe(false);
+  await type(t.pollQuestion, "😀".repeat(201));
+  expect(button(t.sendPoll)!.disabled).toBe(true);
+  await type(t.pollQuestion, "Where?");
+  await type(optionLabel(1), "😀".repeat(81));
+  expect(document.body.textContent).toContain(t.pollLengthError);
+  expect(button(t.sendPoll)!.disabled).toBe(true);
+  await type(optionLabel(1), "a\u2028b\u2029c");
+  await type(optionLabel(2), "a b c");
+  expect(document.body.textContent).toContain(t.pollDuplicate);
 });

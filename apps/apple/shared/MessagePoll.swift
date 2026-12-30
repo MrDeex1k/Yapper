@@ -13,19 +13,20 @@ struct MessagePoll: View {
     @State private var showingVotes = false
 
     private var readOnly: Bool { archived || poll.closedAt != nil }
-    private var people: Int { Int(poll.people) }
 
     var body: some View {
+        let people = Int(poll.people)
+        let votes = poll.votes
         VStack(alignment: .leading, spacing: 6) {
             if poll.closedAt != nil || !archived {
                 Text(model.text(poll.closedAt == nil ? "pollHint" : "pollClosed")).yapperFont(.caption).foregroundStyle(muted)
             }
             ForEach(Array(poll.options.enumerated()), id: \.offset) { index, option in
                 if readOnly {
-                    result(option).accessibilityElement(children: .ignore)
+                    result(option, people: people).accessibilityElement(children: .ignore)
                         .accessibilityLabel(label(option)).accessibilityAddTraits(own(option) ? .isSelected : [])
                 } else {
-                    Button { model.client.toggleVote(message: message, option: Int32(index)) } label: { result(option) }
+                    Button { model.client.toggleVote(message: message, option: Int32(index)) } label: { result(option, people: people) }
                         .buttonStyle(.plain).disabled(model.state.connectionProblem != nil)
                         .sensoryFeedback(.selection, trigger: own(option))
                         .accessibilityLabel(label(option))
@@ -33,10 +34,10 @@ struct MessagePoll: View {
                 }
             }
             HStack {
-                Text(verbatim: "\(model.text("pollVotes")): \(poll.votes) · \(model.text("pollVoters")): \(poll.people)")
+                Text(verbatim: "\(model.text("pollVotes")): \(votes) · \(model.text("pollVoters")): \(people)")
                     .yapperFont(.caption).foregroundStyle(muted)
                 Spacer()
-                if poll.votes > 0 {
+                if votes > 0 {
                     Button(model.text("showVotes")) { showingVotes = true }
                         .yapperFont(.caption.weight(.semibold))
                         #if os(iOS)
@@ -58,7 +59,7 @@ struct MessagePoll: View {
         return option.voters.isEmpty ? votes : "\(votes), \(option.who(limit: shownVoters))"
     }
 
-    private func result(_ option: PollOption) -> some View {
+    private func result(_ option: PollOption, people: Int) -> some View {
         let own = own(option)
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: readOnly ? "checkmark" : own ? "checkmark.square.fill" : "square")
@@ -70,7 +71,7 @@ struct MessagePoll: View {
                     Text(option.voters.count, format: .number).foregroundStyle(muted).monospacedDigit()
                 }
                 .yapperFont(.body)
-                share(option)
+                share(option, people: people)
                 if !option.voters.isEmpty {
                     Text(option.who(limit: shownVoters)).yapperFont(.caption).foregroundStyle(muted)
                 }
@@ -83,7 +84,7 @@ struct MessagePoll: View {
         .contentShape(.rect)
     }
 
-    private func share(_ option: PollOption) -> some View {
+    private func share(_ option: PollOption, people: Int) -> some View {
         Capsule().fill(selectedSurface).frame(height: 4)
             .overlay(alignment: .leading) {
                 GeometryReader { track in

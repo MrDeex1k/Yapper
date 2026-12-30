@@ -613,8 +613,9 @@ function Conversation({
             </p>
           )}
           {selectedTextChannel?.archived && <p className="composer-hint">{t.archivedNotice}</p>}
-          {selectedTextChannel && !selectedTextChannel.archived && (
+          {selectedTextChannel && (
             <MessageComposer
+              archived={selectedTextChannel.archived}
               key={channelId}
               channelId={channelId}
               name={selectedTextChannel.name}

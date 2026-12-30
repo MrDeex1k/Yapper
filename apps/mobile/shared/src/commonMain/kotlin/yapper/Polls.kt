@@ -43,7 +43,9 @@ internal data class PollRequest(val form: String, val channelId: String, val que
 }
 
 /** Pasted tabs and line breaks become spaces, because the server accepts only plain lines. */
-internal fun plainLine(text: String): String = text.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+internal fun plainLine(text: String): String = buildString(text.length) {
+    for (c in text) append(if (c.isISOControl() || c == '\u2028' || c == '\u2029') ' ' else c)
+}.trim()
 
 /** The options as they are sent. Fields left empty do not count. */
 internal fun filledOptions(options: List<String>): List<String> = options.map(::plainLine).filter { it.isNotEmpty() }

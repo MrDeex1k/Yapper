@@ -355,12 +355,26 @@ test("archives a text channel and permanently deletes it for connected clients",
     const denied = await guest.request.post(deletePath, { headers: { Origin: origin }, data: {} });
     expect(denied.status()).toBe(403);
 
+    await guest.getByRole("button", { name: en.createPoll }).click();
+    const pollForm = guest.getByRole("dialog", { name: en.createPoll });
+    const question = pollForm.getByRole("textbox", { name: en.pollQuestion });
+    await question.fill("Where?");
+    await pollForm.getByRole("textbox", { name: en.pollOption + " 1" }).fill("Here");
+    await pollForm.getByRole("textbox", { name: en.pollOption + " 2" }).fill("There");
+    const sendPoll = pollForm.getByRole("button", { name: en.sendPoll });
+    await expect(sendPoll).toBeEnabled();
+
     await channel.click({ button: "right" });
     await page.getByRole("menuitem", { name: en.archiveChannel }).click();
     await page
       .getByRole("alertdialog", { name: en.confirmArchive })
       .getByRole("button", { name: en.archiveChannel })
       .click();
+    await expect(pollForm.getByText(en.archivedNotice)).toBeVisible();
+    await expect(question).toHaveValue("Where?");
+    await expect(sendPoll).toBeDisabled();
+    await pollForm.getByRole("button", { name: en.cancel }).click();
+    await expect(pollForm).toBeHidden();
     await expect(guest.getByText(en.archivedNotice)).toBeVisible();
     await expect(guest.getByText(message, { exact: true })).toBeVisible();
     await expect(guest.getByRole("textbox", { name: en.messagePlaceholder })).toBeHidden();

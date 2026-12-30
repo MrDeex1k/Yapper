@@ -77,7 +77,7 @@ Reactions appear below a message with the names of the people who chose them. An
 
 ### Polls
 
-A poll appears below its question, one line for each option with the number of votes and the people who chose it. `[x]` marks your own choice. F12 lists the polls of the loaded messages, the newest first. Move between the options with ↑ and ↓, and press Enter to vote or to withdraw your vote. You can choose several options. The older-messages key (F6) loads more of the history. If your saved shortcuts already use F12, the list gets the next free key, which F2 shows.
+A poll appears below its question, one line for each option with the number of votes and the people who chose it. `[x]` marks your own choice. F12 lists the loaded polls, newest first, with every voter. Page Up and Page Down scroll through long lists of voters. Closed polls keep their totals. Move between the options with ↑ and ↓, and press Enter to vote or to withdraw your vote. You can choose several options. The older-messages key (F6) loads more of the history. If your saved shortcuts already use F12, the list gets the next free key, which F2 shows.
 
 This client does not create or close polls. Use another Yapper client for that.
 

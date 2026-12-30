@@ -33,6 +33,8 @@ func TestPollRequests(t *testing.T) {
 		pollBody(t, "", "a", "b"),
 		pollBody(t, strings.Repeat("ż", 201), "a", "b"),
 		pollBody(t, "two\nlines", "a", "b"),
+		pollBody(t, "two\u2028lines", "a", "b"),
+		pollBody(t, "Question", "a\u2029b", "c"),
 		pollBody(t, "Question", "a\nb", "c"),
 		pollBody(t, "Question", "a\tb", "c"),
 		pollBody(t, "Question", "a"),

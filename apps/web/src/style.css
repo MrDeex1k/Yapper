@@ -1019,6 +1019,9 @@ label.poll-option:hover {
   padding: 6px var(--gutter) 12px;
   flex: 0 0 auto;
 }
+.composer[hidden] {
+  display: none;
+}
 .composer {
   display: flex;
   flex-wrap: wrap;

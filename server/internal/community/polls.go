@@ -34,12 +34,12 @@ type Voter struct {
 }
 
 // messagePoll is a column of a query that calls the message m. It is NULL without a poll.
-const messagePoll = `(SELECT json_strip_nulls(json_build_object('closedAt',l.closed_at,'options',(
+const messagePoll = `(SELECT json_build_object('closedAt',l.closed_at,'options',(
 	SELECT json_agg(json_build_object('text',o.text,'voters',COALESCE((
 		SELECT json_agg(json_build_object('id',w.id,'nickname',w.nickname) ORDER BY v.sequence)
 		FROM poll_votes v JOIN participants w ON w.id=v.participant_id
 		WHERE v.message_id=o.message_id AND v.position=o.position),'[]')) ORDER BY o.position)
-	FROM poll_options o WHERE o.message_id=l.message_id)))
+	FROM poll_options o WHERE o.message_id=l.message_id))
 	FROM polls l WHERE l.message_id=m.id)`
 
 // SendPoll stores a poll, or returns the one that an earlier attempt with the same request
@@ -68,9 +68,24 @@ func (p *Poll) offers(options []string) bool {
 	return slices.EqualFunc(p.Options, options, func(o PollOption, text string) bool { return o.Text == text })
 }
 
-// changePoll runs change on a poll while nothing else can write to its channel, and moves the
-// revision of the message when change reports a difference.
-func (s *Store) changePoll(ctx context.Context, actor, channel, id string, change func(tx pgx.Tx, author string, closed bool) (bool, error)) (bool, error) {
+// SetVote casts or withdraws the actor's vote. A repeated request leaves the revision alone.
+func (s *Store) SetVote(ctx context.Context, actor, channel, id string, option int, active bool) (bool, error) {
+	return s.changePoll(ctx, actor, channel, id, &pollVote{option, active})
+}
+
+// ClosePoll ends voting in the actor's poll. Closing it twice has no further effect.
+func (s *Store) ClosePoll(ctx context.Context, actor, channel, id string) (bool, error) {
+	return s.changePoll(ctx, actor, channel, id, nil)
+}
+
+type pollVote struct {
+	option int
+	active bool
+}
+
+// A nil vote requests closing. Hold the channel lock through the revision update so
+// readers never skip a change and a vote cannot race with closing.
+func (s *Store) changePoll(ctx context.Context, actor, channel, id string, vote *pollVote) (bool, error) {
 	var changed bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := chatActor(ctx, tx, actor); err != nil {
@@ -83,11 +98,16 @@ func (s *Store) changePoll(ctx context.Context, actor, channel, id string, chang
 		if archived {
 			return ErrArchived
 		}
+		var option *int
+		if vote != nil {
+			option = &vote.option
+		}
 		var author string
-		var exists, closed bool
-		err = tx.QueryRow(ctx, `SELECT m.author_id::text,p.message_id IS NOT NULL,p.closed_at IS NOT NULL
+		var exists, closed, offered bool
+		err = tx.QueryRow(ctx, `SELECT m.author_id::text,p.message_id IS NOT NULL,p.closed_at IS NOT NULL,
+			EXISTS(SELECT FROM poll_options o WHERE o.message_id=m.id AND o.position=$3)
 			FROM messages m LEFT JOIN polls p ON p.message_id=m.id
-			WHERE m.channel_id=$1 AND m.id=$2 AND m.body IS NOT NULL`, channel, id).Scan(&author, &exists, &closed)
+			WHERE m.channel_id=$1 AND m.id=$2 AND m.body IS NOT NULL`, channel, id, option).Scan(&author, &exists, &closed, &offered)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrMessageGone
 		}
@@ -97,49 +117,32 @@ func (s *Store) changePoll(ctx context.Context, actor, channel, id string, chang
 		if !exists {
 			return ErrNoPoll
 		}
-		changed, err = change(tx, author, closed)
-		if err != nil || !changed {
+		// Only a row returned by the mutation consumes a revision.
+		const revise = ") UPDATE messages SET revision=nextval('message_revisions') FROM changed WHERE messages.id=changed.message_id"
+		if vote == nil {
+			if author != actor {
+				return ErrDenied
+			}
+			if closed {
+				return nil
+			}
+			_, err = tx.Exec(ctx, "WITH changed AS (UPDATE polls SET closed_at=clock_timestamp() WHERE message_id=$1 RETURNING message_id"+revise, id)
+			changed = err == nil
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE messages SET revision=nextval('message_revisions') WHERE id=$1", id)
+		if closed {
+			return ErrPollClosed
+		}
+		if !offered {
+			return ErrNoPoll
+		}
+		query := "DELETE FROM poll_votes WHERE message_id=$1 AND position=$2 AND participant_id=$3"
+		if vote.active {
+			query = "INSERT INTO poll_votes(message_id,position,participant_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING"
+		}
+		tag, err := tx.Exec(ctx, "WITH changed AS ("+query+" RETURNING message_id"+revise, id, vote.option, actor)
+		changed = tag.RowsAffected() > 0
 		return err
 	})
 	return changed && err == nil, err
-}
-
-// SetVote casts or withdraws the actor's vote for the option with the given index. It reports
-// false when the vote already was in the requested state.
-func (s *Store) SetVote(ctx context.Context, actor, channel, id string, option int, active bool) (bool, error) {
-	return s.changePoll(ctx, actor, channel, id, func(tx pgx.Tx, _ string, closed bool) (bool, error) {
-		if closed {
-			return false, ErrPollClosed
-		}
-		var offered bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM poll_options WHERE message_id=$1 AND position=$2)", id, option).Scan(&offered); err != nil {
-			return false, err
-		}
-		if !offered {
-			return false, ErrNoPoll
-		}
-		query := "DELETE FROM poll_votes WHERE message_id=$1 AND position=$2 AND participant_id=$3"
-		if active {
-			query = "INSERT INTO poll_votes(message_id,position,participant_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING"
-		}
-		tag, err := tx.Exec(ctx, query, id, option, actor)
-		return tag.RowsAffected() > 0, err
-	})
-}
-
-// ClosePoll ends the voting in a poll of the actor. It reports false when the poll already was closed.
-func (s *Store) ClosePoll(ctx context.Context, actor, channel, id string) (bool, error) {
-	return s.changePoll(ctx, actor, channel, id, func(tx pgx.Tx, author string, closed bool) (bool, error) {
-		if author != actor {
-			return false, ErrDenied
-		}
-		if closed {
-			return false, nil
-		}
-		_, err := tx.Exec(ctx, "UPDATE polls SET closed_at=clock_timestamp() WHERE message_id=$1", id)
-		return err == nil, err
-	})
 }

@@ -26,7 +26,8 @@ export function MessageComposer({
   locale,
   drafts,
   onSent,
-  disabled,
+  disabled: locked,
+  archived = false,
 }: {
   channelId: string;
   name: string;
@@ -35,7 +36,9 @@ export function MessageComposer({
   drafts: Drafts;
   onSent: (message: Message) => void;
   disabled: boolean;
+  archived?: boolean;
 }) {
+  const disabled = locked || archived;
   const t = messages[locale];
   const { body, files, pending } = useSyncExternalStore(drafts.subscribe, () =>
     drafts.get(channelId),
@@ -65,6 +68,7 @@ export function MessageComposer({
     setDragging(event.type === "dragover" && !disabled && !sending);
   });
   useEffect(() => {
+    if (archived) return;
     const listen = (event: DragEvent) => drop(event);
     const leave = (event: DragEvent) => {
       if (!event.relatedTarget) setDragging(false);
@@ -77,7 +81,7 @@ export function MessageComposer({
       window.removeEventListener("drop", listen);
       window.removeEventListener("dragleave", leave);
     };
-  }, []);
+  }, [archived]);
   async function send(event: FormEvent) {
     event.preventDefault();
     input.current?.focus();
@@ -119,17 +123,23 @@ export function MessageComposer({
   }
   return (
     <>
-      {error !== null && (
+      {!archived && error !== null && (
         <p className="error-message" role="alert">
           {errorText(error, locale)}
         </p>
       )}
-      {tooMany && (
+      {!archived && tooMany && (
         <p className="error-message" role="alert">
           {t.tooManyFiles}
         </p>
       )}
-      <form className="composer" data-dragging={dragging} onSubmit={(event) => void send(event)}>
+      {/* The poll dialog lives in a portal and keeps its fields if the channel is archived. */}
+      <form
+        hidden={archived}
+        className="composer"
+        data-dragging={dragging}
+        onSubmit={(event) => void send(event)}
+      >
         {files.length > 0 && (
           <ul className="composer-files" aria-label={t.addedFiles}>
             {files.map((file) => (
@@ -173,6 +183,7 @@ export function MessageComposer({
           <Paperclip size={19} aria-hidden="true" />
         </Button>
         <PollForm
+          archived={archived}
           channelId={channelId}
           locale={locale}
           disabled={disabled || sending}
