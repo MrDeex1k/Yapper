@@ -99,13 +99,12 @@ struct MessageSearch: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(focus == .query ? accent : controlLine))
             scope.labelsHidden().fixedSize()
             Group {
-                if results.isEmpty { status } else { list }
+                if results.isEmpty && (search.before == 0 || search.error != nil) { status } else { list }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 12) {
-                if !results.isEmpty {
-                    if let error = search.error { problem(error) }
-                    else if search.before != 0 { more }
-                }
+                if let error = search.error {
+                    if !results.isEmpty { problem(error) }
+                } else if search.before != 0 { more }
                 Spacer()
                 Button(model.text("close")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -157,7 +156,7 @@ struct MessageSearch: View {
     }
 
     private var nothingFound: Bool {
-        search.submitted && !search.loading && search.error == nil && results.isEmpty
+        search.submitted && !search.loading && search.error == nil && results.isEmpty && search.before == 0
     }
 
     private func row(_ result: SearchResult, in channel: String, selected: Bool = false) -> some View {

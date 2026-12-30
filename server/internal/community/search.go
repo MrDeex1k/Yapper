@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -103,64 +104,84 @@ func (s *Store) SearchMessages(ctx context.Context, query, channel string, befor
 	return s.searchMessages(ctx, query, channel, before, searchProbeSize)
 }
 
+type searchCandidate struct {
+	SearchResult
+	body string
+	file *string
+}
+
+const searchPageSize = 25
+const fileProbeSize = 512
+
 func (s *Store) searchMessages(ctx context.Context, query, channel string, before int64, probeSize int) (SearchPage, error) {
 	page := SearchPage{Results: []SearchResult{}}
 	words, err := searchWords(query)
 	if err != nil || before < 0 {
 		return page, ErrInvalidQuery
 	}
+	merged := map[int64]searchCandidate{}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		merged := map[int64]SearchResult{}
+		var floor int64
 		for _, files := range []bool{false, true} {
-			read := func(probe int) ([]SearchResult, error) {
-				query, args := messageSearchSQL(words, channel, before, files, probe)
-				rows, err := tx.Query(ctx, query, args...)
+			read := func(probe int) ([]searchCandidate, error) {
+				sql, args := messageSearchSQL(words, channel, before, floor, files, probe)
+				// A cached generic plan can scan the entire channel for an absent term.
+				args = append([]any{pgx.QueryExecModeExec}, args...)
+				rows, err := tx.Query(ctx, sql, args...)
 				if err != nil {
 					return nil, err
 				}
-				return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SearchResult, error) {
-					var r SearchResult
-					var body string
-					var file *string
-					err := row.Scan(&r.MessageID, &r.Sequence, &r.ChannelID, &r.AuthorID, &r.Nickname, &r.CreatedAt, &body, &file)
-					r.Excerpt = searchSegments(body, words, 160)
-					if file != nil {
-						r.FileName = searchSegments(*file, words, 0)
-					}
+				return pgx.CollectRows(rows, func(row pgx.CollectableRow) (searchCandidate, error) {
+					var r searchCandidate
+					err := row.Scan(&r.MessageID, &r.Sequence, &r.ChannelID, &r.AuthorID, &r.Nickname, &r.CreatedAt, &r.body, &r.file)
 					return r, err
 				})
 			}
-			var results []SearchResult
-			var err error
-			if probeSize > 0 {
-				results, err = read(probeSize)
+			probe := probeSize
+			if files {
+				probe = min(probe, fileProbeSize)
+				if floor != 0 {
+					probe = 0
+				}
 			}
-			if err == nil && len(results) < 26 {
+			var results []searchCandidate
+			var err error
+			if probe > 0 {
+				results, err = read(probe)
+			}
+			if err == nil && len(results) <= searchPageSize {
 				results, err = read(0)
 			}
 			if err != nil {
 				return err
 			}
+			// A 26th text hit guarantees another page. Older file hits cannot
+			// enter this page, but the last visible text hit may also match a file.
+			if !files && probeSize > 0 && len(results) > searchPageSize {
+				floor = results[searchPageSize-1].Sequence
+			}
 			for _, r := range results {
-				if old, ok := merged[r.Sequence]; ok && len(r.FileName) == 0 {
-					r.FileName = old.FileName
-				}
+				// Files are read last and carry the same body in this snapshot.
 				merged[r.Sequence] = r
 			}
-		}
-		for _, r := range merged {
-			page.Results = append(page.Results, r)
-		}
-		slices.SortFunc(page.Results, func(a, b SearchResult) int { return cmp.Compare(b.Sequence, a.Sequence) })
-		if len(page.Results) > 25 {
-			page.Results = page.Results[:25]
-			page.Before = page.Results[24].Sequence
 		}
 		return nil
 	})
 	// PostgreSQL errors may carry bind values in Detail. Do not expose them to logging.
 	if err != nil {
-		return SearchPage{Results: []SearchResult{}}, errSearch
+		return page, errSearch
+	}
+	candidates := slices.SortedFunc(maps.Values(merged), func(a, b searchCandidate) int { return cmp.Compare(b.Sequence, a.Sequence) })
+	if len(candidates) > searchPageSize {
+		candidates = candidates[:searchPageSize]
+		page.Before = candidates[searchPageSize-1].Sequence
+	}
+	for _, r := range candidates {
+		r.Excerpt = searchSegments(r.body, words, 160)
+		if r.file != nil {
+			r.FileName = searchSegments(*r.file, words, 0)
+		}
+		page.Results = append(page.Results, r.SearchResult)
 	}
 	return page, nil
 }
@@ -241,10 +262,10 @@ func searchSegments(text string, words []string, limit int) []Segment {
 	return segments
 }
 
-// Separate SQL shapes preserve the sequence and channel index bounds in generic plans.
+// Keep sequence and channel bounds inside the ordered probe.
 // When probe > 0, a bounded, ordered index read keeps the text predicate outside the
 // scan; if it yields fewer than 26 matches, the complete GIN query supplies the result.
-func messageSearchSQL(words []string, channel string, before int64, files bool, probe int) (string, []any) {
+func messageSearchSQL(words []string, channel string, before, floor int64, files bool, probe int) (string, []any) {
 	args := []any{}
 	bound := func(value any) string { args = append(args, value); return fmt.Sprintf("$%d", len(args)) }
 	var channelArg, beforeArg string
@@ -257,18 +278,32 @@ func messageSearchSQL(words []string, channel string, before int64, files bool, 
 		beforeArg = bound(before)
 		where += " AND m.sequence<" + beforeArg
 	}
-	source, name, distinct, join, order := "m.body", "NULL::text", "", "", "m.sequence DESC"
+	source := "m.body"
 	if files {
 		source = "a.name"
+	}
+	if floor != 0 {
+		where += " AND m.sequence>=" + bound(floor)
+	}
+	escape := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+	var matches string
+	for _, word := range words {
+		matches += " AND search_text(" + source + ") LIKE " + bound("%"+escape.Replace(word)+"%") + ` ESCAPE '\'`
+	}
+	name, distinct, join, order := "NULL::text", "", "", "m.sequence DESC"
+	switch {
+	case !files:
+		where += matches
+	case probe > 0:
+		// Read only the probed messages' files, in the same order as DISTINCT ON.
+		name = "a.name"
+		join = " JOIN LATERAL (SELECT a.name FROM attachments a WHERE a.message_id=m.id" + matches + " ORDER BY a.position,a.id LIMIT 1) a ON true"
+	default:
 		name = "a.name"
 		distinct = "DISTINCT ON(m.sequence) "
 		join = " JOIN attachments a ON a.message_id=m.id"
 		order += ",a.position,a.id"
-		where += " AND a.message_id IS NOT NULL"
-	}
-	escape := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
-	for _, word := range words {
-		where += " AND search_text(" + source + ") LIKE " + bound("%"+escape.Replace(word)+"%") + ` ESCAPE '\'`
+		where += " AND a.message_id IS NOT NULL" + matches
 	}
 	from := messageRows
 	if probe > 0 {
@@ -282,5 +317,5 @@ func messageSearchSQL(words []string, channel string, before int64, files bool, 
 		probeFrom := fmt.Sprintf("FROM (SELECT * FROM messages WHERE %s ORDER BY sequence DESC LIMIT %d) m", probeWhere, probe)
 		from = strings.Replace(from, "FROM messages m", probeFrom, 1)
 	}
-	return "SELECT " + distinct + "m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,m.created_at,m.body," + name + from + join + " JOIN channels c ON c.id=m.channel_id WHERE " + where + " ORDER BY " + order + " LIMIT 26", args
+	return "SELECT " + distinct + "m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,m.created_at,m.body," + name + from + join + " JOIN channels c ON c.id=m.channel_id WHERE " + where + " ORDER BY " + order + fmt.Sprintf(" LIMIT %d", searchPageSize+1), args
 }

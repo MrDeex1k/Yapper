@@ -34,6 +34,32 @@ const result = (sequence: number) => ({
   createdAt: "2026-12-01T10:00:00Z",
   excerpt: [{ text: "needle", match: true }],
 });
+test("editing text or scope invalidates pending answers and pagination without submitting", async () => {
+  const page = Promise.withResolvers<{ results: ReturnType<typeof result>[]; before: number }>();
+  const search = spyOn(api, "searchMessages").mockImplementationOnce(() => page.promise);
+  const model = createMessageSearch(() => {});
+  try {
+    model.query("first");
+    const pending = model.submit("a");
+    model.query("second");
+    expect(search.mock.calls[0]?.[1]?.aborted).toBe(true);
+    page.resolve({ results: [result(2)], before: 2 });
+    await pending;
+    expect(model.state().results).toEqual([]);
+    search.mockResolvedValueOnce({ results: [result(1)], before: 1 });
+    await model.submit("a");
+    model.scope("channel");
+    await model.more();
+    expect(model.state().status).toBe("idle");
+    expect(model.state().results).toEqual([]);
+    expect(model.state().before).toBe(0);
+    expect(search).toHaveBeenCalledTimes(2);
+  } finally {
+    model.dispose();
+    search.mockRestore();
+  }
+});
+
 test("explicit search ignores late queries, retains results on paging failure and keeps state on close", async () => {
   const old = Promise.withResolvers<{ results: ReturnType<typeof result>[]; before: number }>();
   let calls = 0;
@@ -182,10 +208,13 @@ test("dialog shows every search state and renders matching segments as safe text
     await act(async () => button("Close").click());
     await act(async () => button("Search messages").click());
     expect(document.querySelector("mark")).not.toBeNull();
-    search.mockResolvedValueOnce({ results: [], before: 0 });
+    search.mockResolvedValueOnce({ results: [{ ...result(1), channelId: "deleted" }], before: 1 });
     await act(async () => {
       submit();
     });
+    expect(text()).not.toContain("No messages found");
+    search.mockResolvedValueOnce({ results: [], before: 0 });
+    await act(async () => button("Show more results").click());
     expect(text()).toContain("No messages found");
     search.mockRejectedValueOnce(new APIError("invalid_request", 400));
     await act(async () => {

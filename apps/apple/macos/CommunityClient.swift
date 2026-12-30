@@ -377,6 +377,7 @@ final class CommunityClient {
                     onUnseenMessage?(channel)
                 }
                 if fromOther, let opened, opened.suspendsRead, opened.channelId == event.payload?.channelId {
+                    opened.newerArrived = true
                     if opened.messages != nil { state.newerArrived = true }
                     unread.announce(opened.channelId, sequence: event.payload?.sequence ?? 0)
                 }
@@ -562,7 +563,7 @@ final class CommunityClient {
         next.loadingNewer = false
         next.openedWindow = opened != nil
         next.targetSequence = target
-        next.newerArrived = false
+        next.newerArrived = history?.newerArrived ?? false
         next.files = files(of: channel)
         state = next
         syncChat()
@@ -574,11 +575,16 @@ final class CommunityClient {
               let channel = state.membership?.channels.first(where: { $0.id == channelId && $0.kind == "text" }) else { return }
         // An older part of the history suspends the reports, so send what the person has seen until now.
         reportRead()
-        leaveHistory()
         let live = histories.first { $0.channelId == channelId }
         let window = opened.flatMap { $0.channelId == channelId ? $0 : nil }
         let target = [live, window].compactMap(\.self).first { $0.messages?.contains { $0.sequence == sequence } == true }
             ?? History(channelId: channelId, around: sequence)
+        if history === target {
+            state.targetSequence = sequence
+            state.navigation += 1
+            return
+        }
+        leaveHistory()
         history = target
         opened = target === live ? nil : target
         if target === live { keep(target) }
@@ -602,7 +608,8 @@ final class CommunityClient {
         next.hasOlder = source.before != 0
         next.hasNewer = source.after != 0
         next.catchingUp = source.catchingUp
-        next.newerArrived = state.newerArrived && source.suspendsRead
+        if !source.suspendsRead { source.newerArrived = false }
+        next.newerArrived = source.newerArrived
         state = next
         // The newest messages are not on screen, so nothing counts as read.
         if source.suspendsRead { return }
@@ -1167,6 +1174,7 @@ private final class History {
     }
 
     /// Whether newer messages may exist that are not on screen.
+    var newerArrived = false
     var suspendsRead: Bool { messages == nil && around != nil || after != 0 || catchingUp }
 
     /// Adds a page. Messages that are already here can be newer than the page.

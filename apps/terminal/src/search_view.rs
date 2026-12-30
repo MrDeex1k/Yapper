@@ -1,4 +1,9 @@
-use std::{io, pin::Pin};
+use std::{
+    collections::HashMap,
+    io,
+    pin::Pin,
+    sync::{Arc, Weak},
+};
 
 use chrono::Local;
 use crossterm::event::{Event, KeyCode};
@@ -14,14 +19,14 @@ use uuid::Uuid;
 
 use crate::{
     Input, InputMode,
-    api::{Error, Kind, SearchPage, SearchResult, Segment, Session},
+    api::{Error, Kind, Membership, SearchPage, SearchResult, Segment, Session},
     copy::{Label, Language},
     events::Link,
     field::{Field, safe_text},
     read_event,
     shortcut_view::{draw_footer, grid},
     shortcuts::{Shortcut, Shortcuts},
-    workspace::{Snapshot, Workspace},
+    workspace::Workspace,
 };
 
 /// The server accepts queries of 3 to 100 characters.
@@ -53,6 +58,8 @@ struct Request {
 /// The search of one session. It stays in memory only, so a closed search can continue.
 #[derive(Default)]
 pub(crate) struct Search {
+    catalog: Weak<Membership>,
+    channels: HashMap<Uuid, String>,
     field: Field,
     this_channel: bool,
     /// The search that the results belong to.
@@ -75,15 +82,21 @@ impl Search {
         open.filter(|_| self.this_channel)
     }
 
-    /// Returns the first page to ask for, unless the text is too short.
-    fn submit(&mut self, open: Option<Uuid>) -> Option<Request> {
-        let query = self.field.text.trim().to_owned();
+    fn invalidate(&mut self) {
+        self.asked = Request::default();
+        self.hint = false;
         self.running = None;
         self.results.clear();
         self.before = 0;
         self.answered = false;
         self.error = None;
         self.list.select(None);
+    }
+
+    /// Returns the first page to ask for, unless the text is too short.
+    fn submit(&mut self, open: Option<Uuid>) -> Option<Request> {
+        self.invalidate();
+        let query = self.field.text.trim().to_owned();
         self.hint = query.chars().count() < QUERY_MIN;
         self.asked = Request {
             query,
@@ -116,14 +129,15 @@ impl Search {
 
     fn finish(&mut self, answer: Answer, open: Option<Uuid>) {
         self.running = None;
+        if self.field.text.trim() != self.asked.query || self.scope(open) != self.asked.channel {
+            self.invalidate();
+            return;
+        }
         match answer {
             Ok(page) => {
                 self.before = page.before;
                 self.results.extend(page.results);
-                // The text may have changed since then, and Enter must search for the new one.
-                let current = self.field.text.trim() == self.asked.query
-                    && self.scope(open) == self.asked.channel;
-                if !std::mem::replace(&mut self.answered, true) && current {
+                if !std::mem::replace(&mut self.answered, true) {
                     self.list.select(Some(0));
                 }
             }
@@ -140,16 +154,26 @@ impl Search {
         }
     }
 
-    /// Lists the results with their channel names. Channels may disappear at any time.
-    fn shown<'a>(&'a self, snapshot: &'a Snapshot) -> Vec<(&'a str, &'a SearchResult)> {
-        let channels = &snapshot.membership.channels;
+    fn index_channels(&mut self, membership: &Arc<Membership>) {
+        if self.catalog.ptr_eq(&Arc::downgrade(membership)) {
+            return;
+        }
+        self.catalog = Arc::downgrade(membership);
+        self.channels = membership
+            .channels
+            .iter()
+            .filter(|channel| channel.kind == Kind::Text)
+            .map(|channel| (channel.id, channel.name.clone()))
+            .collect();
+    }
+
+    fn shown(&self) -> Vec<(&str, &SearchResult)> {
         self.results
             .iter()
             .filter_map(|result| {
-                let channel = channels.iter().find(|channel| {
-                    channel.id == result.channel_id && matches!(channel.kind, Kind::Text)
-                })?;
-                Some((channel.name.as_str(), result))
+                self.channels
+                    .get(&result.channel_id)
+                    .map(|name| (name.as_str(), result))
             })
             .collect()
     }
@@ -174,8 +198,8 @@ impl Search {
         self.list.select(next);
     }
 
-    fn draw(&mut self, frame: &mut Frame, snapshot: &Snapshot, open: Option<Uuid>, lang: Language) {
-        let shown = self.shown(snapshot);
+    fn draw(&mut self, frame: &mut Frame, open: Option<Uuid>, lang: Language) {
+        let shown = self.shown();
         let count = shown.len();
         let selected = self.list.selected();
         let mut entries = vec![(
@@ -310,15 +334,21 @@ async fn interact(
         if matches!(snapshot.link, Link::Removed(_)) {
             return Ok(Outcome::Closed);
         }
-        let open = work.selected.filter(|id| {
-            snapshot
-                .membership
-                .channels
-                .iter()
-                .any(|c| c.id == *id && c.kind == crate::api::Kind::Text)
-        });
-        search.settle(search.shown(&snapshot).len());
-        terminal.draw(|frame| search.draw(frame, &snapshot, open, lang))?;
+        search.index_channels(&snapshot.membership);
+        let open = work.selected.filter(|id| search.channels.contains_key(id));
+        if search.this_channel
+            && (open.is_none() || search.asked.channel.is_some() && search.asked.channel != open)
+        {
+            search.invalidate();
+            search.this_channel = open.is_some();
+        }
+        let count = search
+            .results
+            .iter()
+            .filter(|r| search.channels.contains_key(&r.channel_id))
+            .count();
+        search.settle(count);
+        terminal.draw(|frame| search.draw(frame, open, lang))?;
         let event = tokio::select! {
             event = read_event(input, InputMode::Normal) => event?,
             changed = work.snapshot.changed(), if updates => {
@@ -335,7 +365,7 @@ async fn interact(
             Some(Event::Key(key)) => key,
             Some(Event::Paste(text)) => {
                 search.field.paste(&text, QUERY_LIMIT);
-                search.list.select(None);
+                search.invalidate();
                 continue;
             }
             Some(Event::FocusGained) => {
@@ -356,14 +386,14 @@ async fn interact(
             KeyCode::Tab => {
                 if open.is_some() {
                     search.this_channel = !search.this_channel;
-                    search.list.select(None);
+                    search.invalidate();
                 }
             }
             KeyCode::Enter => {
                 let request = match search.list.selected() {
                     None => search.submit(open),
                     Some(index) => {
-                        if let Some((_, result)) = search.shown(&snapshot).get(index) {
+                        if let Some((_, result)) = search.shown().get(index) {
                             return Ok(Outcome::Open {
                                 channel: result.channel_id,
                                 sequence: result.sequence,
@@ -382,7 +412,7 @@ async fn interact(
                 let before = search.field.text.clone();
                 search.field.edit(key, QUERY_LIMIT);
                 if search.field.text != before {
-                    search.list.select(None);
+                    search.invalidate();
                 }
             }
         }
@@ -468,13 +498,13 @@ fn wrap(segments: &[Segment], width: usize) -> Vec<Line<'static>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use crate::workspace::Snapshot;
 
     use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 
     use super::*;
     use crate::{
-        api::{Channel, Membership, Participant},
+        api::{Channel, Participant},
         workspace::History,
     };
 
@@ -559,10 +589,26 @@ mod tests {
         search.field = Field::with_text("apples".into());
         search.finish(page(vec![result(9, ROOM)], 0), Some(ROOM));
         assert_eq!(search.list.selected(), None);
+        assert!(search.results.is_empty());
 
         search.submit(None);
         search.finish(Err(Error::Invalid), None);
         assert!(search.hint && search.error.is_none());
+    }
+
+    #[test]
+    fn editing_cancels_the_page_and_discards_its_cursor() {
+        let mut search = Search {
+            field: Field::with_text("apple".into()),
+            ..Search::default()
+        };
+        search.submit(None);
+        search.finish(page(vec![result(9, ROOM)], 9), None);
+        search.running = Some(Box::pin(std::future::pending()));
+        search.invalidate();
+        assert!(search.running.is_none() && search.list.selected().is_none());
+        assert!(search.results.is_empty() && search.more().is_none());
+        assert_eq!(search.field.text, "apple");
     }
 
     #[test]
@@ -596,7 +642,8 @@ mod tests {
         search.finish(page(vec![result(9, ROOM), result(8, OTHER)], 0), None);
         search.move_down();
         let left = snapshot(&[ROOM]);
-        assert_eq!(search.shown(&left).len(), 1);
+        search.index_channels(&left.membership);
+        assert_eq!(search.shown().len(), 1);
         search.settle(1);
         assert_eq!(search.list.selected(), Some(0));
         search.settle(0);
@@ -633,7 +680,8 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
         terminal
             .draw(|frame| {
-                search.draw(frame, &snapshot(&[ROOM]), Some(ROOM), Language::Polish);
+                search.index_channels(&snapshot(&[ROOM]).membership);
+                search.draw(frame, Some(ROOM), Language::Polish);
             })
             .unwrap();
         let screen = terminal.backend().to_string();

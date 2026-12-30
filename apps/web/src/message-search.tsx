@@ -47,6 +47,12 @@ export function createMessageSearch(changed: () => void) {
     state = { ...state, ...patch };
     changed();
   }
+  function reset(patch: Partial<SearchState>) {
+    generation++;
+    controller?.abort();
+    submitted = undefined;
+    update({ ...patch, results: [], before: 0, status: "idle", error: null });
+  }
   async function read(more: boolean, channelId?: string) {
     if (
       more &&
@@ -93,8 +99,8 @@ export function createMessageSearch(changed: () => void) {
   }
   return {
     state: () => state,
-    query: (query: string) => update({ query }),
-    scope: (scope: SearchState["scope"]) => update({ scope }),
+    query: (query: string) => reset({ query }),
+    scope: (scope: SearchState["scope"]) => reset({ scope }),
     open: () => update({ open: true }),
     close: () => {
       generation++;
@@ -107,16 +113,7 @@ export function createMessageSearch(changed: () => void) {
     channelChanged: (nextChannelId: string) => {
       if (state.scope !== "channel") return;
       if (submitted?.channelId === nextChannelId && nextChannelId) return;
-      generation++;
-      controller?.abort();
-      submitted = undefined;
-      update({
-        ...(nextChannelId ? {} : { scope: "all" }),
-        results: [],
-        before: 0,
-        status: "idle",
-        error: null,
-      });
+      reset(nextChannelId ? {} : { scope: "all" });
     },
     submit: (channelId: string) => read(false, channelId),
     more: () => read(true),
@@ -261,9 +258,10 @@ export function MessageSearch({
                 {invalid ? t.searchHint : errorText(state.error, locale)}
               </p>
             )}
-            {state.status === "done" && state.error === null && found.length === 0 && (
-              <output>{t.searchEmpty}</output>
-            )}
+            {state.status === "done" &&
+              state.error === null &&
+              state.before === 0 &&
+              found.length === 0 && <output>{t.searchEmpty}</output>}
             <ul ref={results}>
               {found.map((result) => (
                 <li key={result.messageId}>

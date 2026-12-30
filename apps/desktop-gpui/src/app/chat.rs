@@ -647,6 +647,7 @@ impl Yapper {
         if target.is_none() {
             self.unread.show(Some(id.clone()));
         }
+        self.search.channel_changed(&id);
         self.chat = Some(chat);
         self.install_history_scroll(cx);
         if self.previews.forget_failures() {
@@ -1096,6 +1097,9 @@ impl Yapper {
                     if let Some(admission) = &mut app.admission
                         && admission.membership != membership
                     {
+                        if app.search.open {
+                            app.search.index_channels(&membership.channels);
+                        }
                         admission.membership = membership;
                         if app
                             .admission

@@ -255,7 +255,7 @@ impl Yapper {
             } => app.submit_search(false, cx),
             InputEvent::Focus => app.release_push_to_talk(cx),
             InputEvent::Change => {
-                app.search.clear_selection();
+                app.search.invalidate();
                 cx.notify();
             }
             _ => {}

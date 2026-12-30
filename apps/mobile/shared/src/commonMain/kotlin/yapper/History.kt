@@ -14,6 +14,7 @@ internal class History(val channelId: String, val around: Long? = null) {
     var after = 0L
     var catchingUp = around != null
     val suspendsRead get() = messages == null || after != 0L || catchingUp
+    var newerArrived = false
     var newer: Job? = null
     var sync: Job? = null
     var older: Job? = null

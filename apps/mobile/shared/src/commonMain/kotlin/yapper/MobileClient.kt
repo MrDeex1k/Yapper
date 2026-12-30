@@ -397,7 +397,8 @@ class MobileClient internal constructor(
                     ) {
                         // The mark stays in the channel list when the person leaves without reading on.
                         unread.announce(channelId ?: return, event.payload["sequence"]?.jsonPrimitive?.longOrNull ?: 0)
-                        set(state.copy(newerArrived = state.newerArrived || history?.messages != null, unread = unread.channels))
+                        opened?.newerArrived = true
+                        set(state.copy(newerArrived = history?.messages != null, unread = unread.channels))
                     }
                     if (!receiveMessage(event)) syncChat()
                     return
@@ -569,10 +570,11 @@ class MobileClient internal constructor(
 
     private fun publish(source: History) {
         if (source !== history) return
+        if (!source.suspendsRead) source.newerArrived = false
         if (opened === source && !source.suspendsRead) keepHistory(source)
         set(state.copy(messages = source.messages, hasOlder = source.before != 0L,
             hasNewer = source.after != 0L, catchingUp = source.catchingUp,
-            newerArrived = state.newerArrived && source.suspendsRead))
+            newerArrived = source.newerArrived))
         if (source.suspendsRead) return
         unread.show(source.channelId)
         if (state.unread != unread.channels) set(state.copy(unread = unread.channels))
@@ -720,18 +722,22 @@ class MobileClient internal constructor(
         if (state.connectionProblem != null || sequence <= 0) return
         // Flush the messages already seen before suspending reports for an old window.
         reportRead()
-        history?.cancel()
-        history?.let { if (it === histories[it.channelId]) it.trimCache() }
         // The live list comes first, then the window on screen. Only a target in neither needs a request.
         val target = listOfNotNull(histories[channelId], opened?.takeIf { it.channelId == channelId })
             .firstOrNull { it.messages.orEmpty().any { message -> message.sequence == sequence } } ?: History(channelId, sequence)
+        if (history === target) {
+            set(state.copy(targetSequence = sequence, navigation = state.navigation + 1))
+            return
+        }
+        history?.cancel()
+        history?.let { if (it === histories[it.channelId]) it.trimCache() }
         history = target
         opened = target.takeIf { it !== histories[channelId] }
         if (target.suspendsRead) unread.show(null) else unread.show(channelId)
         set(state.copy(channel = channel, messages = target.messages, files = currentFiles(channel),
             hasOlder = target.before != 0L, hasNewer = target.after != 0L, catchingUp = target.catchingUp,
             loadingOlder = false, loadingNewer = false, openedWindow = opened != null,
-            targetSequence = sequence, navigation = state.navigation + 1, newerArrived = false, unread = unread.channels))
+            targetSequence = sequence, navigation = state.navigation + 1, newerArrived = target.newerArrived, unread = unread.channels))
         syncChat()
     }
 

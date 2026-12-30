@@ -253,6 +253,26 @@ func TestSearchGraphemeBoundaries(t *testing.T) {
 	}
 }
 
+func TestSearchFileProbeAndInclusiveTextBoundary(t *testing.T) {
+	s, p, c := searchFixture(t)
+	for range 30 {
+		m := searchSend(t, s, p, c, "boundaryword")
+		searchFile(t, s, p, m, "fileonly boundaryword.pdf")
+		searchFile(t, s, p, m, "fileonly boundaryword.doc")
+	}
+	for _, word := range []string{"fileonly", "boundaryword"} {
+		page := searchCount(t, s, word, c, 25)
+		last := page.Results[24]
+		if len(last.FileName) == 0 || page.Before != last.Sequence {
+			t.Fatalf("last visible hit lost its matching file or cursor: %+v", last)
+		}
+		full, err := s.searchMessages(t.Context(), word, c, 0, 0)
+		if err != nil || !reflect.DeepEqual(page, full) {
+			t.Fatalf("file selection differs for %q: %v", word, err)
+		}
+	}
+}
+
 func TestSearchProbeMatchesCompleteSearch(t *testing.T) {
 	s, p, c := searchFixture(t)
 	for i := range 2340 {

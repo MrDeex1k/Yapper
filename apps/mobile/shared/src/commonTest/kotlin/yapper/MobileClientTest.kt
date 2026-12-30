@@ -260,7 +260,7 @@ class MobileClientTest {
     }
 
     @Test
-    fun loadingWindowDoesNotSetDotAndLeavingDiscardsItWithoutChangingTheLiveCache() = runTest {
+    fun loadingWindowDefersDotUntilLoadedAndLeavingPreservesLiveCache() = runTest {
         val backend = Fixture()
         val held = CompletableDeferred<Unit>()
         val events = EventQueue<Event>(EventQueue.UNLIMITED)
@@ -283,6 +283,7 @@ class MobileClientTest {
             runCurrent()
             assertFalse(client.state.newerArrived)
             held.complete(Unit); runCurrent()
+            assertTrue(client.state.newerArrived)
             assertEquals(files, client.state.files)
             client.select(client.state.membership!!.channels.last()); runCurrent()
             assertFalse(client.state.openedWindow)
@@ -325,6 +326,27 @@ class MobileClientTest {
             assertFalse(client.state.openedWindow)
             assertNull(client.state.targetSequence)
             assertEquals(101L, client.state.messages!!.last().sequence)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun loadedTargetOutsideCacheLimitStaysInLiveHistory() = runTest {
+        val backend = Fixture()
+        var windows = 0
+        backend.intercept = { path -> when {
+            "around=" in path -> { windows++; page(listOf(1), 0, 1, 501) }
+            "before=0" in path -> page((1..501).toList(), 0, 0, 501)
+            "/read" in path -> Reply("{}")
+            else -> null
+        } }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler))
+        try {
+            client.connect(ORIGIN); runCurrent()
+            client.openMessage("general", 1); runCurrent()
+            assertEquals(0, windows)
+            assertFalse(client.state.openedWindow)
+            assertEquals(501, client.state.messages!!.size)
+            assertEquals(1L, client.state.targetSequence)
         } finally { client.dispose() }
     }
 

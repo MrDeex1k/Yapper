@@ -20,6 +20,8 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) open: bool,
+    channels: std::collections::HashMap<String, String>,
+    transfer: Option<super::attachments::Transfer>,
     query: String,
     channel: Option<String>,
     this_channel: bool,
@@ -43,15 +45,37 @@ impl Search {
         true
     }
 
-    pub(super) fn clear_selection(&mut self) {
+    pub(super) fn invalidate(&mut self) {
+        self.transfer = None;
+        self.request = None;
+        self.query.clear();
+        self.channel = None;
+        self.results.clear();
+        self.before = 0;
+        self.loading = false;
+        self.submitted = false;
+        self.error = None;
         self.selected = None;
     }
+
+    pub(super) fn channel_changed(&mut self, id: &str) {
+        if self.this_channel && self.channel.as_deref() != Some(id) {
+            self.invalidate();
+        }
+    }
+
+    pub(super) fn index_channels(&mut self, channels: &[crate::server::Channel]) {
+        self.channels = channels
+            .iter()
+            .filter(|c| c.kind == "text")
+            .map(|c| (c.id.clone(), c.name.clone()))
+            .collect();
+    }
+
     fn begin(&mut self, query: String, channel: Option<String>, more: bool) -> Uuid {
         let token = Uuid::new_v4();
         if !more {
-            self.results.clear();
-            self.before = 0;
-            self.selected = None;
+            self.invalidate();
         }
         self.query = query;
         self.channel = channel;
@@ -66,6 +90,7 @@ impl Search {
         if self.request != Some(token) {
             return;
         }
+        self.transfer = None;
         self.loading = false;
         match answer {
             Ok(page) => {
@@ -76,14 +101,10 @@ impl Search {
         }
     }
 
-    fn visible_results<'a>(&'a self, channels: &[crate::server::Channel]) -> Vec<&'a SearchResult> {
+    fn visible_results(&self) -> Vec<&SearchResult> {
         self.results
             .iter()
-            .filter(|result| {
-                channels
-                    .iter()
-                    .any(|channel| channel.kind == "text" && channel.id == result.channel_id)
-            })
+            .filter(|result| self.channels.contains_key(&result.channel_id))
             .collect()
     }
 
@@ -103,6 +124,9 @@ impl Yapper {
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx);
         if self.search.open_panel(has_channel, blocked) {
+            if let Some(admission) = &self.admission {
+                self.search.index_channels(&admission.membership.channels);
+            }
             self.search.return_focus = window.focused(cx);
             self.release_push_to_talk(cx);
             window.focus(&self.search_input.focus_handle(cx), cx);
@@ -161,6 +185,7 @@ impl Yapper {
                 .search_messages(&query, channel.as_deref(), before)
                 .await
         });
+        self.search.transfer = Some(super::attachments::Transfer::new(&request));
         cx.spawn(async move |this, cx| {
             let answer = request.await.unwrap_or(Err(Failure::Network));
             let _ = this.update(cx, |app, cx| {
@@ -170,13 +195,6 @@ impl Yapper {
         })
         .detach();
         cx.notify();
-    }
-
-    fn visible_results(&self) -> Vec<&SearchResult> {
-        self.admission
-            .as_ref()
-            .map(|admission| self.search.visible_results(&admission.membership.channels))
-            .unwrap_or_default()
     }
 
     fn choose_result(
@@ -223,7 +241,7 @@ impl Yapper {
         match key.key.as_str() {
             "escape" => self.close_search(window, cx),
             "down" | "up" => {
-                let len = self.visible_results().len();
+                let len = self.search.visible_results().len();
                 if len > 0 {
                     self.search.selected = Some(match (self.search.selected, key.key.as_str()) {
                         (Some(i), "up") => i.min(len - 1).saturating_sub(1),
@@ -243,7 +261,11 @@ impl Yapper {
                     && (self.search_input.focus_handle(cx).is_focused(window)
                         || self.search_focus.is_focused(window)) =>
             {
-                if let Some(result) = self.visible_results().get(self.search.selected.unwrap()) {
+                if let Some(result) = self
+                    .search
+                    .visible_results()
+                    .get(self.search.selected.unwrap())
+                {
                     let (channel, sequence) = (result.channel_id.clone(), result.sequence);
                     self.choose_result(channel, sequence, window, cx);
                 }
@@ -256,18 +278,7 @@ impl Yapper {
 
     pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let copy = self.language.copy();
-        let results = self.visible_results();
-        let channel_names: std::collections::HashMap<&str, &str> = self
-            .admission
-            .as_ref()
-            .map(|a| {
-                a.membership
-                    .channels
-                    .iter()
-                    .map(|c| (c.id.as_str(), c.name.as_str()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let results = self.search.visible_results();
         let tz = jiff::tz::TimeZone::system();
         div()
             .id("message-search-panel")
@@ -333,8 +344,10 @@ impl Yapper {
                             .label(label)
                             .when(self.search.this_channel == scope, |b| b.bg(rgb(SELECTED)))
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.search.this_channel = scope;
-                                app.search.selected = None;
+                                if app.search.this_channel != scope {
+                                    app.search.this_channel = scope;
+                                    app.search.invalidate();
+                                }
                                 cx.notify();
                             }))
                     }),
@@ -351,6 +364,7 @@ impl Yapper {
                 self.search.submitted
                     && !self.search.loading
                     && self.search.error.is_none()
+                    && self.search.before == 0
                     && results.is_empty(),
                 |panel| panel.child(copy.search_empty),
             )
@@ -363,10 +377,7 @@ impl Yapper {
                     .overflow_y_scroll()
                     .children(results.iter().enumerate().map(|(i, result)| {
                         let (channel, sequence) = (result.channel_id.clone(), result.sequence);
-                        let name = channel_names
-                            .get(channel.as_str())
-                            .copied()
-                            .unwrap_or_default();
+                        let name = &self.search.channels[&channel];
                         div()
                             .id(SharedString::from(format!("search-result-{sequence}")))
                             .py(px(10.))
@@ -525,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_and_closing_keep_the_submitted_state_without_a_request() {
+    fn closing_keeps_results_but_edits_and_channel_switches_cancel_them() {
         let mut search = Search::default();
         assert!(!search.this_channel);
         assert!(!search.submitted);
@@ -539,32 +550,41 @@ mod tests {
             }),
         );
         search.selected = Some(0);
-        // Input change only clears keyboard selection. It never submits.
-        search.clear_selection();
-        assert_eq!(search.request, Some(token));
-        assert_eq!(search.query, "submitted");
         search.open = false;
         search.open = true;
         assert_eq!(search.results.len(), 1);
-        assert_eq!(
-            Search::default().results.len(),
-            0,
-            "sign-out creates a fresh state"
+        let pending = search.begin("submitted".into(), None, true);
+        search.invalidate();
+        search.finish(
+            pending,
+            Ok(SearchPage {
+                results: vec![result(9)],
+                before: 9,
+            }),
         );
+        assert!(search.results.is_empty());
+        assert_eq!(search.before, 0);
+        assert!(search.selected.is_none() && search.request.is_none());
+        assert!(!search.submitted && !search.loading);
+        search.this_channel = true;
+        search.begin("word".into(), Some("old".into()), false);
+        search.channel_changed("new");
+        assert!(!search.submitted);
     }
 
     #[test]
     fn removed_channels_are_hidden_without_destroying_other_results() {
-        let search = Search {
+        let mut search = Search {
             results: vec![result(10)],
             ..Default::default()
         };
-        assert!(search.visible_results(&[]).is_empty());
+        assert!(search.visible_results().is_empty());
         let channel = serde_json::from_value(
             serde_json::json!({"id":"channel", "name":"General", "kind":"text", "archived":false}),
         )
         .unwrap();
-        assert_eq!(search.visible_results(&[channel]).len(), 1);
+        search.index_channels(&[channel]);
+        assert_eq!(search.visible_results().len(), 1);
         assert_eq!(search.results.len(), 1);
     }
 

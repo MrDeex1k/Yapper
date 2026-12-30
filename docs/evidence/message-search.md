@@ -196,3 +196,34 @@ When the probe finds fewer than 26 files, both reads run. A common name is there
 - Tab left the search panel after its last button. The component library handles Tab before the panel sees the key, so the panel now uses the focus trap of that library.
 
 Both fixes were checked on Windows on 2026-12-29 at `f5d0c7a`, in Polish. The build, formatting, and clippy passed, with 72 tests passed and one ignored. An opened result followed short and long messages from its end, stayed in place when scrolled up, and did not move when newer pages loaded. The same worked for a target in the loaded history. Tab and Shift+Tab went through all controls of the panel without leaving it. Physical keyboards, AltGr, and touchpads were not tested.
+
+## Search fixes on 2026-12-30
+
+Changing the text or scope clears results and pagination and cancels outstanding work on Web, GPUI and Terminal. Closing and reopening an unchanged search still preserves its results. The Rust clients index the names of readable text channels so filtering results no longer scans the catalog for each row. When every visible hit disappears with its channel, a nonzero cursor still offers the next page, including on macOS.
+
+The shared mobile client and the Mac client retain new-message events received during the initial history read. They also check for the chosen message before trimming a history to 500 rows. Choosing a loaded message in the current history keeps page reads and the current scroll target's neighbours intact.
+
+### PostgreSQL measurements
+
+An isolated schema in a disposable PostgreSQL 19.0 Alpine container on macOS arm64 held 200,000 live messages in one channel, with one author and a file every tenth message. Each body contained a common word and 150 characters of filler. Each file name contained the same common word and a file-only word. Every 10,000th message and its file also contained a rare word. The fixture ran ANALYZE on both tables. Go 1.27.5 ran one store request at a time in the order below, with one warmup and seven measured reads per term. All reads completed. These are local medians, not concurrent-load or production latency estimates.
+
+| Term                   |  Original | Per-query planning alone |   Final |
+| ---------------------- | --------: | -----------------------: | ------: |
+| Common in both sources |   30.1 ms |                  32.2 ms |  1.5 ms |
+| Common in files only   |   51.9 ms |                  54.8 ms | 24.7 ms |
+| Rare in both sources   | 2099.8 ms |                  83.4 ms | 54.6 ms |
+| Absent                 | 2098.5 ms |                  81.8 ms | 53.7 ms |
+
+Three of the original seven file-only reads took over two seconds. With pgx extended execution without cached statements for these searches, all seven took under 56 ms. Context7 returned the pgx master source, so the execution mode was also checked in the pinned v5.13.0 source.
+
+The final implementation limits the file query to the visible text range when 26 text matches already guarantee another page. Otherwise it checks the first matching attachment per message in the newest 512 messages before falling back to the full file query. Reducing the probe from 2,000 to 512 alone with an ordinary join still took 55.3 ms for the file-only case. The lateral lookup keeps that probe local to the selected messages. Excerpts are generated only for the final 25 or fewer rows after the transaction ends. The newest history read fetches one extra row to establish its older cursor without a separate existence query.
+
+### Verification
+
+- `pnpm check:full` passed, including Go analysis, 184 passing Go tests under the race detector, the two documented skips, AUTH integration, container restart and API contract checks. The focused PostgreSQL race tests also passed. The file probe and the inclusive 25th text hit are compared with the full query, including multiple matching names on one message.
+- `pnpm check` passed again after the last Web change, including lint with the shadcn rules, formatting, types, 76 Web tests and builds.
+- All 65 shared tests passed on each of the Android host and iOS simulator targets, including delayed new-message indication and selection in a 501-message history. Android debug assembly and lint passed. Xcode built YapperMac and the arm64 iOS simulator target.
+- Terminal passed 62 tests and Clippy with warnings denied.
+- The Chromium E2E scenario for searching in another channel, extending history and replying passed against a fresh loopback stack. Firefox and WebKit were not rerun.
+- A temporary macOS harness linked the GPUI source modules and enabled their platform dependencies without changing the shipped platform guards. It passed Clippy with warnings denied and 72 tests with one voice integration test ignored. Both Rust clients passed formatting checks.
+- No native UI interactions, Windows or Linux builds, physical devices, or production workload were verified in this pass.

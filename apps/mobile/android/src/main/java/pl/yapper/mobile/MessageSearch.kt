@@ -116,7 +116,7 @@ internal fun MessageSearch(model: MobileModel) {
                         }
                         HorizontalDivider(color = Line)
                     }
-                    if (search.submitted && !search.loading && search.error == null && visibleResults.isEmpty()) item {
+                    if (search.submitted && !search.loading && search.error == null && search.before == 0L && visibleResults.isEmpty()) item {
                         Text(copy("searchEmpty"), Modifier.padding(vertical = 16.dp))
                     }
                     search.error?.let { error -> item {

@@ -248,7 +248,13 @@ func (s *Store) HistoryPage(ctx context.Context, channel string, cursor HistoryC
 		case cursor.Before != 0:
 			page.Messages, err = read("<", cursor.Before, false, pageSize)
 		default:
-			page.Messages, err = read("", 0, false, pageSize)
+			page.Messages, err = read("", 0, false, pageSize+1)
+			if err == nil && len(page.Messages) > pageSize {
+				// read returns ascending order, so the extra row is first.
+				page.Messages = page.Messages[1:]
+				page.Before = page.Messages[0].Sequence
+			}
+			return err
 		}
 		if err != nil || len(page.Messages) == 0 {
 			return err
