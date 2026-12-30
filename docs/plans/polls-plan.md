@@ -1,8 +1,8 @@
 # Polls: design and plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
-Status: written, awaiting approval. Nothing is implemented.
+Status: implemented on `feat/polls`. See the [verification record](../evidence/polls.md).
 
 **Goal:** A participant asks a question with fixed answers in a text channel, and everyone sees the votes and who cast them.
 
@@ -174,7 +174,7 @@ var ErrNoPoll error     // 400 invalid_request
 var ErrPollEdit error   // 400 invalid_message
 ```
 
-- [ ] Add the tables after `reactions`:
+- [x] Add the tables after `reactions`:
 
 ```sql
 -- The question is the body of the message.
@@ -200,7 +200,7 @@ CREATE TABLE poll_votes (
 CREATE INDEX poll_votes_participant ON poll_votes(participant_id);
 ```
 
-- [ ] Write failing store tests:
+- [x] Write failing store tests:
   - `TestPoll`: a new poll has its options in order, empty non-null `voters`, and `CreatedMessage.Poll` set; an ordinary message has `Poll == nil`. One person votes for options 0 and 2, withdraws 0, and only 2 remains. Repeating a vote returns `false` and keeps the revision. Voters appear in the order of voting. A vote changes `Revision` but not `BodyRevision` or `EditedAt`.
   - `TestPollRetry`: the same request after a vote and after closing returns the same ID and a nil `*CreatedMessage`. Another question, another option, another order, and a plain `Send` with the same request ID and text each return `ErrConflict`. `SendPoll` with the request ID of a plain message also does.
   - `TestClosePoll`: another participant and a moderator get `ErrDenied`; the author succeeds; a repeat returns `false`; a later vote or withdrawal returns `ErrPollClosed`; the votes remain.
@@ -210,15 +210,15 @@ CREATE INDEX poll_votes_participant ON poll_votes(participant_id);
   - `TestPollUnread`: a new poll marks the channel for another person. After `MarkRead`, a vote by a third person and closing leave it unmarked.
   - `TestSearchFindsPollQuestions` in `search_test.go`: `pizz` finds the question "Gdzie na pizzę?", and a word that occurs only in an option finds nothing.
   - A guest who only voted survives `RemoveInactiveGuests`.
-- [ ] Write failing handler tests in `httpapi/polls_test.go` with `newAttachmentFixture`. These bodies return `400 invalid_message`: an empty question, 201 characters, a line break in the question or in an option, 1 option, 11 options, an empty option, 81 characters, and `["Tak","tak"]`. Exactly 200 characters with 10 options of 80 `ż` succeeds. A missing `active`, option `-1`, and option `10` return `400 invalid_request`. The 21st quick vote returns `429 try_later` while a reaction still succeeds. No session returns `403 access_denied`.
-- [ ] Run `pnpm test:server`. Expect these tests to fail.
-- [ ] Implement storage. Move the body of `Send` to an unexported function that also takes the options, so that the 39 existing callers keep their signature. Insert the poll and its options in the transaction that already extends the batch for files. Read the poll through a `messagePoll` column in `messageFields`, like `messageReactions`, with SQL `NULL` when there is none. Compare the kind and the options in the retry check.
-- [ ] `SetVote` and `ClosePoll` take the channel lock first through `lockMessageChannel`, like `SetReaction`. Add the poll removal to `redactMessages` and the voter check to `RemoveInactiveGuests`.
-- [ ] Add the three routes, `voteLimit` with 60 a minute and a burst of 20, and the mapping of the new errors. Creation uses `messageLimit`. Reuse `messageResult`.
-- [ ] Update the OpenAPI schema, `poll_closed` in `Error.code`, and the type exports. Add a second `message.created` example with a poll of two options and one voter, and keep the first one, because clients count its fields. Four tests read these examples and assume one such event: `httpapi/events_test.go`, `MobileClientTest.kt`, and `events.rs` in GPUI and in the terminal. Make them select the first example here, and run the GPUI, terminal, and shared Kotlin tests as well.
-- [ ] Extend `scripts/test-containers.ts`: call the three operations, and check in `--verify-persistence` that the restored poll keeps its options, voters, and `closedAt`.
-- [ ] Run `pnpm generate:api`, `pnpm check:api`, `pnpm test:server`, and `pnpm check`. Expect all to pass.
-- [ ] Commit `feat(server): add polls to text channels`.
+- [x] Write failing handler tests in `httpapi/polls_test.go` with `newAttachmentFixture`. These bodies return `400 invalid_message`: an empty question, 201 characters, a line break in the question or in an option, 1 option, 11 options, an empty option, 81 characters, and `["Tak","tak"]`. Exactly 200 characters with 10 options of 80 `ż` succeeds. A missing `active`, option `-1`, and option `10` return `400 invalid_request`. The 21st quick vote returns `429 try_later` while a reaction still succeeds. No session returns `403 access_denied`.
+- [x] Run `pnpm test:server`. Expect these tests to fail.
+- [x] Implement storage. Move the body of `Send` to an unexported function that also takes the options, so that the 39 existing callers keep their signature. Insert the poll and its options in the transaction that already extends the batch for files. Read the poll through a `messagePoll` column in `messageFields`, like `messageReactions`, with SQL `NULL` when there is none. Compare the kind and the options in the retry check.
+- [x] `SetVote` and `ClosePoll` take the channel lock first through `lockMessageChannel`, like `SetReaction`. Add the poll removal to `redactMessages` and the voter check to `RemoveInactiveGuests`.
+- [x] Add the three routes, `voteLimit` with 60 a minute and a burst of 20, and the mapping of the new errors. Creation uses `messageLimit`. Reuse `messageResult`.
+- [x] Update the OpenAPI schema, `poll_closed` in `Error.code`, and the type exports. Add a second `message.created` example with a poll of two options and one voter, and keep the first one, because clients count its fields. Four tests read these examples and assume one such event: `httpapi/events_test.go`, `MobileClientTest.kt`, and `events.rs` in GPUI and in the terminal. Make them select the first example here, and run the GPUI, terminal, and shared Kotlin tests as well.
+- [x] Extend `scripts/test-containers.ts`: call the three operations, and check in `--verify-persistence` that the restored poll keeps its options, voters, and `closedAt`.
+- [x] Run `pnpm generate:api`, `pnpm check:api`, `pnpm test:server`, and `pnpm check`. Expect all to pass.
+- [x] Commit `feat(server): add polls to text channels`.
 
 ### Task 2: Web
 
@@ -235,12 +235,12 @@ api.closePoll(channelId: string, messageId: string): Promise<…>
 pollTotals(poll: Poll): { votes: number; people: number }
 ```
 
-- [ ] Write failing tests: `pollTotals` counts one person with two votes as `{ votes: 2, people: 1 }`; two quick clicks send one request with `active: true`; a click on the own choice sends `active: false`; a closed poll and an archived channel render no checkbox; `Tak` and `tak` show `pollDuplicate` and disable sending; empty options are not sent; a failed send keeps the contents, and the retry has the same `requestId`; changed contents get a new one; the author's menu has "Close poll" and no "Edit message", and a moderator's menu for that poll has only "Delete message".
-- [ ] Run `pnpm test`. Expect these tests to fail.
-- [ ] Implement the poll and the form. Use checkbox semantics in a group labelled by the question. Move focus to a new option field, and after removal to the previous one. Return focus to the entry button when the form closes.
-- [ ] Add an E2E case with two people: create a poll with one 80-letter option, vote for two options in the second browser, see the names in the first, withdraw one, reload, close, and see that voting is no longer possible. Repeat with the keyboard only. At 390 px, the page does not scroll sideways.
-- [ ] Run `pnpm check` and `pnpm test:e2e`. Expect both to pass. Check both languages and both themes.
-- [ ] Commit `feat(web): add polls`.
+- [x] Write failing tests: `pollTotals` counts one person with two votes as `{ votes: 2, people: 1 }`; two quick clicks send one request with `active: true`; a click on the own choice sends `active: false`; a closed poll and an archived channel render no checkbox; `Tak` and `tak` show `pollDuplicate` and disable sending; empty options are not sent; a failed send keeps the contents, and the retry has the same `requestId`; changed contents get a new one; the author's menu has "Close poll" and no "Edit message", and a moderator's menu for that poll has only "Delete message".
+- [x] Run `pnpm test`. Expect these tests to fail.
+- [x] Implement the poll and the form. Use checkbox semantics in a group labelled by the question. Move focus to a new option field, and after removal to the previous one. Return focus to the entry button when the form closes.
+- [x] Add an E2E case with two people: create a poll with one 80-letter option, vote for two options in the second browser, see the names in the first, withdraw one, reload, close, and see that voting is no longer possible. Repeat with the keyboard only. At 390 px, the page does not scroll sideways.
+- [x] Run `pnpm check` and `pnpm test:e2e`. Expect both to pass. Check both languages and both themes.
+- [x] Commit `feat(web): add polls`.
 
 ### Task 3: GPUI
 
@@ -248,10 +248,10 @@ pollTotals(poll: Poll): { votes: number; people: number }
 
 **Produces:** `toggle_vote(message_id, option, cx)` and `close_poll(message_id, cx)` next to `toggle_reaction`, and `Failure::PollClosed`.
 
-- [ ] Write failing unit tests in `polls.rs`: totals with one person who chose two options; the next change for an own and a foreign vote; three names and `+N`; form validation of 1, 2, 10, and 11 options, 80 and 81 characters, and duplicates in different letter case; the same contents reuse the request ID. In `events.rs`, decode the poll example.
-- [ ] Implement the poll in the message and the form panel. Keep pending votes in a set keyed by message and option, like `changing_reactions`. The search panel must treat an open poll form like an open reaction panel.
-- [ ] In `apps/desktop-gpui`, run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`. Expect all to pass. Check the form and the poll on Windows and Linux, or record what was not checked.
-- [ ] Commit `feat(desktop): add polls`.
+- [x] Write failing unit tests in `polls.rs`: totals with one person who chose two options; the next change for an own and a foreign vote; three names and `+N`; form validation of 1, 2, 10, and 11 options, 80 and 81 characters, and duplicates in different letter case; the same contents reuse the request ID. In `events.rs`, decode the poll example.
+- [x] Implement the poll in the message and the form panel. Keep pending votes in a set keyed by message and option, like `changing_reactions`. The search panel must treat an open poll form like an open reaction panel.
+- [x] In `apps/desktop-gpui`, run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`. Expect all to pass. Check the form and the poll on Windows and Linux, or record what was not checked.
+- [x] Commit `feat(desktop): add polls`.
 
 ### Task 4: Android and iOS
 
@@ -267,10 +267,10 @@ fun closePoll(message: Message)
 // pollProblem(question, options): String? — null, "pollDuplicate", or "invalid_message"
 ```
 
-- [ ] Write failing shared tests: decoding a message with and without a poll; two taps send one request; `active` follows the own vote; a failed `sendPoll` repeated with the same contents keeps the request ID through `pendingSends` under a key separate from messages; a poll sent from a search window returns to the newest messages; `pollProblem` at the limits; `poll_closed` has a text in both languages.
-- [ ] Implement the shared client, then both interfaces. Hide "Edit message" for polls. Rotation must keep the form contents on Android.
-- [ ] In `apps/mobile`, run `./gradlew :android:assembleDebug :android:lintDebug :shared:iosSimulatorArm64Test`, then the iOS `xcodebuild` command from its README. Expect success. Check TalkBack, VoiceOver, large text, and the on-screen keyboard over the last option field.
-- [ ] Commit `feat(mobile): add polls`.
+- [x] Write failing shared tests: decoding a message with and without a poll; two taps send one request; `active` follows the own vote; a failed `sendPoll` repeated with the same contents keeps the request ID through `pendingSends` under a key separate from messages; a poll sent from a search window returns to the newest messages; `pollProblem` at the limits; `poll_closed` has a text in both languages.
+- [x] Implement the shared client, then both interfaces. Hide "Edit message" for polls. Rotation must keep the form contents on Android.
+- [x] In `apps/mobile`, run `./gradlew :android:assembleDebug :android:lintDebug :shared:iosSimulatorArm64Test`, then the iOS `xcodebuild` command from its README. Expect success. Check TalkBack, VoiceOver, large text, and the on-screen keyboard over the last option field.
+- [x] Commit `feat(mobile): add polls`.
 
 ### Task 5: macOS
 
@@ -278,10 +278,10 @@ fun closePoll(message: Message)
 
 **Consumes:** the views and the method names of Task 4.
 
-- [ ] Extend `CommunitySmoke.swift`: one guest creates a poll, the other votes for two options and withdraws one, the first sees the name, closes the poll, and the next vote ends with `poll_closed`. Run it and expect a failure.
-- [ ] Implement the types and the client methods.
-- [ ] Run the smoke test and build the `YapperMac` scheme. Expect success without Swift warnings. Check the form with the keyboard and VoiceOver.
-- [ ] Commit `feat(macos): add polls`.
+- [x] Extend `CommunitySmoke.swift`: one guest creates a poll, the other votes for two options and withdraws one, the first sees the name, closes the poll, and the next vote ends with `poll_closed`. Run it and expect a failure.
+- [x] Implement the types and the client methods.
+- [x] Run the smoke test and build the `YapperMac` scheme. Expect success without Swift warnings. Check the form with the keyboard and VoiceOver.
+- [x] Commit `feat(macos): add polls`.
 
 ### Task 6: Terminal
 
@@ -289,20 +289,20 @@ fun closePoll(message: Message)
 
 The history shows a poll under its question as `[x] Da Grasso  3  Kuba, Ola, Jan`, one line for each option, then the totals or "Poll closed". F12 opens a list like the file list, with the newest poll first. ↑ and ↓ move between the options of all polls, Enter casts or withdraws a vote, and Esc returns. F12 avoids F11, which many terminals use for full screen.
 
-- [ ] Write failing tests: the lines of an open, a closed, and an empty poll; an 80-letter option at 80 columns keeps the count visible; control characters in an option are removed through `safe_text`; Enter on an own vote withdraws it; a second Enter waits; closed and archived polls send nothing; saved shortcuts without `polls` load with F12, or with the next free key when F12 is taken.
-- [ ] Implement `Shortcut::Polls`, the vote request in `api.rs`, and the view.
-- [ ] In `apps/terminal`, run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, and `cargo test --locked`. Expect all to pass. Check an 80 × 24 terminal.
-- [ ] Commit `feat(terminal): show polls and vote`.
+- [x] Write failing tests: the lines of an open, a closed, and an empty poll; an 80-letter option at 80 columns keeps the count visible; control characters in an option are removed through `safe_text`; Enter on an own vote withdraws it; a second Enter waits; closed and archived polls send nothing; saved shortcuts without `polls` load with F12, or with the next free key when F12 is taken.
+- [x] Implement `Shortcut::Polls`, the vote request in `api.rs`, and the view.
+- [x] In `apps/terminal`, run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, and `cargo test --locked`. Expect all to pass. Check an 80 × 24 terminal.
+- [x] Commit `feat(terminal): show polls and vote`.
 
 ### Task 7: Operations and evidence
 
 **Files:** create `docs/evidence/polls.md`. Modify `docs/product.md` (text communication, guest cleanup, terminal scope), `docs/architecture.md`, `docs/validation.md`, `docs/implementation-plan.md`, and this plan's status.
 
-- [ ] Back up an installation with an open and a closed poll, restore it into empty volumes as described in [Operations](../operations.md), and run `--verify-persistence`. Expect the same options, voters, and order.
-- [ ] Vote from two clients of different kinds at the same time. Expect both votes and the same totals everywhere.
-- [ ] Confirm that server and ingress logs do not contain a unique question or option.
-- [ ] Run `pnpm check:full`. Record every check with its result and every platform that was not verified.
-- [ ] Commit `docs: record poll evidence`.
+- [x] Back up an installation with an open and a closed poll, restore it into empty volumes as described in [Operations](../operations.md), and run `--verify-persistence`. Expect the same options, voters, and order.
+- [x] Vote from two clients of different kinds at the same time. Expect both votes and the same totals everywhere.
+- [x] Confirm that server and ingress logs do not contain a unique question or option.
+- [x] Run `pnpm check:full`. Record every check with its result and every platform that was not verified.
+- [x] Commit `docs: record poll evidence`.
 
 ## Order
 

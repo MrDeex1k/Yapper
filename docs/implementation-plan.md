@@ -66,7 +66,7 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Polls
 
-**Status: designed, implementation not started.** Participants can run polls in text channels. A poll shows the total number of votes and who voted for which option. People can choose several options and change their votes, and a poll has no expiry date. See the [design and plan](plans/polls-plan.md).
+**Status: implemented on `feat/polls`, with platform acceptance open.** Every client shows polls and votes in them. All clients except the terminal also create and close them. A poll shows the total number of votes and who voted for which option. People can choose several options and change their votes, and a poll has no expiry date. See the [design and plan](plans/polls-plan.md) and the [verification record](evidence/polls.md), which lists what was not verified.
 
 ## Later feature backlog
 

@@ -31,10 +31,9 @@ export function MessagePoll({
   if (!poll) return null;
   const { votes, people } = pollTotals(poll);
   const canVote = !poll.closedAt && !readOnly;
-  async function vote(option: number, active: boolean) {
+  async function vote(option: number, active: boolean, at: number) {
     // The second click would repeat the first one, because the message is still the old one.
     if (sending.current.has(option)) return;
-    const at = performance.now();
     if (last.current?.option === option && at - last.current.at < doubleClickTime) return;
     last.current = { option, at };
     sending.current.add(option);
@@ -75,7 +74,7 @@ export function MessagePoll({
                     aria-label={`${text}, ${t.pollVotes}: ${voters.length}`}
                     checked={own}
                     disabled={disabled}
-                    onChange={() => void vote(index, !own)}
+                    onChange={(event) => void vote(index, !own, event.timeStamp)}
                   />
                   {result}
                 </label>

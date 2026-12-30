@@ -1123,7 +1123,8 @@ expect(
 const timelinePath = `/api/v1/channels/${channel}/timeline`;
 const latest = (await call<Schemas["HistoryPage"]>(timelinePath, { cookie: firstGuest.cookie }))
   .data;
-expect(latest.messages.length, 1, "initial timeline");
+// The message with a file, and the poll.
+expect(latest.messages.length, 2, "initial timeline");
 const lifecycleInput = { requestId: randomUUID(), body: "Message lifecycle smoke" };
 const draftMessage = (
   await call<Schemas["Message"]>(`/api/v1/channels/${channel}/messages`, {
@@ -1176,7 +1177,7 @@ expect(
 expect(
   (await call<Schemas["HistoryPage"]>(timelinePath, { cookie: firstGuest.cookie })).data.messages
     .length,
-  1,
+  2,
   "deleted body absent from history",
 );
 expect(
