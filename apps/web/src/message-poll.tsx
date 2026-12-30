@@ -5,7 +5,7 @@ import { messages, type Locale } from "@yapper/i18n";
 import type { Message, Poll } from "@yapper/api";
 import { api } from "./api";
 import { errorText } from "./errors";
-import { pollTotals, voterNames } from "./polls";
+import { doubleClickTime, pollTotals, voterNames } from "./polls";
 
 /** The answers to the question in the body of a message. */
 export function MessagePoll({
@@ -25,6 +25,7 @@ export function MessagePoll({
 }) {
   const t = messages[locale];
   const sending = useRef(new Set<number>());
+  const last = useRef<{ option: number; at: number } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const { poll } = message;
   if (!poll) return null;
@@ -33,6 +34,9 @@ export function MessagePoll({
   async function vote(option: number, active: boolean) {
     // The second click would repeat the first one, because the message is still the old one.
     if (sending.current.has(option)) return;
+    const at = performance.now();
+    if (last.current?.option === option && at - last.current.at < doubleClickTime) return;
+    last.current = { option, at };
     sending.current.add(option);
     setError(null);
     try {

@@ -119,6 +119,27 @@ test("a second click waits for the answer to the first", async () => {
   }
 });
 
+test("a double click casts one vote even if the answer comes between the clicks", async () => {
+  const vote = spyOn(api, "setVote").mockResolvedValue({ saved: true });
+  const now = spyOn(performance, "now").mockReturnValue(1_000);
+  try {
+    await show(poll([[], []]));
+    await act(async () => checkboxes()[0]!.click());
+    await show(poll([["me"], []]));
+    now.mockReturnValue(1_200);
+    await act(async () => checkboxes()[0]!.click());
+    expect(vote).toHaveBeenCalledTimes(1);
+    await act(async () => checkboxes()[1]!.click());
+    expect(vote).toHaveBeenCalledTimes(2);
+    now.mockReturnValue(1_700);
+    await act(async () => checkboxes()[0]!.click());
+    expect(vote.mock.calls[2]).toEqual(["general", "poll", { option: 0, active: false }]);
+  } finally {
+    vote.mockRestore();
+    now.mockRestore();
+  }
+});
+
 test("a refused vote is explained", async () => {
   const vote = spyOn(api, "setVote").mockRejectedValue(new APIError("poll_closed", 409));
   try {

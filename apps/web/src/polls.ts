@@ -4,6 +4,8 @@ export const minOptions = 2;
 export const maxOptions = 10;
 export const maxQuestionLength = 200;
 export const maxOptionLength = 80;
+/** The second click of a pair is not a change of mind, even if the first vote is already saved. */
+export const doubleClickTime = 500;
 /** An option stays short; the list of votes names everyone. */
 const shownNames = 3;
 

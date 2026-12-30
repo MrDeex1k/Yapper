@@ -820,7 +820,7 @@ test("creates a poll, counts votes of two people and closes it", async ({ page, 
     ) as [Locator, Locator];
     const option = (poll: Locator, text: string, votes: number) =>
       poll.getByRole("checkbox", { name: `${text}, ${en.pollVotes}: ${votes}` });
-    await option(readerPoll, long, 0).click();
+    await option(readerPoll, long, 0).dblclick();
     await expect(option(readerPoll, long, 1)).toBeChecked();
     await option(readerPoll, "Home", 0).click();
     await expect(option(ownerPoll, "Home", 1)).not.toBeChecked();
