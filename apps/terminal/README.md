@@ -41,6 +41,7 @@ For a local installation, run `cargo install --locked --path .` from this direct
 | F3             | Search messages                                                |
 | F9             | Open voice settings                                            |
 | F10            | List and save files                                            |
+| F12            | List polls and vote                                            |
 | F4, F8         | Return to the server prompt, or refresh and reconnect now      |
 | Ctrl+C         | Exit the client and leave voice                                |
 
@@ -73,6 +74,12 @@ This client does not send files or show pictures. Use another Yapper client for 
 ### Reactions
 
 Reactions appear below a message with the names of the people who chose them. An emoji names three people and counts the others, such as `+2`. Your own reactions use the accent color. This client does not add or withdraw reactions. Use another Yapper client for that.
+
+### Polls
+
+A poll appears below its question, one line for each option with the number of votes and the people who chose it. `[x]` marks your own choice. F12 lists the polls of the loaded messages, the newest first. Move between the options with ↑ and ↓, and press Enter to vote or to withdraw your vote. You can choose several options. The older-messages key (F6) loads more of the history. If your saved shortcuts already use F12, the list gets the next free key, which F2 shows.
+
+This client does not create or close polls. Use another Yapper client for that.
 
 ### Voice settings
 

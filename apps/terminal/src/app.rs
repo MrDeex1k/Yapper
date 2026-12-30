@@ -18,13 +18,13 @@ use yapper_message_text::Day;
 
 use crate::{
     Input, InputMode,
-    api::{Attachment, Channel, Kind, Reaction, Storage},
+    api::{Attachment, Channel, Kind, Person, Reaction, Storage},
     copy::{Label, Language},
     events::Link,
     field::{Direction, Field, safe_message, safe_text},
     files, files_view,
     launcher::Joined,
-    read_event, search_view,
+    polls_view, read_event, search_view,
     settings::Settings,
     shortcut_view,
     shortcuts::{Binding, Shortcut, Shortcuts},
@@ -36,12 +36,12 @@ use crate::{
 const COMPOSE_LIMIT: usize = 2000;
 /// The most rows of a draft that the composer shows at once.
 const COMPOSE_ROWS: u16 = 5;
-/// How many people an emoji names before it only counts the others.
-const NAMED_REACTORS: usize = 3;
+/// How many people an emoji or an option of a poll names before it only counts the others.
+const NAMED_PEOPLE: usize = 3;
 /// How long an opened search result stands out.
 const HIGHLIGHT: Duration = Duration::from_secs(3);
 const WIDE_TERMINAL: u16 = 76;
-const ACCENT: Color = Color::Cyan;
+pub(crate) const ACCENT: Color = Color::Cyan;
 
 pub(crate) async fn run(
     terminal: &mut DefaultTerminal,
@@ -128,6 +128,13 @@ async fn interact(
                             &mut model.folder,
                         )
                         .await?
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    Some(Shortcut::Polls) => {
+                        if !polls_view::browse(terminal, input, language, shortcuts, session, work)
+                            .await?
                         {
                             return Ok(false);
                         }
@@ -672,6 +679,9 @@ impl App {
             let start = lines.len();
             lines.extend(message_lines(heading, &entry.body));
             lines.extend(entry.attachments.iter().map(|file| file_line(file, lang)));
+            if let Some(poll) = &entry.poll {
+                lines.extend(polls_view::poll_lines(poll, me.id, lang));
+            }
             lines.extend(reaction_line(&entry.reactions, me.id));
             if target.is_some_and(|target| target.sequence == entry.sequence) {
                 result = Some(start..lines.len());
@@ -869,20 +879,26 @@ fn file_line(file: &Attachment, lang: Language) -> Line<'static> {
     ])
 }
 
+/// Names the first few people and counts the others.
+pub(crate) fn names(people: &[Person]) -> String {
+    let names: Vec<_> = people
+        .iter()
+        .take(NAMED_PEOPLE)
+        .map(|person| safe_text(&person.nickname))
+        .collect();
+    let mut text = names.join(", ");
+    if people.len() > NAMED_PEOPLE {
+        text.push_str(&format!(" +{}", people.len() - NAMED_PEOPLE));
+    }
+    text
+}
+
 /// Shows each emoji with the people who chose it, and the user's own ones in the accent color.
 fn reaction_line(reactions: &[Reaction], me: Uuid) -> Option<Line<'static>> {
     let mut spans = Vec::new();
     for reaction in reactions {
         let people = &reaction.participants;
-        let names: Vec<_> = people
-            .iter()
-            .take(NAMED_REACTORS)
-            .map(|person| safe_text(&person.nickname))
-            .collect();
-        let mut text = format!("{} {}", safe_text(&reaction.emoji), names.join(", "));
-        if people.len() > NAMED_REACTORS {
-            text.push_str(&format!(" +{}", people.len() - NAMED_REACTORS));
-        }
+        let text = format!("{} {}", safe_text(&reaction.emoji), names(people));
         if !spans.is_empty() {
             spans.push(Span::raw("   "));
         }
@@ -907,7 +923,7 @@ fn day_heading(date: NaiveDate, lang: Language) -> String {
     .heading(lang.into())
 }
 
-fn rows_of(lines: &[Line<'_>], width: u16) -> usize {
+pub(crate) fn rows_of(lines: &[Line<'_>], width: u16) -> usize {
     lines
         .iter()
         .map(|line| {
@@ -979,7 +995,7 @@ mod tests {
     };
     use crate::{
         api::{
-            Attachment, Channel, Error, Kind, Membership, Message, Participant, Reaction, Reactor,
+            Attachment, Channel, Error, Kind, Membership, Message, Participant, Person, Reaction,
         },
         copy::Language,
         events::Link,
@@ -1126,7 +1142,7 @@ mod tests {
             emoji: emoji.into(),
             participants: people
                 .iter()
-                .map(|&(id, nickname)| Reactor {
+                .map(|&(id, nickname)| Person {
                     id: Uuid::from_u128(id),
                     nickname: nickname.into(),
                 })
@@ -1181,6 +1197,7 @@ mod tests {
                 created_at: None,
                 attachments: Vec::new(),
                 reactions: Vec::new(),
+                poll: None,
             })
             .collect();
         Snapshot {

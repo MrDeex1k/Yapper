@@ -335,6 +335,10 @@ mod tests {
                     if created > 1 {
                         // The second example is a poll.
                         assert_eq!(message.message.body, "Gdzie na pizzę?");
+                        let poll = message.message.poll.expect("the example has a poll");
+                        assert!(poll.closed_at.is_some());
+                        assert!(poll.options.len() >= 2);
+                        assert!(poll.options.iter().any(|option| !option.voters.is_empty()));
                         continue;
                     }
                     assert_eq!(message.message.revision, 57);

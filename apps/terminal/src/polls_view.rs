@@ -1,0 +1,557 @@
+use std::{
+    collections::HashSet,
+    io,
+    time::{Duration, Instant},
+};
+
+use crossterm::event::{Event, KeyCode};
+use ratatui::{
+    DefaultTerminal, Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Style, Stylize},
+    text::{Line, Span},
+    widgets::{Paragraph, Wrap},
+};
+use tokio::task::JoinSet;
+use uuid::Uuid;
+
+use crate::{
+    Input, InputMode,
+    api::{Error, Message, Person, Poll, Session},
+    app::{ACCENT, names, rows_of},
+    copy::{Label, Language},
+    field::safe_text,
+    read_event,
+    shortcut_view::{draw_footer, grid},
+    shortcuts::{Shortcut, Shortcuts},
+    workspace::{Action, History, Workspace},
+};
+
+/// A second press within this time is a double press or a held key, not a change of mind.
+const REPEAT_TIME: Duration = Duration::from_millis(500);
+
+/// An option of a poll: the message and the index of the option.
+type Place = (Uuid, usize);
+
+/// Decides which presses become votes.
+#[derive(Default)]
+struct Votes {
+    running: HashSet<Place>,
+    last: Option<(Place, Instant)>,
+}
+
+impl Votes {
+    /// Returns whether to cast or withdraw the vote, or `None` when the press sends nothing.
+    fn press(
+        &mut self,
+        history: &History,
+        place: Place,
+        me: Uuid,
+        archived: bool,
+        now: Instant,
+    ) -> Option<bool> {
+        let (id, option) = place;
+        let poll = polls_of(history).find(|(message, _)| message.id == id)?.1;
+        let option = poll.options.get(option)?;
+        let repeated = self.last.is_some_and(|(last, at)| {
+            last == place && now.saturating_duration_since(at) < REPEAT_TIME
+        });
+        self.last = Some((place, now));
+        if archived || poll.closed_at.is_some() || repeated || !self.running.insert(place) {
+            return None;
+        }
+        Some(!is_own(&option.voters, me))
+    }
+
+    fn answered(&mut self, place: Place) {
+        self.running.remove(&place);
+    }
+}
+
+/// Lists the polls of the open channel, where the user can vote.
+/// Returns `false` when the program must end.
+pub(crate) async fn browse(
+    terminal: &mut DefaultTerminal,
+    input: &mut Input,
+    lang: Language,
+    shortcuts: &Shortcuts,
+    session: &Session,
+    work: &mut Workspace,
+) -> io::Result<bool> {
+    let mut selected = None;
+    let mut top = 0;
+    let mut votes = Votes::default();
+    let mut requests = JoinSet::new();
+    let mut problem = None;
+    let mut open = true;
+    let result = loop {
+        let snapshot = work.snapshot.borrow_and_update().clone();
+        let me = snapshot.membership.participant.id;
+        let channel = snapshot.membership.channels.iter().find(|channel| {
+            work.selected == Some(channel.id) && snapshot.history.channel == Some(channel.id)
+        });
+        let nothing = History::default();
+        let history = channel.map_or(&nothing, |_| &*snapshot.history);
+        let archived = channel.is_none_or(|channel| channel.archived);
+        let places = places_of(history);
+        let index = position(&places, selected);
+        selected = index.map(|index| places[index]);
+        terminal.draw(|frame| {
+            let body = draw(frame, archived, problem, shortcuts, lang);
+            draw_list(frame, body, history, selected, me, &mut top, lang);
+        })?;
+        let event = tokio::select! {
+            event = read_event(input, InputMode::Normal) => match event {
+                Ok(event) => event,
+                Err(error) => break Err(error),
+            },
+            changed = work.snapshot.changed(), if open => {
+                open = changed.is_ok();
+                continue;
+            }
+            Some(answer) = requests.join_next() => {
+                if let Ok((place, result)) = answer {
+                    votes.answered(place);
+                    problem = Result::err(result);
+                }
+                // Without a live connection, or after a refusal, the shown votes are out of date.
+                let _ = work.actions.send(Action::Refresh);
+                continue;
+            }
+        };
+        let key = match event {
+            None => break Ok(false),
+            Some(Event::Key(key)) => key,
+            Some(_) => continue,
+        };
+        let index = index.unwrap_or_default();
+        match key.code {
+            KeyCode::Esc => break Ok(true),
+            KeyCode::Up => selected = places.get(index.saturating_sub(1)).copied(),
+            KeyCode::Down => selected = places.get(index + 1).copied().or(selected),
+            KeyCode::Enter => {
+                if let Some(channel) = channel
+                    && let Some(place) = selected
+                    && let Some(active) = votes.press(history, place, me, archived, Instant::now())
+                {
+                    problem = None;
+                    let session = session.clone();
+                    let channel = channel.id;
+                    requests.spawn(async move {
+                        let (message, option) = place;
+                        (place, session.vote(channel, message, option, active).await)
+                    });
+                }
+            }
+            _ => match shortcuts.action(key) {
+                Some(Shortcut::Polls) => break Ok(true),
+                Some(Shortcut::Older) => {
+                    if let Some(channel) = channel {
+                        let _ = work.actions.send(Action::Older(channel.id));
+                    }
+                }
+                _ => {}
+            },
+        }
+    };
+    // A vote on its way still counts after the list closes.
+    requests.detach_all();
+    result
+}
+
+/// Shows each option with its voters, and the totals below them.
+pub(crate) fn poll_lines(poll: &Poll, me: Uuid, lang: Language) -> Vec<Line<'static>> {
+    let mut lines: Vec<_> = poll
+        .options
+        .iter()
+        .map(|option| {
+            let own = is_own(&option.voters, me);
+            let mark = Span::raw(if own { "[x] " } else { "[ ] " });
+            let mut spans = vec![
+                if own { mark.fg(ACCENT) } else { mark },
+                Span::raw(safe_text(&option.text)),
+                Span::raw(format!("  {}", option.voters.len())).bold(),
+            ];
+            if !option.voters.is_empty() {
+                spans.push(Span::raw(format!("  {}", names(&option.voters))).dim());
+            }
+            Line::from(spans)
+        })
+        .collect();
+    let summary = if poll.closed_at.is_some() {
+        lang.label(Label::PollClosed).to_owned()
+    } else {
+        let voters = poll.options.iter().flat_map(|option| &option.voters);
+        let people: HashSet<_> = voters.clone().map(|person| person.id).collect();
+        format!(
+            "{}: {} · {}: {}",
+            lang.label(Label::PollVotes),
+            voters.count(),
+            lang.label(Label::PollVoters),
+            people.len()
+        )
+    };
+    lines.push(Line::raw(summary).dim());
+    lines
+}
+
+fn is_own(voters: &[Person], me: Uuid) -> bool {
+    voters.iter().any(|person| person.id == me)
+}
+
+/// Returns the loaded polls, the newest first.
+fn polls_of(history: &History) -> impl Iterator<Item = (&Message, &Poll)> {
+    history
+        .messages
+        .iter()
+        .rev()
+        .filter_map(|message| Some((message, message.poll.as_ref()?)))
+}
+
+fn places_of(history: &History) -> Vec<Place> {
+    polls_of(history)
+        .flat_map(|(message, poll)| (0..poll.options.len()).map(|option| (message.id, option)))
+        .collect()
+}
+
+/// Finds the selected option, or the first one when it is gone.
+fn position(places: &[Place], selected: Option<Place>) -> Option<usize> {
+    places
+        .iter()
+        .position(|&place| Some(place) == selected)
+        .or_else(|| (!places.is_empty()).then_some(0))
+}
+
+/// Draws everything around the list and returns the place for it.
+fn draw(
+    frame: &mut Frame,
+    archived: bool,
+    problem: Option<Error>,
+    shortcuts: &Shortcuts,
+    lang: Language,
+) -> Rect {
+    let back = ("Esc", lang.label(Label::Back));
+    let mut entries = vec![("↑/↓".to_owned(), lang.label(Label::SelectShortcut))];
+    if !archived {
+        entries.push(("Enter".to_owned(), lang.label(Label::Vote)));
+    }
+    entries.push((
+        shortcuts.key(Shortcut::Older).to_string(),
+        lang.shortcut(Shortcut::Older),
+    ));
+    entries.push((back.0.to_owned(), back.1));
+    let help_lines = grid(&entries, back, frame.area());
+    let [heading, body, feedback, help] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(2),
+        Constraint::Length(help_lines.len() as u16 + 1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(
+        Paragraph::new(lang.label(Label::Polls)).style(Style::new().fg(Color::Cyan).bold()),
+        heading,
+    );
+    if let Some(error) = problem {
+        frame.render_widget(
+            Paragraph::new(lang.error(error))
+                .wrap(Wrap { trim: true })
+                .yellow(),
+            feedback,
+        );
+    }
+    draw_footer(frame, help, help_lines);
+    body
+}
+
+/// Draws the polls. `top` is the first shown line and follows the selection.
+fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    selected: Option<Place>,
+    me: Uuid,
+    top: &mut usize,
+    lang: Language,
+) {
+    let mut lines = Vec::new();
+    // The question stays with the first option.
+    let mut wanted = 0..0;
+    for (message, poll) in polls_of(history) {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        let question = lines.len();
+        lines.push(Line::from(vec![
+            Span::raw(safe_text(&message.body)).bold(),
+            Span::raw(format!("  {}", safe_text(&message.nickname))).dim(),
+        ]));
+        for (option, mut line) in poll_lines(poll, me, lang).into_iter().enumerate() {
+            let chosen = selected == Some((message.id, option));
+            line.spans
+                .insert(0, Span::raw(if chosen { "› " } else { "  " }));
+            if chosen {
+                wanted = if option == 0 { question } else { lines.len() }..lines.len() + 1;
+                line = line.bold();
+            }
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::raw(lang.label(Label::NoPolls)));
+    }
+    *top = (*top).min(wanted.start);
+    while *top + 1 < wanted.end
+        && rows_of(&lines[*top..wanted.end], area.width) > usize::from(area.height)
+    {
+        *top += 1;
+    }
+    frame.render_widget(
+        Paragraph::new(lines.split_off(*top)).wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+    use crate::api::PollOption;
+
+    const ME: Uuid = Uuid::from_u128(1);
+
+    fn poll(options: &[(&str, &[(u128, &str)])]) -> Poll {
+        Poll {
+            closed_at: None,
+            options: options
+                .iter()
+                .map(|(text, voters)| PollOption {
+                    text: (*text).into(),
+                    voters: voters
+                        .iter()
+                        .map(|&(id, nickname)| Person {
+                            id: Uuid::from_u128(id),
+                            nickname: nickname.into(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn message(sequence: i64, poll: Option<Poll>) -> Message {
+        Message {
+            id: Uuid::from_u128(sequence as u128),
+            sequence,
+            revision: sequence,
+            author_id: Uuid::nil(),
+            nickname: "Ada".into(),
+            body: format!("Question {sequence}?"),
+            created_at: None,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            poll,
+        }
+    }
+
+    fn history(messages: Vec<Message>) -> History {
+        let mut history = History::default();
+        history.messages = messages;
+        history
+    }
+
+    fn text(poll: &Poll) -> Vec<String> {
+        poll_lines(poll, ME, Language::Polish)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_poll_shows_its_votes_and_who_cast_them() {
+        let crowd = [(1, "Kuba"), (2, "Ola"), (3, "Jan"), (4, "Ewa")];
+        let mut shown = poll(&[
+            ("Da Grasso", &crowd),
+            ("W domu", &[(2, "Ola")]),
+            ("Bar", &[]),
+        ]);
+        assert_eq!(
+            text(&shown),
+            [
+                "[x] Da Grasso  4  Kuba, Ola, Jan +1",
+                "[ ] W domu  1  Ola",
+                "[ ] Bar  0",
+                "Głosy: 5 · Osoby: 4",
+            ]
+        );
+        shown.closed_at = Some("2026-12-30T10:00:00Z".into());
+        assert_eq!(text(&shown)[3], "Ankieta zamknięta");
+        assert_eq!(
+            text(&poll(&[("A", &[]), ("B", &[])])),
+            ["[ ] A  0", "[ ] B  0", "Głosy: 0 · Osoby: 0"]
+        );
+    }
+
+    #[test]
+    fn control_characters_of_other_people_do_not_reach_the_terminal() {
+        let shown = poll(&[("Bar\u{1b}[2J", &[(2, "O\u{202e}la\u{7}")])]);
+        assert_eq!(text(&shown)[0], "[ ] Bar[2J  1  Ola");
+    }
+
+    #[test]
+    fn enter_casts_a_vote_and_withdraws_an_own_one() {
+        let history = history(vec![message(
+            1,
+            Some(poll(&[("A", &[(1, "Me"), (2, "Ola")]), ("B", &[])])),
+        )]);
+        let mut votes = Votes::default();
+        let first = (Uuid::from_u128(1), 0);
+        let second = (Uuid::from_u128(1), 1);
+        let now = Instant::now();
+        assert_eq!(votes.press(&history, first, ME, false, now), Some(false));
+        assert_eq!(votes.press(&history, second, ME, false, now), Some(true));
+    }
+
+    #[test]
+    fn a_second_enter_waits_for_the_first() {
+        let voted = |voters| history(vec![message(1, Some(poll(&[("A", voters), ("B", &[])])))]);
+        let place = (Uuid::from_u128(1), 0);
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut votes = Votes::default();
+        assert_eq!(
+            votes.press(&voted(&[]), place, ME, false, start),
+            Some(true)
+        );
+        // A slow server has not answered yet.
+        assert_eq!(votes.press(&voted(&[]), place, ME, false, after(900)), None);
+        votes.answered(place);
+        // A fast server answers between two presses, and a held key repeats them.
+        let own = voted(&[(1, "Me")]);
+        for millis in [1300, 1700, 2100] {
+            assert_eq!(votes.press(&own, place, ME, false, after(millis)), None);
+        }
+        assert_eq!(
+            votes.press(&own, place, ME, false, after(2700)),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn closed_archived_and_missing_polls_send_nothing() {
+        let mut closed = poll(&[("A", &[]), ("B", &[])]);
+        closed.closed_at = Some("2026-12-30T10:00:00Z".into());
+        let history = history(vec![
+            message(1, Some(closed)),
+            message(2, Some(poll(&[("A", &[]), ("B", &[])]))),
+            message(3, None),
+        ]);
+        let mut votes = Votes::default();
+        for (sequence, option, archived) in [
+            (1, 0, false),
+            (2, 0, true),
+            (2, 2, false),
+            (3, 0, false),
+            (4, 0, false),
+        ] {
+            let place = (Uuid::from_u128(sequence), option);
+            let sent = votes.press(&history, place, ME, archived, Instant::now());
+            assert_eq!(sent, None, "{sequence} {option}");
+        }
+    }
+
+    #[test]
+    fn the_selection_passes_through_all_polls_and_survives_new_ones() {
+        let mut history = history(vec![
+            message(1, Some(poll(&[("A", &[]), ("B", &[])]))),
+            message(2, None),
+            message(3, Some(poll(&[("C", &[]), ("D", &[])]))),
+        ]);
+        let place = |sequence: u128, option| (Uuid::from_u128(sequence), option);
+        let places = places_of(&history);
+        assert_eq!(places, [place(3, 0), place(3, 1), place(1, 0), place(1, 1)]);
+        assert_eq!(position(&places, None), Some(0));
+        history
+            .messages
+            .push(message(4, Some(poll(&[("E", &[]), ("F", &[])]))));
+        assert_eq!(position(&places_of(&history), Some(place(1, 0))), Some(4));
+        history.messages.remove(0);
+        assert_eq!(position(&places_of(&history), Some(place(1, 0))), Some(0));
+        assert_eq!(position(&[], Some(place(1, 0))), None);
+    }
+
+    fn screen(history: &History, selected: Option<Place>, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_list(
+                    frame,
+                    frame.area(),
+                    history,
+                    selected,
+                    ME,
+                    &mut 0,
+                    Language::English,
+                )
+            })
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn a_long_option_keeps_its_count_visible() {
+        let long = "ż".repeat(80);
+        let history = history(vec![message(
+            1,
+            Some(poll(&[(&long, &[(2, "Ola")]), ("B", &[])])),
+        )]);
+        let screen = screen(&history, Some((Uuid::from_u128(1), 0)), 80, 24);
+        assert_eq!(screen.matches('ż').count(), 80, "{screen}");
+        assert!(screen.contains("1  Ola"), "{screen}");
+        assert!(screen.contains("› [ ] "), "{screen}");
+    }
+
+    #[test]
+    fn the_selected_option_stays_on_a_small_screen() {
+        let options: Vec<_> = (0..10).map(|index| format!("option {index}")).collect();
+        let options: Vec<(&str, &[(u128, &str)])> = options
+            .iter()
+            .map(|text| (text.as_str(), [].as_slice()))
+            .collect();
+        let history = history(
+            (1..=5)
+                .map(|sequence| message(sequence, Some(poll(&options))))
+                .collect(),
+        );
+        let mut top = 0;
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        for place in places_of(&history)
+            .into_iter()
+            .chain([(Uuid::from_u128(5), 0)])
+        {
+            terminal
+                .draw(|frame| {
+                    draw_list(
+                        frame,
+                        frame.area(),
+                        &history,
+                        Some(place),
+                        ME,
+                        &mut top,
+                        Language::English,
+                    )
+                })
+                .unwrap();
+            let screen = terminal.backend().to_string();
+            assert!(
+                screen.contains(&format!("› [ ] option {}", place.1)),
+                "{place:?}\n{screen}"
+            );
+        }
+        // The way back to the first option shows its question too.
+        assert!(terminal.backend().to_string().contains("Question 5?"));
+    }
+}

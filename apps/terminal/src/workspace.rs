@@ -1147,6 +1147,7 @@ mod tests {
                 created_at: None,
                 attachments: Vec::new(),
                 reactions: Vec::new(),
+                poll: None,
             },
             previous_revision: 9,
         };
@@ -1171,6 +1172,7 @@ mod tests {
             created_at: None,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            poll: None,
         };
         let mut timeline = History::default();
         timeline.load_first(Timeline {

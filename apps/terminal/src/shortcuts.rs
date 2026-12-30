@@ -21,6 +21,7 @@ pub(crate) enum Shortcut {
     Voice,
     Files,
     Search,
+    Polls,
     Refresh,
     Staff,
     Language,
@@ -29,7 +30,7 @@ pub(crate) enum Shortcut {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Focus,
         Self::Open,
         Self::ScrollUp,
@@ -40,6 +41,7 @@ impl Shortcut {
         Self::Voice,
         Self::Files,
         Self::Search,
+        Self::Polls,
         Self::Refresh,
         Self::Staff,
         Self::Language,
@@ -59,6 +61,7 @@ impl Shortcut {
             Self::Voice => Binding::Function(9),
             Self::Files => Binding::Function(10),
             Self::Search => Binding::Function(3),
+            Self::Polls => Binding::Function(12),
             Self::Refresh => Binding::Function(8),
             Self::Staff => Binding::ShiftF9,
             Self::Language => Binding::Function(1),
@@ -215,11 +218,11 @@ fn key(overrides: &BTreeMap<Shortcut, Binding>, action: Shortcut) -> Binding {
                 let voice = key(overrides, Shortcut::Voice);
                 free_key(overrides, action, &[voice])
             }
-            // The newest action gives way to all others, so their keys stay as they were.
-            Shortcut::Search => {
+            // A newer action gives way to all older ones, so their keys stay as they were.
+            Shortcut::Search | Shortcut::Polls => {
                 let others: Vec<_> = Shortcut::ALL
                     .into_iter()
-                    .filter(|&other| other != action)
+                    .filter(|&other| other != action && other != Shortcut::Polls)
                     .map(|other| key(overrides, other))
                     .collect();
                 free_key(overrides, action, &others)
@@ -315,12 +318,12 @@ mod tests {
         let path = directory.path().join("profile").join("shortcuts.json");
         let mut shortcuts = Shortcuts::at(Some(path.clone()));
         assert_eq!(
-            shortcuts.assign(Shortcut::Microphone, Binding::Function(12)),
+            shortcuts.assign(Shortcut::Microphone, Binding::Function(11)),
             Ok(())
         );
         let mut reloaded = Shortcuts::at(Some(path.clone()));
         let event = |number| KeyEvent::new(KeyCode::F(number), KeyModifiers::NONE);
-        assert_eq!(reloaded.action(event(12)), Some(Shortcut::Microphone));
+        assert_eq!(reloaded.action(event(11)), Some(Shortcut::Microphone));
         assert_eq!(reloaded.action(event(5)), None);
         reloaded.reset().unwrap();
         assert_eq!(
@@ -341,7 +344,7 @@ mod tests {
             Err(Problem::Unsupported)
         );
         assert_eq!(
-            shortcuts.assign(Shortcut::Microphone, Binding::Function(12)),
+            shortcuts.assign(Shortcut::Microphone, Binding::Function(11)),
             Err(Problem::Save)
         );
         assert_eq!(shortcuts.key(Shortcut::Microphone), Binding::Function(5));
@@ -385,6 +388,27 @@ mod tests {
                 let key = shortcuts.key(action);
                 assert_eq!(key, Binding::Function(number), "{contents} {action:?}");
             }
+        }
+    }
+
+    #[test]
+    fn older_preferences_get_a_free_key_for_polls() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shortcuts.json");
+        for (contents, key) in [
+            ("{}", Binding::Function(12)),
+            (r#"{"older":{"function":11}}"#, Binding::Function(12)),
+            (r#"{"microphone":{"function":12}}"#, Binding::Function(11)),
+            // The search already moved to F12, and it keeps that key.
+            (
+                r#"{"microphone":{"function":3},"refresh":{"function":9}}"#,
+                Binding::Alt('a'),
+            ),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            let shortcuts = Shortcuts::at(Some(path.clone()));
+            assert_eq!(shortcuts.startup_notice, None, "{contents}");
+            assert_eq!(shortcuts.key(Shortcut::Polls), key, "{contents}");
         }
     }
 
