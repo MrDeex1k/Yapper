@@ -67,3 +67,11 @@ swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,Co
 ```
 
 Add `--watch` to keep one guest connected and print each connection change. Pause or restart the disposable server meanwhile to check dead-connection detection and retries. Stop it with Ctrl+C.
+
+`CommunityFailures.swift` checks refused, lost, and late answers against its own stub, so it needs no server:
+
+```sh
+swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread,Attachments,LocalFiles,FileDrafts,FileTransfer,Reactions,Polls,Staff}.swift \
+  apps/apple/tests/CommunityFailures.swift -o .tmp/mac-community-failures
+.tmp/mac-community-failures
+```

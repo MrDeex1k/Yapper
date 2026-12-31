@@ -812,8 +812,14 @@ class MobileClient internal constructor(
     /** Unsent text of one channel. It stays in memory only. */
     fun draft(channelId: String): String = drafts[draftKey(channelId)].orEmpty()
 
+    private fun sendKey(channelId: String) = "send:${state.origin}:${state.membership?.participant?.id}:$channelId"
+
+    /** Clearing the text gives up a failed message, so the same text written again is a new one. */
     fun saveDraft(channelId: String, body: String) {
-        if (body.isEmpty()) drafts.remove(draftKey(channelId)) else drafts[draftKey(channelId)] = body
+        val key = draftKey(channelId)
+        // With files left, the rest of the message still waits.
+        if (body.isBlank() && !drafts[key].isNullOrBlank() && fileDrafts.of(key).isEmpty()) pendingSends.forget(sendKey(channelId))
+        if (body.isEmpty()) drafts.remove(key) else drafts[key] = body
     }
 
     private fun currentFiles(channel: Channel?): List<DraftFile> = channel?.let { fileDrafts.of(draftKey(it.id)) }.orEmpty()
@@ -957,26 +963,28 @@ class MobileClient internal constructor(
     /** Clears the channel's draft on success, unless it changed while the message was on its way. */
     fun send(body: String, completion: (Boolean) -> Unit) {
         if (state.sending || state.connectionProblem != null) return
+        val owner = session ?: return
         val current = history ?: return
         val channel = state.channel?.takeIf { it.id == current.channelId && !it.archived } ?: return
-        val participant = state.membership?.participant ?: return
         val draft = draftKey(channel.id)
-        val key = "send:${state.origin}:${participant.id}:${channel.id}"
+        val key = sendKey(channel.id)
         val trimmed = body.trim()
         val files = fileDrafts.of(draft)
         if (files.any { it.id == null }) return
         val ids = files.mapNotNull { it.id }
         if (canSend(trimmed, files) && (opened != null || state.targetSequence != null)) backToNewest()
         val target = history ?: return
-        perform({ copy(sending = it) }) {
+        perform({ copy(sending = it) }, valid = { session === owner }) {
             if (!canSend(trimmed, files)) throw ServerError("invalid_message")
             val id = pendingSends.prepare(key, trimmed, ids)
             val reply = request("/api/v1/channels/${channel.id}/messages", buildJsonObject {
                 put("body", trimmed)
                 put("requestId", id)
                 if (ids.isNotEmpty()) putJsonArray("attachments") { ids.forEach { add(it) } }
-            })
-            pendingSends.acknowledge(key)
+            }, authenticated = owner)
+            // The draft and its request ID stay, so sending it again later repeats this request.
+            if (session !== owner) return@perform
+            pendingSends.forget(key)
             if (drafts[draft]?.trim() == trimmed) drafts.remove(draft)
             fileDrafts.sent(draft, ids)
             showSent(reply, target)
@@ -1049,6 +1057,7 @@ class MobileClient internal constructor(
 
     /** Adds or withdraws the person's reaction. A repeated tap waits for the first one. */
     fun toggleReaction(message: Message, emoji: String) {
+        val owner = session ?: return
         val channel = state.channel?.takeIf { !it.archived } ?: return
         val self = state.membership?.participant?.id ?: return
         if (state.connectionProblem != null) return
@@ -1056,16 +1065,18 @@ class MobileClient internal constructor(
         if (!changingReactions.add(change)) return
         val current = state.messages?.find { it.id == message.id } ?: message
         val active = current.reactions.none { it.emoji == emoji && it.includes(self) }
-        perform({ this }) {
+        perform({ this }, valid = { session === owner }) {
             try {
                 request("/api/v1/channels/${channel.id}/messages/${message.id}/reactions", buildJsonObject {
                     put("emoji", emoji)
                     put("active", active)
-                })
+                }, authenticated = owner)
             } finally {
-                changingReactions.remove(change)
-                // A failure can mean that the shown message is out of date.
-                syncChat()
+                if (session === owner) {
+                    changingReactions.remove(change)
+                    // A failure can mean that the shown message is out of date.
+                    syncChat()
+                }
             }
         }
     }

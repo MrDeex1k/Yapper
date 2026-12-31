@@ -183,12 +183,13 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
         client.observe {
             val previous = state.membership?.participant
             val current = it.membership?.participant
-            val identityChanged = state.origin != it.origin || previous?.id != current?.id || previous?.role != current?.role
-            if (identityChanged) {
+            val personChanged = state.origin != it.origin || previous?.id != current?.id
+            if (personChanged || previous?.role != current?.role) {
                 closeStaffPanel()
                 accountDialog = null
             }
-            val chatChanged = identityChanged || state.channel?.id != it.channel?.id
+            // A new role keeps the chat, so an unsent poll or edit stays open.
+            val chatChanged = personChanged || state.channel?.id != it.channel?.id
             if (chatChanged) { searchOpen = false; closeMessageEdit(); closePollForm() }
             state = it
             if (chatChanged) {

@@ -69,3 +69,11 @@ These are single-session execution times for the SQL projection. They exclude tr
 - Editing or deleting a message reads only the fields that the server checks, without the votes of a poll.
 - `pnpm check:full` passed all seven parts with 193 Go tests and two expected skips. All 16 browser scenarios passed in Chromium, WebKit and Firefox. The 94 Web unit tests, 74 terminal tests, 80 GPUI tests in a Linux arm64 container, 74 shared Kotlin tests on the iOS simulator, the Android debug build and lint, the macOS and iOS builds, and the macOS smoke test against a real server passed.
 - The native apps were not driven by hand in this pass.
+
+## Third follow-up, 2026-12-31
+
+- On Android, iOS and macOS, a late answer to a reaction or an ordinary message of a session that has ended no longer changes the next session. Clearing the text after a failed send gives up that request, so the same text written again is a new message. Sending the unchanged draft again still repeats the request. Two new shared Kotlin tests failed against the previous client and pass now.
+- `CommunityFailures.swift` checks the macOS client against a stub: a refused vote repeated at once, late answers after a change of session, and a message written again. All three checks fail against the client from before the follow-ups and pass now.
+- On Android, a change of role keeps an unsent poll open. On a Pixel 9 emulator (Android 17), a question stayed in the form after the owner revoked and granted the moderator role, while the message menu lost the option to delete.
+- A terminal test checks that the shortcuts are listed in the order of their indexes. It failed with two entries swapped.
+- The 76 shared Kotlin tests on the Android host and the iOS simulator, 75 terminal tests, Clippy, the Android debug build and lint, the macOS and iOS builds, and the macOS smoke test against a real server passed. iOS and macOS were not driven by hand.

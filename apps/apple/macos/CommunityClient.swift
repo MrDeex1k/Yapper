@@ -824,7 +824,18 @@ final class CommunityClient {
     /// Unsent text of one channel. It stays in memory only.
     func draft(channelId: String) -> String { drafts[draftKey(channelId)] ?? "" }
 
-    func saveDraft(channelId: String, body: String) { drafts[draftKey(channelId)] = body.isEmpty ? nil : body }
+    private func pendingKey(_ channelId: String) -> String { "pending:\(state.origin):\(state.membership?.participant.id ?? ""):\(channelId)" }
+
+    /// Clearing the text gives up a failed message, so the same text written again is a new one.
+    func saveDraft(channelId: String, body: String) {
+        func blank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+        let key = draftKey(channelId)
+        // With files left, the rest of the message still waits.
+        if blank(body), !blank(drafts[key] ?? ""), fileDrafts.files(key).isEmpty {
+            store.saveSetting(key: pendingKey(channelId), value: "")
+        }
+        drafts[key] = body.isEmpty ? nil : body
+    }
 
     private func files(of channel: Channel?) -> [DraftFile] { channel.map { fileDrafts.files(draftKey($0.id)) } ?? [] }
 
@@ -934,17 +945,19 @@ final class CommunityClient {
 
     /// Clears the channel's draft on success, unless it changed while the message was on its way.
     func send(body: String, completion: @escaping (Bool) -> Void) {
-        guard !state.sending, let channel = state.channel,
-              let member = state.membership?.participant, !channel.archived, canSend(body, state.files), state.connectionProblem == nil else { return }
+        guard !state.sending, let owner = session, let channel = state.channel, !channel.archived, canSend(body, state.files), state.connectionProblem == nil else { return }
         backToNewest()
         guard let shown = history, shown.channelId == channel.id else { return }
         let draft = draftKey(channel.id)
         let files = state.files.compactMap(\.id)
-        let key = "pending:\(state.origin):\(member.id):\(channel.id)"
-        perform(\.sending) { [self] in
+        let key = pendingKey(channel.id)
+        perform(\.sending, while: { [self] in session?.id == owner.id }) { [self] in
             let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
             let id = requestID(key, for: [text] + files)
-            let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages", body: ["body": text, "requestId": id, "attachments": files])
+            let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages",
+                                          body: ["body": text, "requestId": id, "attachments": files], using: owner)
+            // The draft and its request ID stay, so sending it again later repeats this request.
+            guard session?.id == owner.id else { return }
             store.saveSetting(key: key, value: "")
             if drafts[draft]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[draft] = nil }
             fileDrafts.sent(draft, files)
@@ -1022,7 +1035,7 @@ final class CommunityClient {
 
     /// Adds or withdraws the person's reaction. A repeated click waits for the first one.
     func toggleReaction(message: Message, emoji: String) {
-        guard let channel = state.channel, !channel.archived, let member = state.membership?.participant,
+        guard let owner = session, let channel = state.channel, !channel.archived, let member = state.membership?.participant,
               state.connectionProblem == nil, changingReactions.insert([message.id, emoji]).inserted else { return }
         let current = state.messages?.first { $0.id == message.id } ?? message
         let active = !current.reactions.contains { $0.emoji == emoji && $0.includes(participantId: member.id) }
@@ -1030,9 +1043,10 @@ final class CommunityClient {
         Task {
             do {
                 try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/reactions",
-                                  body: ["emoji": emoji, "active": active])
+                                  body: ["emoji": emoji, "active": active], using: owner)
             } catch where Self.isCancellation(error) {
-            } catch { state.error = Self.code(error) }
+            } catch { if session?.id == owner.id { state.error = Self.code(error) } }
+            guard session?.id == owner.id else { return }
             changingReactions.remove([message.id, emoji])
             // A failure can mean that the shown message is out of date.
             syncChat()

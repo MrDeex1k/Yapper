@@ -1096,6 +1096,67 @@ class MobileClientTest {
     }
 
     @Test
+    fun lateAnswersToAReactionAndAMessageDoNotReachTheNextSession() = runTest {
+        val backend = Fixture()
+        val answers = mutableListOf<CompletableDeferred<Unit>>()
+        backend.intercept = { path ->
+            if ("/timeline?" in path) Reply("""{"messages":[$OPEN_POLL],"before":0,"revision":1}""")
+            else if (path.endsWith("/reactions") || path.endsWith("/messages")) {
+                CompletableDeferred<Unit>().also { answers += it }.await()
+                throw ServerError("rate_limited", 429)
+            } else null
+        }
+        val store = guest()
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.toggleReaction(client.state.messages!!.single(), "👍")
+            client.send("Hello") { error("The message was refused") }
+            runCurrent()
+            client.signOut()
+            runCurrent()
+            store.saveSecret("guest:$ORIGIN", "guest-session")
+            client.connect(ORIGIN)
+            runCurrent()
+            client.toggleReaction(client.state.messages!!.single(), "👍")
+            client.send("Hello") { error("The message was refused") }
+            runCurrent()
+            assertEquals(4, answers.size)
+            answers.take(2).forEach { it.complete(Unit) }
+            runCurrent()
+            assertNull(client.state.error)
+            assertTrue(client.state.sending, "the new message is still on its way")
+            client.toggleReaction(client.state.messages!!.single(), "👍")
+            runCurrent()
+            assertEquals(4, answers.size, "the new reaction is still on its way")
+            answers.drop(2).forEach { it.complete(Unit) }
+            runCurrent()
+            assertEquals("rate_limited", client.state.error)
+            assertFalse(client.state.sending)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun theSameTextWrittenAgainAfterAFailedSendIsANewMessage() = runTest {
+        val backend = Fixture()
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.saveDraft("general", "ok")
+            client.send("ok") { error("The first response should be lost") }
+            runCurrent()
+            client.saveDraft("general", "")
+            client.saveDraft("general", "ok")
+            client.send("ok") { }
+            runCurrent()
+            assertEquals(2, backend.sends.size)
+            assertNotEquals(backend.sends[0], backend.sends[1])
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun theSamePollKeepsItsRequestAfterALostAnswer() = runTest {
         val backend = Fixture()
         val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }

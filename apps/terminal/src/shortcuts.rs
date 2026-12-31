@@ -322,6 +322,13 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
+    fn actions_are_listed_in_the_order_of_their_indexes() {
+        for (index, action) in Shortcut::ALL.into_iter().enumerate() {
+            assert_eq!(action as usize, index, "{action:?}");
+        }
+    }
+
+    #[test]
     fn rebound_key_survives_reload_and_reset() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("profile").join("shortcuts.json");
