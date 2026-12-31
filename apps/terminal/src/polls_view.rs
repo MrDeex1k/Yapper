@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     time::{Duration, Instant},
 };
@@ -20,6 +20,7 @@ use crate::{
     api::{Error, Message, Person, Poll, Session},
     app::{ACCENT, names, rows_of},
     copy::{Label, Language},
+    events::Link,
     field::safe_text,
     read_event,
     shortcut_view::{draw_footer, grid},
@@ -41,6 +42,8 @@ type Place = (Uuid, usize);
 struct Votes {
     running: HashSet<Place>,
     last: Option<(Place, Instant)>,
+    /// Votes accepted by the server whose message revision has not been refreshed yet.
+    synced: HashMap<Place, (bool, i64)>,
 }
 
 /// The option that the next vote goes to.
@@ -79,7 +82,8 @@ impl Selection {
 }
 
 impl Votes {
-    /// Returns whether to cast or withdraw the vote, or `None` when the press sends nothing.
+    /// Returns whether to cast or withdraw the vote and the message revision, or `None` when
+    /// the press sends nothing.
     fn press(
         &mut self,
         history: &History,
@@ -87,9 +91,9 @@ impl Votes {
         me: Uuid,
         archived: bool,
         now: Instant,
-    ) -> Option<bool> {
+    ) -> Option<(bool, i64)> {
         let (id, option) = place;
-        let poll = polls_of(history).find(|(message, _)| message.id == id)?.1;
+        let (message, poll) = polls_of(history).find(|(message, _)| message.id == id)?;
         let option = poll.options.get(option)?;
         let repeated = self.last.is_some_and(|(last, at)| {
             last == place && now.saturating_duration_since(at) < REPEAT_TIME
@@ -98,11 +102,20 @@ impl Votes {
         if archived || poll.closed_at.is_some() || repeated || !self.running.insert(place) {
             return None;
         }
-        Some(!is_own(&option.voters, me))
+        let own = match self.synced.get(&place) {
+            Some(&(active, revision)) if revision == message.revision => active,
+            _ => is_own(&option.voters, me),
+        };
+        Some((!own, message.revision))
     }
 
-    fn answered(&mut self, place: Place) {
+    fn answered(&mut self, place: Place, revision: i64, active: bool, ok: bool) {
         self.running.remove(&place);
+        if ok {
+            self.synced.insert(place, (active, revision));
+        } else if self.last.is_some_and(|(last, _)| last == place) {
+            self.last = None;
+        }
     }
 }
 
@@ -119,11 +132,14 @@ pub(crate) async fn browse(
     let mut selection = Selection::default();
     let mut scroll = Scroll::default();
     let mut votes = Votes::default();
-    let mut requests = JoinSet::new();
+    let mut requests: JoinSet<(Place, i64, bool, Result<(), Error>)> = JoinSet::new();
     let mut problem = None;
     let mut open = true;
     let result = loop {
         let snapshot = work.snapshot.borrow_and_update().clone();
+        if matches!(snapshot.link, Link::Removed(_)) {
+            break Ok(true);
+        }
         let me = snapshot.membership.participant.id;
         let channel = snapshot.membership.channels.iter().find(|channel| {
             work.selected == Some(channel.id) && snapshot.history.channel == Some(channel.id)
@@ -152,20 +168,39 @@ pub(crate) async fn browse(
                 continue;
             }
             Some(answer) = requests.join_next() => {
-                if let Ok((place, result)) = answer {
-                    votes.answered(place);
-                    if let Err(err) = result {
-                        problem = Some(err);
+                if let Ok((place, revision, active, result)) = answer {
+                    votes.answered(place, revision, active, result.is_ok());
+                    match result {
+                        Ok(()) if snapshot.link != Link::Online => {
+                            let _ = work.actions.send(Action::RefreshChat);
+                        }
+                        Ok(()) => {}
+                        Err(err) => {
+                            problem = Some(err);
+                            let action = if matches!(err, Error::Archived) {
+                                Action::Refresh
+                            } else {
+                                Action::RefreshChat
+                            };
+                            let _ = work.actions.send(action);
+                        }
                     }
                 }
-                // Without a live connection, or after a refusal, the shown votes are out of date.
-                let _ = work.actions.send(Action::RefreshChat);
                 continue;
             }
         };
         let key = match event {
             None => break Ok(false),
             Some(Event::Key(key)) => key,
+            Some(Event::FocusGained) => {
+                work.focused.send_replace(true);
+                work.wake.notify_one();
+                continue;
+            }
+            Some(Event::FocusLost) => {
+                work.focused.send_replace(false);
+                continue;
+            }
             Some(_) => continue,
         };
         match key.code {
@@ -173,22 +208,30 @@ pub(crate) async fn browse(
             KeyCode::Up | KeyCode::Down => {
                 selection.step(&places, key.code == KeyCode::Down);
                 scroll.offset = 0;
+                problem = None;
             }
             KeyCode::Enter => {
                 if let Some(channel) = channel
                     && let Some(place) = selected
-                    && let Some(active) = votes.press(history, place, me, archived, Instant::now())
+                    && let Some((active, revision)) =
+                        votes.press(history, place, me, archived, Instant::now())
                 {
                     problem = None;
                     let session = session.clone();
                     let channel = channel.id;
                     requests.spawn(async move {
                         let (message, option) = place;
-                        (place, session.vote(channel, message, option, active).await)
+                        (
+                            place,
+                            revision,
+                            active,
+                            session.vote(channel, message, option, active).await,
+                        )
                     });
                 }
             }
             _ => match shortcuts.action(key) {
+                Some(Shortcut::Quit) => break Ok(false),
                 Some(Shortcut::Polls) => break Ok(true),
                 Some(Shortcut::ScrollUp) => {
                     scroll.offset = scroll.offset.saturating_sub(SCROLL_ROWS)
@@ -245,8 +288,13 @@ fn results(poll: &Poll, me: Uuid, lang: Language, full: bool) -> Vec<Line<'stati
         .collect();
     let mut summary = {
         let votes: usize = poll.options.iter().map(|option| option.voters.len()).sum();
-        let people = if votes == 0 {
-            0
+        let active_options = poll
+            .options
+            .iter()
+            .filter(|option| !option.voters.is_empty())
+            .count();
+        let people = if active_options <= 1 {
+            votes
         } else {
             let mut ids = HashSet::with_capacity(votes);
             for option in &poll.options {
@@ -387,13 +435,13 @@ fn draw_list(
         lines.push(Line::raw(lang.label(Label::NoPolls)));
     }
     let height = usize::from(area.height);
-    let last = wanted.end.saturating_sub(1);
+    let block_start = wanted.start;
     // Keep the totals reachable below the last option of a poll.
     let end = wanted.end + usize::from(show_totals);
-    // Measure each wrapped line once, starting at the selection and working upward.
-    let earliest = scroll.top.min(wanted.start);
-    scroll.top = last;
-    let mut rows = rows_of(&lines[last..end], area.width);
+    // Measure each wrapped line once, starting at the selection (and its question) and working upward.
+    let earliest = scroll.top.min(block_start);
+    scroll.top = block_start;
+    let mut rows = rows_of(&lines[block_start..end], area.width);
     let overflow = rows.saturating_sub(height);
     while scroll.top > earliest && rows < height {
         rows += rows_of(&lines[scroll.top - 1..scroll.top], area.width);
@@ -515,8 +563,14 @@ mod tests {
         let first = (Uuid::from_u128(1), 0);
         let second = (Uuid::from_u128(1), 1);
         let now = Instant::now();
-        assert_eq!(votes.press(&history, first, ME, false, now), Some(false));
-        assert_eq!(votes.press(&history, second, ME, false, now), Some(true));
+        assert_eq!(
+            votes.press(&history, first, ME, false, now),
+            Some((false, 1))
+        );
+        assert_eq!(
+            votes.press(&history, second, ME, false, now),
+            Some((true, 1))
+        );
     }
 
     #[test]
@@ -528,11 +582,11 @@ mod tests {
         let mut votes = Votes::default();
         assert_eq!(
             votes.press(&voted(&[]), place, ME, false, start),
-            Some(true)
+            Some((true, 1))
         );
         // A slow server has not answered yet.
         assert_eq!(votes.press(&voted(&[]), place, ME, false, after(900)), None);
-        votes.answered(place);
+        votes.answered(place, 1, true, true);
         // A fast server answers between two presses, and a held key repeats them.
         let own = voted(&[(1, "Me")]);
         for millis in [1300, 1700, 2100] {
@@ -540,7 +594,30 @@ mod tests {
         }
         assert_eq!(
             votes.press(&own, place, ME, false, after(2700)),
-            Some(false)
+            Some((false, 1))
+        );
+    }
+
+    #[test]
+    fn a_failed_vote_can_be_retried_at_once_and_stale_history_still_toggles() {
+        let stale = history(vec![message(1, Some(poll(&[("A", &[]), ("B", &[])])))]);
+        let place = (Uuid::from_u128(1), 0);
+        let start = Instant::now();
+        let mut votes = Votes::default();
+        assert_eq!(
+            votes.press(&stale, place, ME, false, start),
+            Some((true, 1))
+        );
+        votes.answered(place, 1, true, false);
+        assert_eq!(
+            votes.press(&stale, place, ME, false, start + Duration::from_millis(100)),
+            Some((true, 1))
+        );
+        votes.answered(place, 1, true, true);
+        // Even before history refreshes, pressing after REPEAT_TIME withdraws instead of repeating.
+        assert_eq!(
+            votes.press(&stale, place, ME, false, start + Duration::from_millis(700)),
+            Some((false, 1))
         );
     }
 
@@ -668,6 +745,22 @@ mod tests {
             .unwrap();
         assert!(scroll.offset > 0);
         assert!(terminal.backend().to_string().contains("Last"));
+        // Scrolling back up reaches the question of the first option.
+        scroll.offset = 0;
+        terminal
+            .draw(|frame| {
+                draw_list(
+                    frame,
+                    frame.area(),
+                    &history,
+                    Some((ME, 0)),
+                    ME,
+                    &mut scroll,
+                    Language::English,
+                )
+            })
+            .unwrap();
+        assert!(terminal.backend().to_string().contains("Question 1?"));
     }
 
     #[test]

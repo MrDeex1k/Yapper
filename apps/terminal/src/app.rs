@@ -132,7 +132,7 @@ async fn interact(
                             return Ok(false);
                         }
                     }
-                    Some(Shortcut::Polls) => {
+                    Some(Shortcut::Polls) if !matches!(snapshot.link, Link::Removed(_)) => {
                         if !polls_view::browse(terminal, input, language, shortcuts, session, work)
                             .await?
                         {
