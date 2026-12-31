@@ -26,29 +26,43 @@ export function MessagePoll({
   const t = messages[locale];
   const sending = useRef(new Set<number>());
   const last = useRef<{ option: number; at: number } | null>(null);
+  const synced = useRef(new Map<number, { active: boolean; revision: number }>());
   const fieldset = useRef<HTMLFieldSetElement>(null);
+  const focusOwned = useRef(false);
   const previousVotes = useRef(0);
   const [error, setError] = useState<unknown>(null);
   const { poll } = message;
   const { votes, people } = poll ? pollTotals(poll) : { votes: 0, people: 0 };
+  const canVote = Boolean(poll && !poll.closedAt && !readOnly);
+  const previousCanVote = useRef(canVote);
   useLayoutEffect(() => {
-    // Withdrawing the last vote unmounts the voters popover trigger; keep focus in the row.
-    if (previousVotes.current > 0 && votes === 0 && document.activeElement === document.body) {
-      fieldset.current?.closest<HTMLElement>("article")?.focus();
+    // Withdrawing the last vote or locking the poll unmounts the focused control; keep focus in the row.
+    const lostVotes = previousVotes.current > 0 && votes === 0;
+    const lostControls = previousCanVote.current && !canVote;
+    if (
+      (lostVotes || lostControls) &&
+      focusOwned.current &&
+      document.activeElement === document.body
+    ) {
+      focusOwned.current = false;
+      fieldset.current?.closest<HTMLElement>("article")?.focus({ preventScroll: true });
     }
     previousVotes.current = votes;
-  }, [votes]);
+    previousCanVote.current = canVote;
+  }, [votes, canVote]);
   if (!poll) return null;
-  const canVote = !poll.closedAt && !readOnly;
-  async function vote(option: number, active: boolean, at: number) {
+  async function vote(option: number, own: boolean, at: number) {
     // The second click would repeat the first one, because the message is still the old one.
     if (sending.current.has(option)) return;
     if (last.current?.option === option && at - last.current.at < doubleClickTime) return;
+    const pending = synced.current.get(option);
+    const active = !(pending && pending.revision === message.revision ? pending.active : own);
     last.current = { option, at };
     sending.current.add(option);
     setError(null);
     try {
       await api.setVote(message.channelId, message.id, { option, active });
+      synced.current.set(option, { active, revision: message.revision });
     } catch (e) {
       // Nothing was saved, so the next click is not a repeat.
       if (last.current?.option === option) last.current = null;
@@ -59,7 +73,20 @@ export function MessagePoll({
     }
   }
   return (
-    <fieldset ref={fieldset} className="message-poll" aria-label={message.body} aria-live="off">
+    <fieldset
+      ref={fieldset}
+      className="message-poll"
+      aria-label={message.body}
+      aria-live="off"
+      onFocusCapture={() => {
+        focusOwned.current = true;
+      }}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          focusOwned.current = false;
+        }
+      }}
+    >
       {poll.closedAt ? (
         <p className="poll-note">{t.pollClosed}</p>
       ) : (
@@ -85,7 +112,7 @@ export function MessagePoll({
                     aria-label={`${text}, ${t.pollVotes}: ${voters.length}`}
                     checked={own}
                     disabled={disabled}
-                    onChange={(event) => void vote(index, !own, event.timeStamp)}
+                    onChange={(event) => void vote(index, own, event.timeStamp)}
                   />
                   {result}
                 </label>
@@ -110,7 +137,15 @@ export function MessagePoll({
         <span>
           {t.pollVotes}: {votes} · {t.pollVoters}: {people}
         </span>
-        {votes > 0 && <PollVotes poll={poll} locale={locale} />}
+        {votes > 0 && (
+          <PollVotes
+            poll={poll}
+            locale={locale}
+            onFocusInside={() => {
+              focusOwned.current = true;
+            }}
+          />
+        )}
       </footer>
       {error !== null && (
         <p className="error-message" role="alert">
@@ -121,7 +156,15 @@ export function MessagePoll({
   );
 }
 
-function PollVotes({ poll, locale }: { poll: Poll; locale: Locale }) {
+function PollVotes({
+  poll,
+  locale,
+  onFocusInside,
+}: {
+  poll: Poll;
+  locale: Locale;
+  onFocusInside: () => void;
+}) {
   const t = messages[locale];
   return (
     <Popover.Root>
@@ -134,7 +177,11 @@ function PollVotes({ poll, locale }: { poll: Poll; locale: Locale }) {
           collisionPadding={8}
           className="catalog-menu-position"
         >
-          <Popover.Popup className="catalog-menu poll-voters" aria-label={t.pollVotes}>
+          <Popover.Popup
+            className="catalog-menu poll-voters"
+            aria-label={t.pollVotes}
+            onFocusCapture={onFocusInside}
+          >
             <ul>
               {poll.options
                 .filter((option) => option.voters.length > 0)

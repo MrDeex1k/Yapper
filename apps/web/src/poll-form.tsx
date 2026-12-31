@@ -47,7 +47,25 @@ export function PollForm(props: Props) {
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="search-backdrop" />
-        <Dialog.Popup className="poll-dialog" initialFocus={question}>
+        <Dialog.Popup
+          className="poll-dialog"
+          initialFocus={question}
+          finalFocus={
+            props.archived
+              ? () => {
+                  const region = document.querySelector<HTMLElement>(
+                    '[role="region"][tabindex], main [tabindex="-1"], main',
+                  );
+                  if (region) {
+                    if (!region.hasAttribute("tabindex")) region.tabIndex = -1;
+                    region.focus({ preventScroll: true });
+                    return false;
+                  }
+                  return true;
+                }
+              : undefined
+          }
+        >
           <Dialog.Title>{t.createPoll}</Dialog.Title>
           <Fields
             {...props}

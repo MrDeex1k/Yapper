@@ -463,3 +463,27 @@ test("poll limits count code points and normalize Unicode line separators", asyn
   await type(optionLabel(2), "a b c");
   expect(document.body.textContent).toContain(t.pollDuplicate);
 });
+
+test("withdrawing the last vote does not steal focus from an idle document", async () => {
+  const render = (voters: string[]) =>
+    act(async () =>
+      root.render(
+        createElement(
+          "article",
+          { tabIndex: -1 },
+          createElement(MessagePoll, {
+            message: poll([voters, []]),
+            self: "me",
+            locale: "en",
+            readOnly: false,
+            disabled: false,
+            onChanged: () => {},
+          }),
+        ),
+      ),
+    );
+  await render(["other"]);
+  expect(document.activeElement).toBe(document.body);
+  await render([]);
+  expect(document.activeElement).toBe(document.body);
+});

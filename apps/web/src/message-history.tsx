@@ -759,6 +759,9 @@ function MessageActionForm({
           </Button>
         </>
       )}
+      {action.kind === "close" && (archived || pollClosed) && (
+        <output>{archived ? t.archivedNotice : t.pollClosed}</output>
+      )}
       <div className="panel-actions">
         <Button
           type="submit"
