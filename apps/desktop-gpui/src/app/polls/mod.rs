@@ -22,7 +22,7 @@ use gpui_component::{
     popover::Popover,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -51,6 +51,8 @@ type Choice = (String, usize);
 pub(super) struct Votes {
     pending: HashSet<Choice>,
     last: Option<(Choice, Instant)>,
+    /// Votes accepted by the server whose message revision has not been refreshed yet.
+    synced: HashMap<Choice, (VoteChange, i64)>,
 }
 
 impl Votes {
@@ -66,8 +68,19 @@ impl Votes {
         true
     }
 
-    pub(super) fn finish(&mut self, choice: &Choice) {
+    pub(super) fn synced_change(&self, choice: &Choice, revision: i64) -> Option<VoteChange> {
+        self.synced
+            .get(choice)
+            .and_then(|&(change, rev)| (rev == revision).then_some(change))
+    }
+
+    pub(super) fn finish(&mut self, choice: &Choice, revision: i64, change: VoteChange, ok: bool) {
         self.pending.remove(choice);
+        if ok {
+            self.synced.insert(choice.clone(), (change, revision));
+        } else if self.last.as_ref().is_some_and(|(last, _)| last == choice) {
+            self.last = None;
+        }
     }
 }
 

@@ -75,7 +75,7 @@ impl Yapper {
             .map_or(0, |index| index + 1);
         if let Some(option) = form.options.get(next) {
             window.focus(&option.focus_handle(cx), cx);
-        } else if !field.read(cx).value().trim().is_empty() {
+        } else if normalized_len(&field.read(cx).value()) > 0 {
             self.add_poll_option(window, cx);
         }
     }
@@ -121,7 +121,7 @@ impl Yapper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // A dialog opened above the form handles its own keys.
+        // A dialog or popup menu opened above the form handles its own Escape.
         let closes = event.keystroke.key == "escape"
             && !self.channels_open
             && self.roles.is_none()
@@ -130,7 +130,8 @@ impl Yapper {
             && self
                 .chat
                 .as_ref()
-                .is_some_and(|chat| chat.poll_form.is_some());
+                .and_then(|chat| chat.poll_form.as_ref())
+                .is_some_and(|form| form.focus.contains_focused(window, cx));
         if closes {
             self.close_poll_form(window, cx);
         }
@@ -206,7 +207,13 @@ impl Yapper {
         if is_current {
             self.target_pending = false;
             self.highlight_target = false;
-            window.focus(&self.workspace_focus, cx);
+            if self.roles.is_none()
+                && !self.channels_open
+                && !window.has_active_dialog(cx)
+                && !window.has_active_sheet(cx)
+            {
+                window.focus(&self.workspace_focus, cx);
+            }
             self.install_history_scroll(cx);
             self.note_read(cx);
             if !(shown && self.events_connected) {
@@ -226,7 +233,11 @@ impl Yapper {
     ) -> impl IntoElement + use<> {
         let copy = self.language.copy();
         let question = form.question.read(cx).value();
-        let options = form.option_texts(cx);
+        let options: Vec<_> = form
+            .options
+            .iter()
+            .map(|option| option.read(cx).value())
+            .collect();
         let checked = check(&question, &options);
         let ready = !archived && !form.sending && checked.contents.is_some();
         div()
@@ -265,11 +276,18 @@ impl Yapper {
                                 cx,
                                 copy,
                             ))
-                            .children(excess(&question, MAX_QUESTION_LENGTH)),
+                            .children(excess(checked.question_len, MAX_QUESTION_LENGTH)),
                     )
                     .child(div().flex().flex_col().gap(px(8.)).children(
                         form.options.iter().enumerate().map(|(index, option)| {
-                            self.poll_form_option(form, index, option, window, cx)
+                            self.poll_form_option(
+                                form,
+                                index,
+                                option,
+                                checked.option_lens[index],
+                                window,
+                                cx,
+                            )
                         }),
                     ))
                     .when(form.options.len() < MAX_OPTIONS, |panel| {
@@ -328,13 +346,13 @@ impl Yapper {
         form: &PollForm,
         index: usize,
         option: &Entity<InputState>,
+        length: usize,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let copy = self.language.copy();
         let state = option.read(cx);
         let focused = state.focus_handle(cx).is_focused(window);
-        let text = state.value();
         let menu_state = option.clone();
         let number = index + 1;
         div()
@@ -370,7 +388,7 @@ impl Yapper {
                             })
                             .disabled(form.sending),
                     )
-                    .children(excess(&text, MAX_OPTION_LENGTH).map(|count| count.pr(px(12.)))),
+                    .children(excess(length, MAX_OPTION_LENGTH).map(|count| count.pr(px(12.)))),
             )
             .when(form.options.len() > MIN_OPTIONS, |row| {
                 row.child(
@@ -392,8 +410,7 @@ impl Yapper {
 }
 
 /// Shows by how much a text is over its limit, which keeps the poll from being sent.
-fn excess(text: &str, limit: usize) -> Option<Div> {
-    let count = normalized_len(text);
+fn excess(count: usize, limit: usize) -> Option<Div> {
     (count > limit).then(|| {
         div()
             .flex_none()

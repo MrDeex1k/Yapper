@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 pub(super) const MIN_OPTIONS: usize = 2;
 pub(super) const MAX_OPTIONS: usize = 10;
@@ -13,21 +13,31 @@ pub(super) struct Contents {
 }
 
 /// Pasted tabs and line breaks become spaces, because the server accepts only plain lines.
-fn line(text: &str) -> String {
-    text.replace("\r\n", " ")
-        .replace(
-            |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
-            " ",
-        )
-        .trim()
-        .to_owned()
-}
-
-fn filled(options: &[String]) -> impl Iterator<Item = String> {
-    options
-        .iter()
-        .map(|option| line(option))
-        .filter(|option| !option.is_empty())
+fn line(text: &str) -> Cow<'_, str> {
+    if !text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Cow::Borrowed(text.trim());
+    }
+    let mut normalized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() == Some(&'\n') {
+            chars.next();
+            normalized.push(' ');
+        } else if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            normalized.push(' ');
+        } else {
+            normalized.push(c);
+        }
+    }
+    let trimmed = normalized.trim();
+    if trimmed.len() == normalized.len() {
+        Cow::Owned(normalized)
+    } else {
+        Cow::Owned(trimmed.to_owned())
+    }
 }
 
 fn has_duplicate(filled: &[String]) -> bool {
@@ -44,31 +54,47 @@ pub(super) fn normalized_len(text: &str) -> usize {
 pub(super) struct Check {
     pub(super) contents: Option<Contents>,
     pub(super) duplicate: bool,
+    pub(super) question_len: usize,
+    pub(super) option_lens: Vec<usize>,
 }
 
 /// Normalizes and validates the form in a single pass.
-pub(super) fn check(question: &str, options: &[String]) -> Check {
+pub(super) fn check<S: AsRef<str>>(question: &str, options: &[S]) -> Check {
     let question = line(question);
-    let filled: Vec<String> = filled(options).collect();
+    let question_len = question.chars().count();
+    let mut option_lens = Vec::with_capacity(options.len());
+    let mut filled = Vec::with_capacity(options.len());
+    let mut option_too_long = false;
+    for option in options {
+        let normalized = line(option.as_ref());
+        let len = normalized.chars().count();
+        option_lens.push(len);
+        if len > MAX_OPTION_LENGTH {
+            option_too_long = true;
+        }
+        if len > 0 {
+            filled.push(normalized.into_owned());
+        }
+    }
     let duplicate = has_duplicate(&filled);
-    let complete = !question.is_empty()
-        && question.chars().count() <= MAX_QUESTION_LENGTH
+    let complete = question_len > 0
+        && question_len <= MAX_QUESTION_LENGTH
         && (MIN_OPTIONS..=MAX_OPTIONS).contains(&filled.len())
-        && !filled
-            .iter()
-            .any(|option| option.chars().count() > MAX_OPTION_LENGTH)
+        && !option_too_long
         && !duplicate;
     Check {
-        contents: complete.then_some(Contents {
-            question,
+        contents: complete.then(|| Contents {
+            question: question.into_owned(),
             options: filled,
         }),
         duplicate,
+        question_len,
+        option_lens,
     }
 }
 
 /// Returns the poll of the form when it can be sent.
-pub(super) fn contents(question: &str, options: &[String]) -> Option<Contents> {
+pub(super) fn contents<S: AsRef<str>>(question: &str, options: &[S]) -> Option<Contents> {
     check(question, options).contents
 }
 

@@ -4,7 +4,7 @@ use super::{
     polls::{self, PollForm, Votes},
     reactions::{self, ReactionPicker},
 };
-use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
+use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline, VoteChange};
 use gpui::{
     Context, FollowMode, ListAlignment, ListOffset, ListScrollEvent, ListState,
     Window as AppWindow, px,
@@ -597,6 +597,9 @@ impl Yapper {
         self.highlight_target = false;
         window.focus(&self.workspace_focus, cx);
         if self.chat.as_ref().is_some_and(|chat| chat.channel_id == id) {
+            if let Some(form) = self.chat.as_ref().and_then(|chat| chat.poll_form.as_ref()) {
+                window.focus(&form.first_field(cx), cx);
+            }
             self.back_to_newest(cx);
             return;
         }
@@ -612,6 +615,9 @@ impl Yapper {
             self.message_input.update(cx, |input, cx| {
                 input.set_value(chat.draft.clone(), window, cx);
             });
+            if let Some(form) = &chat.poll_form {
+                window.focus(&form.first_field(cx), cx);
+            }
         }
     }
 
@@ -1034,7 +1040,7 @@ impl Yapper {
         Self::track_chat_change(
             chat,
             request,
-            move |chat| {
+            move |chat, _| {
                 chat.changing_reactions.remove(&key);
             },
             cx,
@@ -1047,17 +1053,25 @@ impl Yapper {
             return;
         };
         let own_id = &admission.membership.participant.id;
-        let Some(change) = chat
+        let key = (message_id.to_owned(), option);
+        let Some((change, revision)) = chat
             .messages
             .iter()
             .flatten()
             .find(|message| message.id == message_id)
-            .and_then(|message| message.poll.as_ref())
-            .and_then(|poll| polls::next_vote(poll, option, own_id))
+            .and_then(|message| {
+                let poll = message.poll.as_ref()?;
+                let base = polls::next_vote(poll, option, own_id)?;
+                let change = match chat.votes.synced_change(&key, message.revision) {
+                    Some(VoteChange::Cast) => VoteChange::Withdraw,
+                    Some(VoteChange::Withdraw) => VoteChange::Cast,
+                    None => base,
+                };
+                Some((change, message.revision))
+            })
         else {
             return;
         };
-        let key = (message_id.to_owned(), option);
         if !chat.votes.begin(key.clone(), Instant::now()) {
             return;
         }
@@ -1072,8 +1086,8 @@ impl Yapper {
         Self::track_chat_change(
             chat,
             request,
-            move |chat| {
-                chat.votes.finish(&key);
+            move |chat, ok| {
+                chat.votes.finish(&key, revision, change, ok);
             },
             cx,
         );
@@ -1100,23 +1114,24 @@ impl Yapper {
         request: JoinHandle<Result<(), Failure>>,
         cx: &mut Context<Self>,
     ) {
-        Self::track_chat_change(chat, request, |_| {}, cx);
+        Self::track_chat_change(chat, request, |_, _| {}, cx);
     }
 
     /// Reports the result of a request in its channel, after `finish` has ended the waiting there.
     fn track_chat_change(
         chat: &Chat,
         request: JoinHandle<Result<(), Failure>>,
-        finish: impl FnOnce(&mut Chat) + 'static,
+        finish: impl FnOnce(&mut Chat, bool) + 'static,
         cx: &mut Context<Self>,
     ) {
         let channel_id = chat.channel_id.clone();
         let generation = chat.generation;
         cx.spawn(async move |this, cx| {
             let result = request.await.unwrap_or(Err(Failure::Network));
+            let ok = result.is_ok();
             let _ = this.update(cx, |app, cx| {
                 if let Some(chat) = app.chat_mut(generation) {
-                    finish(chat);
+                    finish(chat, ok);
                 }
                 if record_chat_action_result(
                     app.chat.as_mut(),

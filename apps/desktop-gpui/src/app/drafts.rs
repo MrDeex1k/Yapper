@@ -152,7 +152,14 @@ impl Yapper {
     }
 
     pub(super) fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_ref().filter(|chat| chat.edit.is_none()) {
+        if self.search.open {
+            return;
+        }
+        if let Some(chat) = self
+            .chat
+            .as_ref()
+            .filter(|chat| chat.edit.is_none() && chat.poll_form.is_none())
+        {
             self.add_paths(chat.generation, paths.paths().to_vec(), cx);
         }
     }

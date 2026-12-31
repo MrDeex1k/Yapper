@@ -129,12 +129,18 @@ impl Yapper {
             .min_w(px(0.))
             .flex()
             .flex_col()
-            .when(!channel.archived && chat.edit.is_none(), |view| {
-                view.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(HOVER)))
-                    .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
-                        app.drop_files(paths, cx);
-                    }))
-            })
+            .when(
+                !channel.archived
+                    && chat.edit.is_none()
+                    && chat.poll_form.is_none()
+                    && !self.search.open,
+                |view| {
+                    view.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(HOVER)))
+                        .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
+                            app.drop_files(paths, cx);
+                        }))
+                },
+            )
             .child(
                 div()
                     .id("message-history")
