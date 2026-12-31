@@ -77,3 +77,5 @@ These are single-session execution times for the SQL projection. They exclude tr
 - On Android, a change of role keeps an unsent poll open. On a Pixel 9 emulator (Android 17), a question stayed in the form after the owner revoked and granted the moderator role, while the message menu lost the option to delete.
 - A terminal test checks that the shortcuts are listed in the order of their indexes. It failed with two entries swapped.
 - The 76 shared Kotlin tests on the Android host and the iOS simulator, 75 terminal tests, Clippy, the Android debug build and lint, the macOS and iOS builds, and the macOS smoke test against a real server passed. iOS and macOS were not driven by hand.
+- GPUI follows the same rule for a cleared message, and a new test failed before the change. Web already dropped the request with an empty text; it now does so when only spaces are left, which a new test covers together with the empty text.
+- After this change `pnpm check` passed with 96 Web unit tests, and all 16 browser scenarios passed in Chromium, WebKit and Firefox. GPUI formatting, Clippy and 81 tests passed in a Linux arm64 container. The GPUI window was not driven by hand.

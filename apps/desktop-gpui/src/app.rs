@@ -232,11 +232,16 @@ impl Yapper {
         cx.subscribe_in(
             &message_input,
             window,
-            |app, _, event, window, cx| match event {
+            |app, input, event, window, cx| match event {
                 // Shift+Enter has already added a line.
                 InputEvent::PressEnter { shift: false, .. } => app.send_chat(window, cx),
                 InputEvent::Focus => app.release_push_to_talk(cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    if let Some(chat) = &mut app.chat {
+                        chat.text_changed(&input.read(cx).value());
+                    }
+                    cx.notify();
+                }
                 _ => {}
             },
         )

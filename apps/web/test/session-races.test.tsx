@@ -990,6 +990,27 @@ test("each channel keeps its draft, and a failed message is retried with the sam
   }
 });
 
+for (const cleared of ["", "  "]) {
+  test(`the same text written again after ${JSON.stringify(cleared)} replaced a failed message is a new message`, async () => {
+    const { show, type, submit, close } = mountComposer();
+    sendMessage.mockClear();
+    sendMessage.mockRejectedValueOnce(new APIError("service_unavailable", 503));
+    try {
+      await show("a");
+      await type("ok");
+      await submit();
+      await type(cleared);
+      await type("ok");
+      await submit();
+      const [failed, second] = sendMessage.mock.calls.map(([, input]) => input);
+      expect(second?.body).toBe("ok");
+      expect(second?.requestId).not.toBe(failed?.requestId);
+    } finally {
+      await close();
+    }
+  });
+}
+
 for (const { edit, kept } of [
   { edit: null, kept: "" },
   { edit: "sent  ", kept: "" },

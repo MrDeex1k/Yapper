@@ -321,6 +321,14 @@ impl Chat {
         Submission::Send { request_id, files }
     }
 
+    /// Clearing the text gives up a failed message, so the same text written again is a new one.
+    pub(super) fn text_changed(&mut self, body: &str) {
+        // During an edit the text is not the draft, and with files left the message still waits.
+        if self.edit.is_none() && self.files.is_empty() && body.trim().is_empty() {
+            self.retry = None;
+        }
+    }
+
     fn finish_submission(
         &mut self,
         result: Result<(), Failure>,
@@ -1743,6 +1751,39 @@ mod tests {
             Submission::Send { request_id, .. } if request_id != original_request_id
         ));
         assert_eq!(chat.finish_submission(Ok(()), true), Some(String::new()));
+    }
+
+    #[test]
+    fn clearing_the_text_gives_up_a_failed_message() {
+        fn send(chat: &mut Chat) -> Uuid {
+            let Submission::Send { request_id, .. } = chat.begin_submission("ok") else {
+                panic!("expected an ordinary send");
+            };
+            chat.finish_submission(Err(Failure::Network), true);
+            request_id
+        }
+        let mut chat = Chat::new("general".to_owned());
+        let first = send(&mut chat);
+        chat.text_changed("ok, then");
+        assert_eq!(send(&mut chat), first, "the text was only changed");
+
+        chat.edit = Some(Edit {
+            id: "message-to-edit".to_owned(),
+            body_revision: 5,
+            draft: "ok".to_owned(),
+            has_files: false,
+        });
+        chat.text_changed("");
+        chat.edit = None;
+        assert_eq!(send(&mut chat), first, "the text belonged to an edit");
+
+        chat.files = vec![DraftFile::ready("a")];
+        chat.text_changed("");
+        chat.files.clear();
+        assert_eq!(send(&mut chat), first, "a file was still waiting");
+
+        chat.text_changed(" ");
+        assert_ne!(send(&mut chat), first);
     }
 
     #[test]

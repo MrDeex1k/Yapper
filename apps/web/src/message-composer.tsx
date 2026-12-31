@@ -53,7 +53,10 @@ export function MessageComposer({
   const canSend = !disabled && !sending && filesReady && (body.trim() !== "" || files.length > 0);
   const write = (next: string) => {
     const draft = drafts.get(channelId);
-    if (next !== draft.body) drafts.set(channelId, { ...draft, body: next });
+    if (next === draft.body) return;
+    // Clearing the text gives up a failed message, so the same text written again is a new one.
+    const kept = next.trim() !== "" || draft.files.length > 0;
+    drafts.set(channelId, { ...draft, body: next, pending: kept ? draft.pending : null });
   };
   function add(chosen: Iterable<File>) {
     if (disabled || sending) return;
