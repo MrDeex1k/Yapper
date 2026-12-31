@@ -30,6 +30,9 @@ use crate::{
 /// A second press within this time is a double press or a held key, not a change of mind.
 const REPEAT_TIME: Duration = Duration::from_millis(500);
 
+/// The same step as in the message history.
+const SCROLL_ROWS: u16 = 8;
+
 /// An option of a poll: the message and the index of the option.
 type Place = (Uuid, usize);
 
@@ -38,6 +41,41 @@ type Place = (Uuid, usize);
 struct Votes {
     running: HashSet<Place>,
     last: Option<(Place, Instant)>,
+}
+
+/// The option that the next vote goes to.
+#[derive(Default)]
+struct Selection {
+    place: Option<Place>,
+    /// The selected poll was deleted. An arrow key has to choose the next option, so that a
+    /// press meant for the old poll does not vote in another one.
+    lost: bool,
+}
+
+impl Selection {
+    /// Follows the selected option, and starts with the first one.
+    fn update(&mut self, places: &[Place]) {
+        if self.place.is_some_and(|place| !places.contains(&place)) {
+            self.place = None;
+            self.lost = true;
+        }
+        if !self.lost {
+            self.place = self.place.or_else(|| places.first().copied());
+        }
+    }
+
+    fn step(&mut self, places: &[Place], down: bool) {
+        let index = places.iter().position(|&place| Some(place) == self.place);
+        let next = index.map_or(0, |index| {
+            if down {
+                (index + 1).min(places.len() - 1)
+            } else {
+                index.saturating_sub(1)
+            }
+        });
+        self.place = places.get(next).copied();
+        self.lost = false;
+    }
 }
 
 impl Votes {
@@ -78,7 +116,7 @@ pub(crate) async fn browse(
     session: &Session,
     work: &mut Workspace,
 ) -> io::Result<bool> {
-    let mut selected = None;
+    let mut selection = Selection::default();
     let mut scroll = Scroll::default();
     let mut votes = Votes::default();
     let mut requests = JoinSet::new();
@@ -94,12 +132,12 @@ pub(crate) async fn browse(
         let history = channel.map_or(&nothing, |_| &*snapshot.history);
         let archived = channel.is_none_or(|channel| channel.archived);
         let places = places_of(history);
-        let index = position(&places, selected);
-        let current = index.map(|index| places[index]);
-        if current != selected {
+        let previous = selection.place;
+        selection.update(&places);
+        let selected = selection.place;
+        if selected != previous {
             scroll.offset = 0;
         }
-        selected = current;
         terminal.draw(|frame| {
             let body = draw(frame, archived, problem, shortcuts, lang);
             draw_list(frame, body, history, selected, me, &mut scroll, lang);
@@ -116,10 +154,12 @@ pub(crate) async fn browse(
             Some(answer) = requests.join_next() => {
                 if let Ok((place, result)) = answer {
                     votes.answered(place);
-                    problem = Result::err(result);
+                    if let Err(err) = result {
+                        problem = Some(err);
+                    }
                 }
                 // Without a live connection, or after a refusal, the shown votes are out of date.
-                let _ = work.actions.send(Action::Refresh);
+                let _ = work.actions.send(Action::RefreshChat);
                 continue;
             }
         };
@@ -128,14 +168,12 @@ pub(crate) async fn browse(
             Some(Event::Key(key)) => key,
             Some(_) => continue,
         };
-        let index = index.unwrap_or_default();
-        if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            scroll.offset = 0;
-        }
         match key.code {
             KeyCode::Esc => break Ok(true),
-            KeyCode::Up => selected = places.get(index.saturating_sub(1)).copied(),
-            KeyCode::Down => selected = places.get(index + 1).copied().or(selected),
+            KeyCode::Up | KeyCode::Down => {
+                selection.step(&places, key.code == KeyCode::Down);
+                scroll.offset = 0;
+            }
             KeyCode::Enter => {
                 if let Some(channel) = channel
                     && let Some(place) = selected
@@ -152,8 +190,12 @@ pub(crate) async fn browse(
             }
             _ => match shortcuts.action(key) {
                 Some(Shortcut::Polls) => break Ok(true),
-                Some(Shortcut::ScrollUp) => scroll.offset = scroll.offset.saturating_sub(1),
-                Some(Shortcut::ScrollDown) => scroll.offset = scroll.offset.saturating_add(1),
+                Some(Shortcut::ScrollUp) => {
+                    scroll.offset = scroll.offset.saturating_sub(SCROLL_ROWS)
+                }
+                Some(Shortcut::ScrollDown) => {
+                    scroll.offset = scroll.offset.saturating_add(SCROLL_ROWS);
+                }
                 Some(Shortcut::Older) => {
                     if let Some(channel) = channel {
                         let _ = work.actions.send(Action::Older(channel.id));
@@ -202,14 +244,24 @@ fn results(poll: &Poll, me: Uuid, lang: Language, full: bool) -> Vec<Line<'stati
         })
         .collect();
     let mut summary = {
-        let voters = poll.options.iter().flat_map(|option| &option.voters);
-        let people: HashSet<_> = voters.clone().map(|person| person.id).collect();
+        let votes: usize = poll.options.iter().map(|option| option.voters.len()).sum();
+        let people = if votes == 0 {
+            0
+        } else {
+            let mut ids = HashSet::with_capacity(votes);
+            for option in &poll.options {
+                for person in &option.voters {
+                    ids.insert(person.id);
+                }
+            }
+            ids.len()
+        };
         format!(
             "{}: {} · {}: {}",
             lang.label(Label::PollVotes),
-            voters.count(),
+            votes,
             lang.label(Label::PollVoters),
-            people.len()
+            people
         )
     };
     if poll.closed_at.is_some() {
@@ -237,14 +289,6 @@ fn places_of(history: &History) -> Vec<Place> {
     polls_of(history)
         .flat_map(|(message, poll)| (0..poll.options.len()).map(|option| (message.id, option)))
         .collect()
-}
-
-/// Finds the selected option, or the first one when it is gone.
-fn position(places: &[Place], selected: Option<Place>) -> Option<usize> {
-    places
-        .iter()
-        .position(|&place| Some(place) == selected)
-        .or_else(|| (!places.is_empty()).then_some(0))
 }
 
 /// Draws everything around the list and returns the place for it.
@@ -533,14 +577,37 @@ mod tests {
         let place = |sequence: u128, option| (Uuid::from_u128(sequence), option);
         let places = places_of(&history);
         assert_eq!(places, [place(3, 0), place(3, 1), place(1, 0), place(1, 1)]);
-        assert_eq!(position(&places, None), Some(0));
+        let mut selection = Selection::default();
+        selection.update(&places);
+        assert_eq!(selection.place, Some(place(3, 0)));
+        for _ in 0..5 {
+            selection.step(&places, true);
+        }
+        assert_eq!(selection.place, Some(place(1, 1)));
+        selection.step(&places, false);
         history
             .messages
             .push(message(4, Some(poll(&[("E", &[]), ("F", &[])]))));
-        assert_eq!(position(&places_of(&history), Some(place(1, 0))), Some(4));
-        history.messages.remove(0);
-        assert_eq!(position(&places_of(&history), Some(place(1, 0))), Some(0));
-        assert_eq!(position(&[], Some(place(1, 0))), None);
+        selection.update(&places_of(&history));
+        assert_eq!(selection.place, Some(place(1, 0)));
+    }
+
+    #[test]
+    fn a_deleted_poll_passes_its_selection_on_only_after_an_arrow_key() {
+        let old = [(Uuid::from_u128(1), 1)];
+        let new = [(Uuid::from_u128(2), 0), (Uuid::from_u128(2), 1)];
+        let mut selection = Selection::default();
+        selection.update(&old);
+        for _ in 0..2 {
+            selection.update(&new);
+            assert_eq!(selection.place, None, "Enter has no option to vote for");
+        }
+        selection.step(&new, true);
+        assert_eq!(selection.place, Some(new[0]));
+        selection.update(&new);
+        assert_eq!(selection.place, Some(new[0]));
+        selection.step(&[], true);
+        assert_eq!(selection.place, None);
     }
 
     fn screen(history: &History, selected: Option<Place>, width: u16, height: u16) -> String {

@@ -18,7 +18,13 @@ struct Poll: Decodable {
     let options: [PollOption]
 
     var votes: Int { options.reduce(0) { $0 + $1.voters.count } }
-    var people: Int { Set(options.flatMap(\.voters).map(\.id)).count }
+    var people: Int {
+        var ids = Set<String>()
+        for option in options {
+            for voter in option.voters { ids.insert(voter.id) }
+        }
+        return ids.count
+    }
 }
 
 let minPollOptions = 2
@@ -41,7 +47,7 @@ struct PollRequest {
 
 /// Pasted tabs and line breaks become spaces, because the server accepts only plain lines.
 func plainLine(_ text: String) -> String {
-    String(String.UnicodeScalarView(text.unicodeScalars.map {
+    String(String.UnicodeScalarView(text.replacing("\r\n", with: " ").unicodeScalars.map {
         switch $0.properties.generalCategory {
         case .control, .lineSeparator, .paragraphSeparator: " "
         default: $0

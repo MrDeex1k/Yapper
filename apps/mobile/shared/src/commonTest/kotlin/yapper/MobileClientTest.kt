@@ -1031,6 +1031,71 @@ class MobileClientTest {
     }
 
     @Test
+    fun aFailedVoteCanBeRepeatedAtOnce() = runTest {
+        val backend = Fixture()
+        backend.intercept = { path ->
+            if ("/timeline?" in path) Reply("""{"messages":[$OPEN_POLL],"before":0,"revision":1}""")
+            else if (path.endsWith("/votes") && backend.votes.isEmpty()) {
+                backend.votes += "lost"
+                error("Request lost")
+            } else null
+        }
+        val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            val shown = client.state.messages!!.single()
+            client.toggleVote(shown, 0)
+            runCurrent()
+            assertNotNull(client.state.error)
+            client.toggleVote(shown, 0)
+            runCurrent()
+            assertEquals(2, backend.votes.size, "the first tap changed nothing, so the second is not a repeat")
+            assertNull(client.state.error)
+        } finally { client.dispose() }
+    }
+
+    @Test
+    fun answersForAPreviousSessionDoNotReachTheNextOne() = runTest {
+        val backend = Fixture()
+        val answers = mutableListOf<CompletableDeferred<Unit>>()
+        backend.intercept = { path ->
+            if ("/timeline?" in path) Reply("""{"messages":[$OPEN_POLL],"before":0,"revision":1}""")
+            else if (path.endsWith("/votes") || path.endsWith("/polls")) {
+                CompletableDeferred<Unit>().also { answers += it }.await()
+                throw ServerError("poll_closed", 409)
+            } else null
+        }
+        val store = guest()
+        val client = MobileClient(store, false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val results = mutableListOf<String>()
+        try {
+            client.connect(ORIGIN)
+            runCurrent()
+            client.toggleVote(client.state.messages!!.single(), 0)
+            client.sendPoll("old", "Where?", listOf("Here", "There")) { results += "old $it" }
+            runCurrent()
+            client.signOut()
+            runCurrent()
+            store.saveSecret("guest:$ORIGIN", "guest-session")
+            client.connect(ORIGIN)
+            runCurrent()
+            client.sendPoll("new", "Where?", listOf("Here", "There")) { results += "new $it" }
+            runCurrent()
+            assertEquals(3, answers.size)
+            answers.take(2).forEach { it.complete(Unit) }
+            runCurrent()
+            assertTrue(client.state.sending, "the new poll is still on its way")
+            assertNull(client.state.error)
+            assertTrue(results.isEmpty())
+            answers[2].complete(Unit)
+            runCurrent()
+            assertEquals(listOf("new false"), results)
+            assertFalse(client.state.sending)
+        } finally { client.dispose() }
+    }
+
+    @Test
     fun theSamePollKeepsItsRequestAfterALostAnswer() = runTest {
         val backend = Fixture()
         val client = MobileClient(guest(), false, backend, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
@@ -1558,6 +1623,9 @@ class MobileClientTest {
             assertNull(client.state.search.error)
         } finally { held.complete(Unit); client.dispose(); events.close() }
     }
+
+    private val OPEN_POLL = """{"id":"m1","authorId":"user-1","nickname":"Friend","body":"Where?","sequence":1,"revision":1,""" +
+        """"bodyRevision":0,"poll":{"options":[{"text":"Here","voters":[]},{"text":"There","voters":[]}]}}"""
 
     private class Fixture : MobileTransport {
         var intercept: suspend (String) -> Reply? = { null }

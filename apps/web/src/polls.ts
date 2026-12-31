@@ -10,8 +10,13 @@ export const doubleClickTime = 500;
 const shownNames = 3;
 
 export function pollTotals(poll: Poll) {
-  const voters = poll.options.flatMap((option) => option.voters.map((voter) => voter.id));
-  return { votes: voters.length, people: new Set(voters).size };
+  let votes = 0;
+  const voters = new Set<string>();
+  for (const option of poll.options) {
+    votes += option.voters.length;
+    for (const voter of option.voters) voters.add(voter.id);
+  }
+  return { votes, people: voters.size };
 }
 
 export function voterNames(voters: PollOption["voters"]) {
@@ -22,7 +27,7 @@ export function voterNames(voters: PollOption["voters"]) {
 
 /** Pasted tabs become spaces, because the server accepts only plain lines. */
 export function plainLine(text: string) {
-  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
+  return text.replace(/\r\n|[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
 }
 
 export function hasDuplicate(options: string[]) {

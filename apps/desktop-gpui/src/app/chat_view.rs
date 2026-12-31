@@ -241,7 +241,7 @@ impl Yapper {
                     }),
             )
             .when_some(chat.poll_form.as_ref(), |view, form| {
-                view.child(self.poll_form_panel(form, window, cx))
+                view.child(self.poll_form_panel(form, channel.archived, window, cx))
             })
             .when(self.search.open, |view| view.child(self.search_panel(cx)))
     }

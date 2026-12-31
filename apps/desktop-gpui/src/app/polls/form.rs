@@ -138,6 +138,14 @@ impl Yapper {
     }
 
     fn send_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .admission
+            .as_ref()
+            .and_then(|admission| self.selected_text(admission))
+            .is_none_or(|channel| channel.archived)
+        {
+            return;
+        }
         let (Some(chat), Some(admission)) = (&mut self.chat, &self.admission) else {
             return;
         };
@@ -212,13 +220,15 @@ impl Yapper {
     pub(in crate::app) fn poll_form_panel(
         &self,
         form: &PollForm,
+        archived: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let copy = self.language.copy();
         let question = form.question.read(cx).value();
         let options = form.option_texts(cx);
-        let ready = !form.sending && contents(&question, &options).is_some();
+        let checked = check(&question, &options);
+        let ready = !archived && !form.sending && checked.contents.is_some();
         div()
             .id("poll-form")
             .role(gpui::Role::Dialog)
@@ -274,7 +284,10 @@ impl Yapper {
                             ),
                         )
                     })
-                    .when(has_duplicate(&options), |panel| {
+                    .when(archived, |panel| {
+                        panel.child(status(copy.archived_chat).text_color(rgb(DANGER)))
+                    })
+                    .when(checked.duplicate, |panel| {
                         panel.child(status(copy.poll_duplicate).text_color(rgb(DANGER)))
                     })
                     .children(
@@ -380,11 +393,12 @@ impl Yapper {
 
 /// Shows by how much a text is over its limit, which keeps the poll from being sent.
 fn excess(text: &str, limit: usize) -> Option<Div> {
-    too_long(text, limit).then(|| {
+    let count = normalized_len(text);
+    (count > limit).then(|| {
         div()
             .flex_none()
             .text_size(text_length(12.))
             .text_color(rgb(DANGER))
-            .child(format!("{}/{limit}", text.trim().chars().count()))
+            .child(format!("{count}/{limit}"))
     })
 }

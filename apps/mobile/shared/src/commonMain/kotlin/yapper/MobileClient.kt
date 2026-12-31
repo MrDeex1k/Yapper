@@ -1000,10 +1000,11 @@ class MobileClient internal constructor(
     /** Leaves the channel's draft unchanged. After a failure, the same poll from the same [form] repeats its request. */
     fun sendPoll(form: String, question: String, options: List<String>, completion: (Boolean) -> Unit) {
         if (state.sending || state.connectionProblem != null) return
+        val owner = session ?: return
         val current = history ?: return
         val channel = state.channel?.takeIf { it.id == current.channelId } ?: return
         val poll = PollRequest(form, channel.id, plainLine(question), filledOptions(options))
-        perform({ copy(sending = it) }) {
+        perform({ copy(sending = it) }, valid = { session === owner }) {
             try {
                 // The channel may have been archived while the form was open.
                 if (channel.archived) throw ServerError("channel_archived")
@@ -1013,11 +1014,12 @@ class MobileClient internal constructor(
                     put("requestId", sent.id)
                     put("question", sent.question)
                     putJsonArray("options") { sent.options.forEach { add(it) } }
-                })
+                }, authenticated = owner)
+                if (session !== owner) return@perform
                 pendingPoll = null
                 showSent(reply, current)
             } catch (failure: Exception) {
-                if (failure !is CancellationException) completion(false)
+                if (failure !is CancellationException && session === owner) completion(false)
                 throw failure
             }
             completion(true)
@@ -1070,6 +1072,7 @@ class MobileClient internal constructor(
 
     /** Votes for the option or takes the vote back. A repeated tap waits for the first one. */
     fun toggleVote(message: Message, option: Int) {
+        val owner = session ?: return
         val channel = state.channel?.takeIf { !it.archived } ?: return
         val self = state.membership?.participant?.id ?: return
         if (state.connectionProblem != null) return
@@ -1081,25 +1084,35 @@ class MobileClient internal constructor(
         if (lastVote?.let { (last, at) -> last == change && started - at in 0..<DOUBLE_TAP_TIME } == true) return
         if (!changingVotes.add(change)) return
         lastVote = change to started
-        perform({ this }) {
+        perform({ this }, valid = { session === owner }) {
             try {
                 request("/api/v1/channels/${channel.id}/messages/${message.id}/votes", buildJsonObject {
                     put("option", option)
                     put("active", active)
-                })
+                }, authenticated = owner)
+            } catch (failure: Exception) {
+                if (failure !is CancellationException && session === owner && lastVote?.first == change) {
+                    lastVote = null
+                }
+                throw failure
             } finally {
-                changingVotes.remove(change)
-                // A failure can mean that the shown poll is out of date.
-                syncChat()
+                if (session === owner) {
+                    changingVotes.remove(change)
+                    // A failure can mean that the shown poll is out of date.
+                    syncChat()
+                }
             }
         }
     }
 
-    fun closePoll(message: Message) = action {
-        if (state.connectionProblem != null) return@action
-        val channel = state.channel ?: return@action
-        request("/api/v1/channels/${channel.id}/messages/${message.id}/close", buildJsonObject {})
-        syncChat()
+    fun closePoll(message: Message) {
+        if (state.busy || state.connectionProblem != null) return
+        val owner = session ?: return
+        val channel = state.channel ?: return
+        perform({ copy(busy = it) }, valid = { session === owner }) {
+            request("/api/v1/channels/${channel.id}/messages/${message.id}/close", buildJsonObject {}, authenticated = owner)
+            if (session === owner) syncChat()
+        }
     }
 
     internal fun staffRequest(path: String, payload: String?, method: String,
@@ -1295,6 +1308,10 @@ class MobileClient internal constructor(
         history?.cancel()
         history = null
         opened = null
+        pendingPoll = null
+        changingReactions.clear()
+        changingVotes.clear()
+        lastVote = null
         searchGeneration++
         searchJob?.cancel()
         histories.clear()

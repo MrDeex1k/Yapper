@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { Button, Popover } from "@yapper/ui";
 import { messages, type Locale } from "@yapper/i18n";
@@ -26,10 +26,19 @@ export function MessagePoll({
   const t = messages[locale];
   const sending = useRef(new Set<number>());
   const last = useRef<{ option: number; at: number } | null>(null);
+  const fieldset = useRef<HTMLFieldSetElement>(null);
+  const previousVotes = useRef(0);
   const [error, setError] = useState<unknown>(null);
   const { poll } = message;
+  const { votes, people } = poll ? pollTotals(poll) : { votes: 0, people: 0 };
+  useLayoutEffect(() => {
+    // Withdrawing the last vote unmounts the voters popover trigger; keep focus in the row.
+    if (previousVotes.current > 0 && votes === 0 && document.activeElement === document.body) {
+      fieldset.current?.closest<HTMLElement>("article")?.focus();
+    }
+    previousVotes.current = votes;
+  }, [votes]);
   if (!poll) return null;
-  const { votes, people } = pollTotals(poll);
   const canVote = !poll.closedAt && !readOnly;
   async function vote(option: number, active: boolean, at: number) {
     // The second click would repeat the first one, because the message is still the old one.
@@ -41,6 +50,8 @@ export function MessagePoll({
     try {
       await api.setVote(message.channelId, message.id, { option, active });
     } catch (e) {
+      // Nothing was saved, so the next click is not a repeat.
+      if (last.current?.option === option) last.current = null;
       setError(e);
     } finally {
       sending.current.delete(option);
@@ -48,7 +59,7 @@ export function MessagePoll({
     }
   }
   return (
-    <fieldset className="message-poll" aria-label={message.body}>
+    <fieldset ref={fieldset} className="message-poll" aria-label={message.body} aria-live="off">
       {poll.closedAt ? (
         <p className="poll-note">{t.pollClosed}</p>
       ) : (

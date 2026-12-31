@@ -120,13 +120,22 @@ struct Totals {
 
 impl Totals {
     fn of(poll: &Poll) -> Self {
-        let voters = || poll.options.iter().flat_map(|option| &option.voters);
+        let votes: usize = poll.options.iter().map(|option| option.voters.len()).sum();
+        if votes == 0 {
+            return Self {
+                votes: 0,
+                people: 0,
+            };
+        }
+        let mut people = HashSet::with_capacity(votes);
+        for option in &poll.options {
+            for person in &option.voters {
+                people.insert(person.id.as_str());
+            }
+        }
         Self {
-            votes: voters().count(),
-            people: voters()
-                .map(|person| person.id.as_str())
-                .collect::<HashSet<_>>()
-                .len(),
+            votes,
+            people: people.len(),
         }
     }
 }

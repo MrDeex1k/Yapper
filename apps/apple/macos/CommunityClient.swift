@@ -978,10 +978,10 @@ final class CommunityClient {
 
     /// Leaves the channel's draft unchanged. After a failure, the same poll from the same form repeats its request.
     func sendPoll(form: String, question: String, options: [String], completion: @escaping (Bool) -> Void) {
-        guard !state.sending, let channel = state.channel, state.connectionProblem == nil,
+        guard !state.sending, let owner = session, let channel = state.channel, state.connectionProblem == nil,
               let shown = history, shown.channelId == channel.id else { return }
         let poll = PollRequest(form: form, channelId: channel.id, question: plainLine(question), options: filledOptions(options))
-        perform(\.sending) { [self] in
+        perform(\.sending, while: { [self] in session?.id == owner.id }) { [self] in
             do {
                 // The channel may have been archived while the form was open.
                 guard !channel.archived else { throw ServiceError("channel_archived") }
@@ -989,11 +989,13 @@ final class CommunityClient {
                 let sent = pendingPoll.flatMap { $0.repeats(poll) ? $0 : nil } ?? poll
                 pendingPoll = sent
                 let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/polls",
-                                              body: ["requestId": sent.id, "question": sent.question, "options": sent.options])
+                                              body: ["requestId": sent.id, "question": sent.question, "options": sent.options],
+                                              using: owner)
+                guard session?.id == owner.id else { return }
                 pendingPoll = nil
                 showSent(reply, in: shown)
             } catch {
-                if !Self.isCancellation(error) { completion(false) }
+                if !Self.isCancellation(error), session?.id == owner.id { completion(false) }
                 throw error
             }
             completion(true)
@@ -1039,7 +1041,8 @@ final class CommunityClient {
 
     /// Votes for the option or takes the vote back. A repeated click waits for the first one.
     func toggleVote(message: Message, option: Int32) {
-        guard let channel = state.channel, !channel.archived, let member = state.membership?.participant, state.connectionProblem == nil,
+        guard let owner = session, let channel = state.channel, !channel.archived, let member = state.membership?.participant,
+              state.connectionProblem == nil,
               let poll = (state.messages?.first { $0.id == message.id } ?? message).poll, poll.closedAt == nil,
               poll.options.indices.contains(Int(option)) else { return }
         let active = !poll.options[Int(option)].includes(participantId: member.id)
@@ -1052,9 +1055,15 @@ final class CommunityClient {
         Task {
             do {
                 try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/votes",
-                                  body: ["option": option, "active": active])
+                                  body: ["option": option, "active": active], using: owner)
             } catch where Self.isCancellation(error) {
-            } catch { state.error = Self.code(error) }
+            } catch {
+                if session?.id == owner.id {
+                    if lastVote?.vote == vote { lastVote = nil }
+                    state.error = Self.code(error)
+                }
+            }
+            guard session?.id == owner.id else { return }
             changingVotes.remove(vote)
             // A failure can mean that the shown poll is out of date.
             syncChat()
@@ -1062,9 +1071,11 @@ final class CommunityClient {
     }
 
     func closePoll(message: Message) {
-        guard let channel = state.channel, state.connectionProblem == nil else { return }
-        action { [self] in
-            try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/close", body: [:])
+        guard !state.busy, let owner = session, let channel = state.channel, state.connectionProblem == nil else { return }
+        perform(\.busy, while: { [self] in session?.id == owner.id }) { [self] in
+            try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/close",
+                              body: [:], using: owner)
+            guard session?.id == owner.id else { return }
             syncChat()
         }
     }
@@ -1194,6 +1205,10 @@ final class CommunityClient {
         history = nil
         opened = nil
         histories = []
+        pendingPoll = nil
+        changingReactions = []
+        changingVotes = []
+        lastVote = nil
         stopSearch()
         report?.cancel()
         report = nil

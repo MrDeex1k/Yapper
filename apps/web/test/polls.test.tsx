@@ -140,6 +140,40 @@ test("a double click casts one vote even if the answer comes between the clicks"
   }
 });
 
+test("another option between two clicks makes the second one a change of mind", async () => {
+  const vote = spyOn(api, "setVote").mockResolvedValue({ saved: true });
+  const now = spyOn(performance, "now").mockReturnValue(1_000);
+  try {
+    await show(poll([[], []]));
+    await act(async () => checkboxes()[0]!.click());
+    await show(poll([["me"], []]));
+    await act(async () => checkboxes()[1]!.click());
+    await act(async () => checkboxes()[0]!.click());
+    expect(vote.mock.calls.map(([, , change]) => change)).toEqual([
+      { option: 0, active: true },
+      { option: 1, active: true },
+      { option: 0, active: false },
+    ]);
+  } finally {
+    vote.mockRestore();
+    now.mockRestore();
+  }
+});
+
+test("a failed vote can be repeated at once", async () => {
+  const vote = spyOn(api, "setVote").mockRejectedValue(new APIError("service_unavailable", 503));
+  const now = spyOn(performance, "now").mockReturnValue(1_000);
+  try {
+    await show(poll([[], []]));
+    await act(async () => checkboxes()[0]!.click());
+    await act(async () => checkboxes()[0]!.click());
+    expect(vote).toHaveBeenCalledTimes(2);
+  } finally {
+    vote.mockRestore();
+    now.mockRestore();
+  }
+});
+
 test("a refused vote is explained", async () => {
   const vote = spyOn(api, "setVote").mockRejectedValue(new APIError("poll_closed", 409));
   try {
@@ -419,6 +453,11 @@ test("poll limits count code points and normalize Unicode line separators", asyn
   await type(t.pollQuestion, "Where?");
   await type(optionLabel(1), "😀".repeat(81));
   expect(document.body.textContent).toContain(t.pollLengthError);
+  expect(
+    [...document.querySelectorAll('.poll-form [aria-invalid="true"]')].map((input) =>
+      input.getAttribute("aria-label"),
+    ),
+  ).toEqual([optionLabel(1)]);
   expect(button(t.sendPoll)!.disabled).toBe(true);
   await type(optionLabel(1), "a\u2028b\u2029c");
   await type(optionLabel(2), "a b c");

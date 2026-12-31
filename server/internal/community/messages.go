@@ -299,10 +299,29 @@ func (s *Store) MessageChanges(ctx context.Context, channel string, after int64)
 	})
 }
 
-func editTarget(ctx context.Context, tx pgx.Tx, channel, id string) (messageRecord, error) {
-	m, err := readMessage(tx.QueryRow(ctx, "SELECT "+messageFields+messageRows+" WHERE m.channel_id=$1 AND m.id=$2", channel, id))
+type mutationTarget struct {
+	authorID     string
+	body         string
+	deleted      bool
+	bodyRevision int64
+	hasFiles     bool
+	hasPoll      bool
+}
+
+func editTarget(ctx context.Context, tx pgx.Tx, channel, id string) (mutationTarget, error) {
+	var m mutationTarget
+	var body *string
+	err := tx.QueryRow(ctx, `SELECT m.author_id::text,m.body,m.body_revision,
+		EXISTS(SELECT FROM attachments WHERE message_id=m.id),
+		EXISTS(SELECT FROM polls WHERE message_id=m.id)
+		FROM messages m WHERE m.channel_id=$1 AND m.id=$2`, channel, id).Scan(
+		&m.authorID, &body, &m.bodyRevision, &m.hasFiles, &m.hasPoll)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrMessageGone
+		return m, ErrMessageGone
+	}
+	m.deleted = body == nil
+	if body != nil {
+		m.body = *body
 	}
 	return m, err
 }
@@ -324,26 +343,26 @@ func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string
 		if err != nil {
 			return err
 		}
-		if m.AuthorID != actor {
+		if m.authorID != actor {
 			return ErrDenied
 		}
 		if m.deleted {
 			return ErrMessageGone
 		}
-		if m.Poll != nil {
+		if m.hasPoll {
 			return ErrPollEdit
 		}
-		if m.Body == body {
+		if m.body == body {
 			return nil
 		}
-		if body == "" && len(m.Attachments) == 0 {
+		if body == "" && !m.hasFiles {
 			return ErrEmptyMessage
 		}
-		if m.BodyRevision != bodyRevision {
+		if m.bodyRevision != bodyRevision {
 			return ErrConflict
 		}
 		_, err = tx.Exec(ctx, `UPDATE messages SET body=$2,original_body_hash=COALESCE(original_body_hash,$3),
-			edited_at=clock_timestamp(),body_revision=body_revision+1,revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.Body))
+			edited_at=clock_timestamp(),body_revision=body_revision+1,revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.body))
 		changed = err == nil
 		return err
 	})
@@ -378,7 +397,7 @@ func (s *Store) DeleteMessage(ctx context.Context, actor, channel, id string) (b
 		if err != nil {
 			return err
 		}
-		if m.AuthorID != actor && role != "owner" && role != "moderator" {
+		if m.authorID != actor && role != "owner" && role != "moderator" {
 			return ErrDenied
 		}
 		if m.deleted {
@@ -387,9 +406,9 @@ func (s *Store) DeleteMessage(ctx context.Context, actor, channel, id string) (b
 		if err := redactMessages(ctx, tx, "id=$1", id); err != nil {
 			return err
 		}
-		if m.AuthorID != actor {
+		if m.authorID != actor {
 			if _, err := tx.Exec(ctx, `INSERT INTO moderation_audit(actor_id,target_id,action,message_id)
-				VALUES($1,$2,'delete_message',$3)`, actor, m.AuthorID, id); err != nil {
+				VALUES($1,$2,'delete_message',$3)`, actor, m.authorID, id); err != nil {
 				return err
 			}
 		}

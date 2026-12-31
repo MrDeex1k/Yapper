@@ -863,7 +863,11 @@ h1 {
 label.poll-option {
   cursor: pointer;
 }
-label.poll-option:hover {
+label.poll-option:has(:disabled) {
+  cursor: default;
+  opacity: 0.65;
+}
+label.poll-option:not(:has(:disabled)):hover {
   background: var(--hover);
 }
 .poll-option:has(:checked, .poll-own > svg) {
@@ -1304,7 +1308,8 @@ output.composer-hint:empty {
   flex-wrap: wrap;
   gap: 6px;
 }
-.catalog-forms [aria-invalid="true"] {
+.catalog-forms [aria-invalid="true"],
+.poll-form [aria-invalid="true"] {
   border-color: var(--danger);
 }
 .channel-confirm-dialog,

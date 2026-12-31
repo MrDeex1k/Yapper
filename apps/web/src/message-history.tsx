@@ -455,6 +455,7 @@ const MessageRow = memo(function MessageRow({
     if (!action || busy || locked) return;
     if (action.kind === "edit" && (archived || !validEdit(action.body, hasFiles) || isEditStale))
       return;
+    if (action.kind === "close" && (archived || Boolean(message.poll?.closedAt))) return;
     setBusy(true);
     setError(null);
     try {
@@ -656,6 +657,7 @@ const MessageRow = memo(function MessageRow({
             busy={busy}
             locked={locked}
             archived={archived}
+            pollClosed={Boolean(message.poll?.closedAt)}
             error={error}
             newerBody={isEditStale ? message.body : null}
             onUseLatest={() => {
@@ -682,6 +684,7 @@ function MessageActionForm({
   busy,
   locked,
   archived,
+  pollClosed,
   error,
   newerBody,
   onUseLatest,
@@ -696,6 +699,7 @@ function MessageActionForm({
   busy: boolean;
   locked: boolean;
   archived: boolean;
+  pollClosed: boolean;
   error: unknown;
   newerBody: string | null;
   onUseLatest: () => void;
@@ -763,7 +767,7 @@ function MessageActionForm({
           disabled={
             busy ||
             locked ||
-            (action.kind === "close" && archived) ||
+            (action.kind === "close" && (archived || pollClosed)) ||
             (action.kind === "edit" &&
               (archived || !validEdit(action.body, hasFiles) || newerBody !== null))
           }

@@ -36,6 +36,7 @@ pub(crate) enum Action {
     Older(Uuid),
     Newer(Uuid),
     Refresh,
+    RefreshChat,
     Send {
         channel: Uuid,
         body: String,
@@ -653,6 +654,9 @@ impl Worker {
             Action::Newest => self.newest(),
             Action::Refresh => {
                 self.load_catalog();
+                self.load_latest();
+            }
+            Action::RefreshChat => {
                 self.load_latest();
             }
             Action::Send { channel, body } => {

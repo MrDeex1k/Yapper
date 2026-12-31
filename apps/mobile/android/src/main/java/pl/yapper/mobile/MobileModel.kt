@@ -189,7 +189,7 @@ class MobileModel(app: Application, private val saved: SavedStateHandle) : Andro
                 accountDialog = null
             }
             val chatChanged = identityChanged || state.channel?.id != it.channel?.id
-            if (chatChanged) { searchOpen = false; closeMessageEdit() }
+            if (chatChanged) { searchOpen = false; closeMessageEdit(); closePollForm() }
             state = it
             if (chatChanged) {
                 restoreDraft(it)

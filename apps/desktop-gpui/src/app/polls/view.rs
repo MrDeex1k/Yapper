@@ -86,7 +86,7 @@ impl Yapper {
             clippy::cast_precision_loss,
             reason = "a community has far fewer people than f32 can count"
         )]
-        let share = votes as f32 / people.max(1) as f32;
+        let share = (votes as f32 / people.max(1) as f32).min(1.0);
         let result = div()
             .flex_1()
             .min_w(px(0.))

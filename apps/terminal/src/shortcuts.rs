@@ -140,6 +140,7 @@ pub(crate) enum Problem {
 pub(crate) struct Shortcuts {
     path: Option<PathBuf>,
     overrides: BTreeMap<Shortcut, Binding>,
+    resolved: [Binding; Shortcut::ALL.len()],
     pub startup_notice: Option<Problem>,
 }
 
@@ -158,22 +159,25 @@ impl Shortcuts {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (BTreeMap::new(), None),
             Err(_) => (BTreeMap::new(), Some(Problem::Load)),
         };
+        let resolved = resolve_all(&overrides);
         Self {
             path,
             overrides,
+            resolved,
             startup_notice,
         }
     }
 
     pub fn key(&self, action: Shortcut) -> Binding {
-        key(&self.overrides, action)
+        self.resolved[action as usize]
     }
 
     pub fn action(&self, event: KeyEvent) -> Option<Shortcut> {
         let binding = Binding::from_event(event)?;
-        Shortcut::ALL
-            .into_iter()
-            .find(|&action| self.key(action) == binding)
+        self.resolved
+            .iter()
+            .position(|&resolved| resolved == binding)
+            .map(|index| Shortcut::ALL[index])
     }
 
     pub fn assign(&mut self, action: Shortcut, key: Binding) -> Result<(), Problem> {
@@ -202,10 +206,15 @@ impl Shortcuts {
     fn save(&mut self, next: BTreeMap<Shortcut, Binding>) -> Result<(), Problem> {
         let path = self.path.as_deref().ok_or(Problem::Save)?;
         save_file(path, &next).map_err(|_| Problem::Save)?;
+        self.resolved = resolve_all(&next);
         self.overrides = next;
         self.startup_notice = None;
         Ok(())
     }
+}
+
+fn resolve_all(overrides: &BTreeMap<Shortcut, Binding>) -> [Binding; Shortcut::ALL.len()] {
+    Shortcut::ALL.map(|action| key(overrides, action))
 }
 
 fn key(overrides: &BTreeMap<Shortcut, Binding>, action: Shortcut) -> Binding {

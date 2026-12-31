@@ -22,15 +22,19 @@ struct MessagePoll: View {
                 Text(model.text(poll.closedAt == nil ? "pollHint" : "pollClosed")).yapperFont(.caption).foregroundStyle(muted)
             }
             ForEach(Array(poll.options.enumerated()), id: \.offset) { index, option in
+                let names = option.voters.isEmpty ? "" : option.who(limit: shownVoters)
+                let isOwn = own(option)
                 if readOnly {
-                    result(option, people: people).accessibilityElement(children: .ignore)
-                        .accessibilityLabel(label(option)).accessibilityAddTraits(own(option) ? .isSelected : [])
+                    result(option, own: isOwn, names: names, people: people).accessibilityElement(children: .ignore)
+                        .accessibilityLabel(label(option, names: names)).accessibilityAddTraits(isOwn ? .isSelected : [])
                 } else {
-                    Button { model.client.toggleVote(message: message, option: Int32(index)) } label: { result(option, people: people) }
+                    Button { model.client.toggleVote(message: message, option: Int32(index)) } label: {
+                        result(option, own: isOwn, names: names, people: people)
+                    }
                         .buttonStyle(.plain).disabled(model.state.connectionProblem != nil)
-                        .sensoryFeedback(.selection, trigger: own(option))
-                        .accessibilityLabel(label(option))
-                        .accessibilityAddTraits(own(option) ? [.isToggle, .isSelected] : .isToggle)
+                        .sensoryFeedback(.selection, trigger: isOwn)
+                        .accessibilityLabel(label(option, names: names))
+                        .accessibilityAddTraits(isOwn ? [.isToggle, .isSelected] : .isToggle)
                 }
             }
             HStack {
@@ -43,25 +47,29 @@ struct MessagePoll: View {
                         #if os(iOS)
                         .frame(minHeight: 44)
                         #endif
-                        .popover(isPresented: $showingVotes) { PollVotes(poll: poll) }
                 }
             }
+            .popover(isPresented: $showingVotes) { PollVotes(poll: poll) }
         }
         .frame(maxWidth: 480, alignment: .leading).padding(.vertical, 4)
+        .onChange(of: votes) { if votes == 0 { showingVotes = false } }
+        #if os(iOS)
+        .onChange(of: showingVotes) { model.messageOverlayOpen = showingVotes }
+        .onDisappear { if showingVotes { model.messageOverlayOpen = false } }
+        #endif
     }
 
     private func own(_ option: PollOption) -> Bool {
         model.state.membership.map { option.includes(participantId: $0.participant.id) } ?? false
     }
 
-    private func label(_ option: PollOption) -> String {
+    private func label(_ option: PollOption, names: String) -> String {
         let votes = "\(option.text), \(model.text("pollVotes")): \(option.voters.count)"
-        return option.voters.isEmpty ? votes : "\(votes), \(option.who(limit: shownVoters))"
+        return names.isEmpty ? votes : "\(votes), \(names)"
     }
 
-    private func result(_ option: PollOption, people: Int) -> some View {
-        let own = own(option)
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+    private func result(_ option: PollOption, own: Bool, names: String, people: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: readOnly ? "checkmark" : own ? "checkmark.square.fill" : "square")
                 .foregroundStyle(own ? accent : muted).opacity(readOnly && !own ? 0 : 1)
                 .accessibilityHidden(true)
@@ -72,8 +80,8 @@ struct MessagePoll: View {
                 }
                 .yapperFont(.body)
                 share(option, people: people)
-                if !option.voters.isEmpty {
-                    Text(option.who(limit: shownVoters)).yapperFont(.caption).foregroundStyle(muted)
+                if !names.isEmpty {
+                    Text(names).yapperFont(.caption).foregroundStyle(muted)
                 }
             }
         }
@@ -88,7 +96,8 @@ struct MessagePoll: View {
         Capsule().fill(selectedSurface).frame(height: 4)
             .overlay(alignment: .leading) {
                 GeometryReader { track in
-                    Capsule().fill(accent).frame(width: track.size.width * CGFloat(option.voters.count) / CGFloat(max(1, people)))
+                    let ratio = min(1, CGFloat(option.voters.count) / CGFloat(max(1, people)))
+                    Capsule().fill(accent).frame(width: track.size.width * ratio)
                 }
             }
     }
@@ -120,9 +129,9 @@ private struct PollVotes: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         #if os(macOS)
-        .frame(width: 294, height: min(contentHeight, 420))
+        .frame(width: 294, height: contentHeight > 0 ? min(contentHeight, 420) : nil)
         #else
-        .frame(idealWidth: 380, idealHeight: min(contentHeight, 480))
+        .frame(idealWidth: 380, idealHeight: contentHeight > 0 ? min(contentHeight, 480) : nil)
         .padding(.top, 10)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)

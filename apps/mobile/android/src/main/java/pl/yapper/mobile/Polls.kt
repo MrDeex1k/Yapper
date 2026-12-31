@@ -49,6 +49,7 @@ private val OptionShape = RoundedCornerShape(8.dp)
 internal fun MessagePoll(poll: Poll, self: String?, readOnly: Boolean, enabled: Boolean,
     toggle: (Int) -> Unit, showVotes: () -> Unit) {
     val closed = poll.closedAt != null
+    val votes = poll.votes
     val people = poll.people
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (closed || !readOnly) Text(copy(if (closed) "pollClosed" else "pollHint"), color = Muted, fontSize = 12.sp)
@@ -57,8 +58,8 @@ internal fun MessagePoll(poll: Poll, self: String?, readOnly: Boolean, enabled: 
         }
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Text("${copy("pollVotes")}: ${poll.votes} · ${copy("pollVoters")}: $people", Modifier.weight(1f), color = Muted, fontSize = 12.sp)
-            if (poll.votes > 0) TextButton(onClick = showVotes) { Text(copy("showVotes")) }
+            Text("${copy("pollVotes")}: $votes · ${copy("pollVoters")}: $people", Modifier.weight(1f), color = Muted, fontSize = 12.sp)
+            if (votes > 0) TextButton(onClick = showVotes) { Text(copy("showVotes")) }
         }
     }
 }
@@ -177,9 +178,8 @@ internal fun PollForm(model: MobileModel, draft: PollDraft, sent: () -> Unit) {
                     }
                     if (draft.options.size < MAX_POLL_OPTIONS) TextButton(onClick = draft::add, enabled = !state.sending,
                         modifier = Modifier.heightIn(min = 48.dp)) { Text(copy("addPollOption")) }
-                    val error = problem.takeIf { it == "pollDuplicate" } ?: state.error
+                    val error = problem.takeIf { it == "pollDuplicate" } ?: state.connectionProblem ?: state.error
                     if (error != null) Text(copy(error), color = Danger, fontSize = 13.sp)
-                    else state.connectionProblem?.let { Text(copy(it), color = Danger, fontSize = 13.sp) }
                     Primary(copy("sendPoll"), enabled = problem == null && !state.sending && state.connectionProblem == null) {
                         model.client.sendPoll(draft.id, draft.question.text, texts) { stored ->
                             if (stored && model.pollDraft === draft) {

@@ -59,3 +59,13 @@ On local PostgreSQL 19.0 in Docker on Apple Silicon, we compared the poll projec
 | 50 polls                  |       33.258 ms |  25.756 ms |
 
 These are single-session execution times for the SQL projection. They exclude transport, client rendering and concurrent writers.
+
+## Second follow-up, 2026-12-31
+
+- On Android, iOS and macOS, an answer to a poll or vote of a session that has ended no longer changes the next session. A failed vote can be repeated at once there and in Web. New shared Kotlin tests failed against the previous client and pass now. The macOS client has the same changes without a test of its own.
+- The first version of the Web change remembered the last click of every option separately, so a quick choice of one option, then another, then the first again lost the withdrawal. The Chromium poll scenario found it. Web again ignores only two consecutive clicks on the same option, and a unit test covers this.
+- In the terminal, a deleted poll leaves no option selected until an arrow key is pressed, so Enter cannot vote in another poll. Page Up and Page Down move by eight rows, as in the history.
+- Web marks the option that is too long or repeated. A pasted Windows line break becomes one space in every client that creates polls.
+- Editing or deleting a message reads only the fields that the server checks, without the votes of a poll.
+- `pnpm check:full` passed all seven parts with 193 Go tests and two expected skips. All 16 browser scenarios passed in Chromium, WebKit and Firefox. The 94 Web unit tests, 74 terminal tests, 80 GPUI tests in a Linux arm64 container, 74 shared Kotlin tests on the iOS simulator, the Android debug build and lint, the macOS and iOS builds, and the macOS smoke test against a real server passed.
+- The native apps were not driven by hand in this pass.

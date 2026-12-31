@@ -90,12 +90,19 @@ function Fields({
   const nextKey = useRef(minOptions);
   const focusOption = useRef<number | null>(null);
   const pending = useRef<PollInput | null>(null);
-  const filled = options.map((option) => plainLine(option.text)).filter(Boolean);
+  const inFlight = useRef(false);
+  const normalizedOptions = options.map((option) => plainLine(option.text));
+  const filled = normalizedOptions.filter(Boolean);
   const duplicate = hasDuplicate(filled);
+  const optionCounts = new Map<string, number>();
+  for (const option of filled) {
+    const key = option.toLowerCase();
+    optionCounts.set(key, (optionCounts.get(key) ?? 0) + 1);
+  }
   const normalized = plainLine(question);
+  const questionTooLong = Array.from(normalized).length > maxQuestionLength;
   const tooLong =
-    Array.from(normalized).length > maxQuestionLength ||
-    filled.some((option) => Array.from(option).length > maxOptionLength);
+    questionTooLong || filled.some((option) => Array.from(option).length > maxOptionLength);
   const canSend =
     !archived &&
     !disabled &&
@@ -110,10 +117,12 @@ function Fields({
     focusOption.current = null;
   }, [options]);
   function add() {
+    if (sending) return;
     focusOption.current = options.length;
     setOptions([...options, { key: nextKey.current++, text: "" }]);
   }
   function remove(index: number) {
+    if (sending) return;
     focusOption.current = Math.max(0, index - 1);
     setOptions(options.filter((_, other) => other !== index));
   }
@@ -121,16 +130,17 @@ function Fields({
   function advance(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
     event.preventDefault();
+    if (sending) return;
     const inputs = [...(form.current?.querySelectorAll("input") ?? [])];
     const next = inputs[inputs.indexOf(event.currentTarget) + 1];
     if (next) next.focus();
-    else if (options.length < maxOptions && options.at(-1)?.text.trim()) add();
+    else if (options.length < maxOptions && normalizedOptions.at(-1)) add();
   }
   async function send(event: FormEvent) {
     event.preventDefault();
     // React also passes the event to the message form around this dialog.
     event.stopPropagation();
-    if (!canSend) return;
+    if (!canSend || inFlight.current) return;
     const contents = { question: normalized, options: filled };
     // The same poll repeats its request, so the server cannot store it twice.
     if (
@@ -138,6 +148,7 @@ function Fields({
       pending.current.options.join("\n") !== contents.options.join("\n")
     )
       pending.current = { requestId: crypto.randomUUID(), ...contents };
+    inFlight.current = true;
     onSending(true);
     setError(null);
     try {
@@ -145,6 +156,7 @@ function Fields({
     } catch (e) {
       setError(e);
     } finally {
+      inFlight.current = false;
       onSending(false);
     }
   }
@@ -155,6 +167,7 @@ function Fields({
         <Input
           ref={first}
           aria-label={t.pollQuestion}
+          aria-invalid={questionTooLong || undefined}
           value={question}
           readOnly={sending}
           onChange={(event) => setQuestion(event.target.value)}
@@ -162,37 +175,44 @@ function Fields({
         />
       </label>
       <ul>
-        {options.map((option, index) => (
-          <li key={option.key}>
-            <Input
-              aria-label={`${t.pollOption} ${index + 1}`}
-              placeholder={`${t.pollOption} ${index + 1}`}
-              value={option.text}
-              readOnly={sending}
-              onChange={(event) =>
-                setOptions(
-                  options.map((other) =>
-                    other === option ? { ...option, text: event.target.value } : other,
-                  ),
-                )
-              }
-              onKeyDown={advance}
-            />
-            {options.length > minOptions && (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                disabled={sending}
-                aria-label={`${t.removePollOption} ${index + 1}`}
-                title={t.removePollOption}
-                onClick={() => remove(index)}
-              >
-                <X size={16} aria-hidden="true" />
-              </Button>
-            )}
-          </li>
-        ))}
+        {options.map((option, index) => {
+          const text = normalizedOptions[index] ?? "";
+          const invalid =
+            Array.from(text).length > maxOptionLength ||
+            (text !== "" && (optionCounts.get(text.toLowerCase()) ?? 0) > 1);
+          return (
+            <li key={option.key}>
+              <Input
+                aria-label={`${t.pollOption} ${index + 1}`}
+                aria-invalid={invalid || undefined}
+                placeholder={`${t.pollOption} ${index + 1}`}
+                value={option.text}
+                readOnly={sending}
+                onChange={(event) =>
+                  setOptions(
+                    options.map((other) =>
+                      other === option ? { ...option, text: event.target.value } : other,
+                    ),
+                  )
+                }
+                onKeyDown={advance}
+              />
+              {options.length > minOptions && (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  disabled={sending}
+                  aria-label={`${t.removePollOption} ${index + 1}`}
+                  title={t.removePollOption}
+                  onClick={() => remove(index)}
+                >
+                  <X size={16} aria-hidden="true" />
+                </Button>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {options.length < maxOptions && (
         <Button type="button" size="sm" variant="ghost" disabled={sending} onClick={add}>

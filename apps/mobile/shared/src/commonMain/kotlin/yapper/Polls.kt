@@ -18,7 +18,13 @@ data class PollOption(val text: String, val voters: List<Voter>) {
 @Serializable
 data class Poll(val closedAt: String? = null, val options: List<PollOption>) {
     val votes: Int get() = options.sumOf { it.voters.size }
-    val people: Int get() = options.flatMap { it.voters }.distinctBy { it.id }.size
+    val people: Int get() {
+        val ids = HashSet<String>()
+        for (option in options) {
+            for (voter in option.voters) ids.add(voter.id)
+        }
+        return ids.size
+    }
 }
 
 const val MIN_POLL_OPTIONS = 2
@@ -44,7 +50,7 @@ internal data class PollRequest(val form: String, val channelId: String, val que
 
 /** Pasted tabs and line breaks become spaces, because the server accepts only plain lines. */
 internal fun plainLine(text: String): String = buildString(text.length) {
-    for (c in text) append(if (c.isISOControl() || c == '\u2028' || c == '\u2029') ' ' else c)
+    for (c in text.replace("\r\n", " ")) append(if (c.isISOControl() || c == '\u2028' || c == '\u2029') ' ' else c)
 }.trim()
 
 /** The options as they are sent. Fields left empty do not count. */

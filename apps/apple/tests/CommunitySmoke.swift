@@ -70,7 +70,7 @@ enum CommunitySmoke {
 
     /// Asks a question, votes as another person and closes the poll.
     static func polls(_ author: CommunityClient, _ reader: CommunityClient, suffix: String) async throws {
-        guard plainLine("a\u{2028}b\u{2029}c") == "a b c",
+        guard plainLine("a\u{2028}b\u{2029}c") == "a b c", plainLine("a\r\nb") == "a b",
               pollProblem(" ", ["a", "b"]) == "invalid_message", pollProblem("a?", ["Bar", " ", " bar "]) == "pollDuplicate",
               pollProblem("a?", ["a", ""]) == "invalid_message", pollProblem("a?", ["a\tb", "a b"]) == "pollDuplicate",
               pollProblem("a?", (0...maxPollOptions).map(String.init)) == "invalid_message",
