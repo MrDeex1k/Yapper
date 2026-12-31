@@ -10,6 +10,7 @@ struct MessagePoll: View {
     let poll: Poll
     /// An archived channel only shows its polls.
     let archived: Bool
+    var onVotesPresented: (Bool) -> Void = { _ in }
     @State private var showingVotes = false
 
     private var readOnly: Bool { archived || poll.closedAt != nil }
@@ -53,10 +54,8 @@ struct MessagePoll: View {
         }
         .frame(maxWidth: 480, alignment: .leading).padding(.vertical, 4)
         .onChange(of: votes) { if votes == 0 { showingVotes = false } }
-        #if os(iOS)
-        .onChange(of: showingVotes) { model.messageOverlayOpen = showingVotes }
-        .onDisappear { if showingVotes { model.messageOverlayOpen = false } }
-        #endif
+        .onChange(of: showingVotes) { onVotesPresented(showingVotes) }
+        .onDisappear { if showingVotes { onVotesPresented(false) } }
     }
 
     private func own(_ option: PollOption) -> Bool {

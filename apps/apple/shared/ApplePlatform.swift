@@ -24,6 +24,7 @@ func canSaveEdit(_ message: Message, _ body: String) -> Bool { AttachmentsKt.can
 func fileSize(_ bytes: Int64, _ language: String) -> String { AttachmentsKt.fileSize(bytes: bytes, locale: language) }
 func reactionName(_ emoji: String, _ language: String) -> String { ReactionsKt.reactionName(emoji: emoji, locale: language) }
 func pollProblem(_ question: String, _ options: [String]) -> String? { PollsKt.pollProblem(question: question, options: options) }
+func pollLineLength(_ text: String) -> Int32 { PollsKt.pollLineLength(text: text) }
 func staffSectionsForRole(_ role: String) -> [String] { StaffKt.staffSections(role: role) }
 func appleBool(_ value: KotlinBoolean) -> Bool { value.boolValue }
 

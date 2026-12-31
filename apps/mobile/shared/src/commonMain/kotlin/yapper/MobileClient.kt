@@ -106,6 +106,8 @@ class MobileClient internal constructor(
     /** Votes on their way, as the message with the option. */
     private val changingVotes = mutableSetOf<Pair<String, Int>>()
     private var lastVote: Pair<Pair<String, Int>, Long>? = null
+    /** Votes accepted by the server whose message revision has not been refreshed yet. */
+    private val syncedVotes = mutableMapOf<Pair<String, Int>, Pair<Boolean, Long>>()
 
     var state = MobileState(savedServers = readServers())
         private set
@@ -1087,9 +1089,12 @@ class MobileClient internal constructor(
         val channel = state.channel?.takeIf { !it.archived } ?: return
         val self = state.membership?.participant?.id ?: return
         if (state.connectionProblem != null) return
-        val poll = (state.messages?.find { it.id == message.id } ?: message).poll?.takeIf { it.closedAt == null } ?: return
-        val active = !(poll.options.getOrNull(option) ?: return).includes(self)
+        val current = state.messages?.find { it.id == message.id } ?: message
+        val poll = current.poll?.takeIf { it.closedAt == null } ?: return
+        val optionItem = poll.options.getOrNull(option) ?: return
         val change = message.id to option
+        val synced = syncedVotes[change]?.takeIf { it.second == current.revision }?.first
+        val active = !(synced ?: optionItem.includes(self))
         // The answer of a fast server arrives between the two taps of a double tap.
         val started = now()
         if (lastVote?.let { (last, at) -> last == change && started - at in 0..<DOUBLE_TAP_TIME } == true) return
@@ -1101,6 +1106,7 @@ class MobileClient internal constructor(
                     put("option", option)
                     put("active", active)
                 }, authenticated = owner)
+                if (session === owner) syncedVotes[change] = active to current.revision
             } catch (failure: Exception) {
                 if (failure !is CancellationException && session === owner && lastVote?.first == change) {
                     lastVote = null
@@ -1323,6 +1329,7 @@ class MobileClient internal constructor(
         changingReactions.clear()
         changingVotes.clear()
         lastVote = null
+        syncedVotes.clear()
         searchGeneration++
         searchJob?.cancel()
         histories.clear()

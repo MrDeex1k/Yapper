@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -38,7 +40,7 @@ import yapper.Message
 import yapper.Poll
 import yapper.PollOption
 import yapper.SHOWN_VOTERS
-import yapper.messageLength
+import yapper.pollLineLength
 import yapper.pollProblem
 import java.util.UUID
 
@@ -66,6 +68,14 @@ internal fun MessagePoll(poll: Poll, self: String?, readOnly: Boolean, enabled: 
 
 @Composable
 private fun OptionResult(option: PollOption, people: Int, own: Boolean, readOnly: Boolean, enabled: Boolean, toggle: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    var previousOwn by remember { mutableStateOf(own) }
+    LaunchedEffect(own) {
+        if (previousOwn != own) {
+            previousOwn = own
+            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+        }
+    }
     val names = option.who(SHOWN_VOTERS)
     val label = "${option.text}, ${copy("pollVotes")}: ${option.voters.size}" + if (names.isEmpty()) "" else ", $names"
     Row(Modifier.fillMaxWidth().clip(OptionShape).background(Panel).border(1.dp, if (own) Accent else Line, OptionShape)
@@ -196,7 +206,7 @@ internal fun PollForm(model: MobileModel, draft: PollDraft, sent: () -> Unit) {
 
 @Composable
 private fun PollInput(label: String, field: PollField, limit: Int, enabled: Boolean, leave: (PollField) -> Unit, modifier: Modifier = Modifier) {
-    val length = messageLength(field.text)
+    val length = pollLineLength(field.text)
     OutlinedTextField(field.text, { field.text = it }, label = { Text(label) }, singleLine = true, readOnly = !enabled,
         isError = length > limit, supportingText = if (length > limit) ({ Text("$length/$limit") }) else null,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), keyboardActions = KeyboardActions(onNext = { leave(field) }),

@@ -11,7 +11,10 @@ data class Voter(val id: String, val nickname: String)
 data class PollOption(val text: String, val voters: List<Voter>) {
     fun includes(participantId: String): Boolean = voters.any { it.id == participantId }
 
-    fun who(limit: Int = Int.MAX_VALUE): String = listNames(voters.map { it.nickname }, limit)
+    fun who(limit: Int = Int.MAX_VALUE): String {
+        val rest = voters.size - limit
+        return voters.take(limit).joinToString { it.nickname } + if (rest > 0) ", +$rest" else ""
+    }
 }
 
 /** The answers to the question in the text of a message. */
@@ -64,5 +67,8 @@ fun pollProblem(question: String, options: List<String>): String? {
         filled.all { fits(it, MAX_POLL_OPTION) }
     return if (valid) null else "invalid_message"
 }
+
+/** Returns the normalized length that the server checks for a poll question or option. */
+fun pollLineLength(text: String): Int = messageLength(plainLine(text))
 
 private fun fits(text: String, limit: Int): Boolean = messageLength(text) in 1..limit

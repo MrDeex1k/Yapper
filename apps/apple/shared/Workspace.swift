@@ -324,6 +324,8 @@ struct Chat: View {
     @State private var creatingPoll = false
     /// The poll that its author is about to close.
     @State private var closing: Message?
+    /// Messages whose voters popover is open.
+    @State private var openPollVotes = Set<String>()
     var composerFocused: FocusState<Bool>.Binding
 
     private var state: CommunityState { model.state }
@@ -417,7 +419,9 @@ struct Chat: View {
             reacting = nil
             creatingPoll = false
             closing = nil
+            openPollVotes.removeAll()
         }
+        .onChange(of: closingStillOpen) { if !closingStillOpen { closing = nil } }
         .sheet(isPresented: $creatingPoll) { PollForm { sentCount += 1 } }
         .confirmationDialog(t("closePoll"), isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
                             titleVisibility: .visible, presenting: closing) { target in
@@ -441,9 +445,16 @@ struct Chat: View {
         }
     }
 
+    private var closingStillOpen: Bool {
+        guard let target = closing, state.channel?.archived == false, let messages = state.messages else {
+            return closing == nil
+        }
+        return messages.contains { $0.id == target.id && $0.poll != nil && $0.poll?.closedAt == nil }
+    }
+
     #if os(iOS)
     private var overlayOpen: Bool {
-        editing != nil || confirming != nil || enlarged != nil || reacting != nil || creatingPoll || closing != nil
+        editing != nil || confirming != nil || enlarged != nil || reacting != nil || creatingPoll || closing != nil || !openPollVotes.isEmpty
     }
     #endif
 
@@ -576,7 +587,11 @@ struct Chat: View {
                         .frame(maxWidth: 720, alignment: .leading)
                 }
                 if grouped && message.editedAt != nil { edited }
-                if let poll = message.poll { MessagePoll(message: message, poll: poll, archived: channel.archived) }
+                if let poll = message.poll {
+                    MessagePoll(message: message, poll: poll, archived: channel.archived) { presented in
+                        if presented { openPollVotes.insert(message.id) } else { openPollVotes.remove(message.id) }
+                    }
+                }
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
                 MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
             }.frame(maxWidth: .infinity, alignment: .leading)

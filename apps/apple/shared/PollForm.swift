@@ -93,7 +93,7 @@ struct PollForm: View {
 
     private func field(_ label: String, _ line: Binding<Line>, limit: Int) -> some View {
         let id = line.wrappedValue.id
-        let length = Int(chatMessageLength(line.wrappedValue.text))
+        let length = Int(pollLineLength(line.wrappedValue.text))
         return HStack(spacing: 8) {
             TextField(label, text: line.text, prompt: Text(label).foregroundStyle(muted))
                 .textFieldStyle(.plain).submitLabel(.next)

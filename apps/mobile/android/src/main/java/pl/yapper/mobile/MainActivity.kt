@@ -675,16 +675,21 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     var enlarged by rememberSaveable(channel?.id) { mutableStateOf<String?>(null) }
     val shownFile = enlarged?.let { id -> messages.orEmpty().firstNotNullOfOrNull { message -> message.attachments.find { it.id == id } } }
     val reactionMessage = reacting?.let { id -> messages?.find { it.id == id } }
-    val shownPoll = votes?.let { id -> messages?.find { it.id == id }?.poll }
-    // A remote deletion removes the sheet without invoking its dismiss callback.
+    val shownPoll = votes?.let { id -> messages?.find { it.id == id }?.poll?.takeIf { it.votes > 0 } }
+    val closingMessage = closing?.let { target ->
+        if (channel?.archived == true) null
+        else messages?.find { it.id == target.id && it.poll?.closedAt == null }
+    }
+    // A remote deletion, close, or archive removes the sheet without invoking its dismiss callback.
     SideEffect {
         if (messages != null) {
             if (shownFile == null) enlarged = null
             if (reactionMessage == null) reacting = null
             if (shownPoll == null) votes = null
+            if (closingMessage == null) closing = null
         }
         model.messageOverlayOpen = delete != null || reactionMessage != null || shownFile != null ||
-            shownPoll != null || closing != null || pollDraft != null
+            shownPoll != null || closingMessage != null || pollDraft != null
     }
     DisposableEffect(model) { onDispose { model.messageOverlayOpen = false } }
     val received = remember(model) { FileReceiver(model::addFiles) }
@@ -771,10 +776,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
                                 if (grouped && message.editedAt != null) Text(copy("messageEdited"), color = Muted, fontSize = 11.sp)
                                 message.poll?.let { poll ->
                                     MessagePoll(poll, me?.id, readOnly = channel.archived, enabled = state.connectionProblem == null,
-                                        toggle = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                            model.client.toggleVote(message, it)
-                                        }, showVotes = { votes = message.id })
+                                        toggle = { model.client.toggleVote(message, it) }, showVotes = { votes = message.id })
                                 }
                                 message.attachments.forEach { file ->
                                     MessageFile(model, file, enlarge = { enlarged = file.id }, save = { save(file) })
@@ -872,7 +874,7 @@ private fun Chat(model: MobileModel, modifier: Modifier) {
     }
     shownPoll?.let { VotesSheet(it) { votes = null } }
     pollDraft?.let { PollForm(model, it) { list.requestScrollToItem(0) } }
-    closing?.let { message ->
+    closingMessage?.let { message ->
         AlertDialog(onDismissRequest = { closing = null }, title = { Text(copy("closePoll")) },
             text = { Text(copy("confirmClosePoll")) },
             confirmButton = { TextButton(enabled = actionsAllowed, onClick = { model.client.closePoll(message); closing = null }) {

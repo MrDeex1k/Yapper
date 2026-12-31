@@ -9,7 +9,12 @@ struct PollOption: Decodable {
 
     func includes(participantId: String) -> Bool { voters.contains { $0.id == participantId } }
 
-    func who(limit: Int32) -> String { listNames(voters.map(\.nickname), limit: Int(limit)) }
+    func who(limit: Int32) -> String {
+        let count = Int(limit)
+        let shown = voters.prefix(count).map(\.nickname)
+        let rest = voters.count - shown.count
+        return (shown + (rest > 0 ? ["+\(rest)"] : [])).joined(separator: ", ")
+    }
 }
 
 /// The answers to the question in the text of a message.
@@ -69,5 +74,8 @@ func pollProblem(_ question: String, _ options: [String]) -> String? {
         && filled.allSatisfy { fits($0, maxPollOption) }
     return valid ? nil : "invalid_message"
 }
+
+/// Returns the normalized length that the server checks for a poll question or option.
+func pollLineLength(_ text: String) -> Int32 { Int32(chatMessageLength(plainLine(text))) }
 
 private func fits(_ text: String, _ limit: Int) -> Bool { (1...limit).contains(Int(chatMessageLength(text))) }

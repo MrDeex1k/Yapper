@@ -58,6 +58,8 @@ final class CommunityClient {
     /// Votes that are on their way.
     private var changingVotes: Set<Vote> = []
     private var lastVote: (vote: Vote, at: ContinuousClock.Instant)?
+    /// Votes accepted by the server whose message revision has not been refreshed yet.
+    private var syncedVotes: [Vote: (active: Bool, revision: Int64)] = [:]
     private let imageLimit = TurnLimit(4)
     private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
     private var report: Task<Void, Never>?
@@ -1056,11 +1058,12 @@ final class CommunityClient {
     /// Votes for the option or takes the vote back. A repeated click waits for the first one.
     func toggleVote(message: Message, option: Int32) {
         guard let owner = session, let channel = state.channel, !channel.archived, let member = state.membership?.participant,
-              state.connectionProblem == nil,
-              let poll = (state.messages?.first { $0.id == message.id } ?? message).poll, poll.closedAt == nil,
-              poll.options.indices.contains(Int(option)) else { return }
-        let active = !poll.options[Int(option)].includes(participantId: member.id)
+              state.connectionProblem == nil else { return }
+        let current = state.messages?.first { $0.id == message.id } ?? message
+        guard let poll = current.poll, poll.closedAt == nil, poll.options.indices.contains(Int(option)) else { return }
         let vote = Vote(messageID: message.id, option: option)
+        let synced = syncedVotes[vote].flatMap { $0.revision == current.revision ? $0.active : nil }
+        let active = !(synced ?? poll.options[Int(option)].includes(participantId: member.id))
         // The answer of a fast server arrives between the two clicks of a double click.
         if let lastVote, lastVote.vote == vote, lastVote.at.duration(to: .now) < .milliseconds(500) { return }
         guard changingVotes.insert(vote).inserted else { return }
@@ -1070,6 +1073,7 @@ final class CommunityClient {
             do {
                 try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/votes",
                                   body: ["option": option, "active": active], using: owner)
+                if session?.id == owner.id { syncedVotes[vote] = (active, current.revision) }
             } catch where Self.isCancellation(error) {
             } catch {
                 if session?.id == owner.id {
@@ -1223,6 +1227,7 @@ final class CommunityClient {
         changingReactions = []
         changingVotes = []
         lastVote = nil
+        syncedVotes = [:]
         stopSearch()
         report?.cancel()
         report = nil
