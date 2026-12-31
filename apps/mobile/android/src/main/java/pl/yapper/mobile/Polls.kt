@@ -156,6 +156,7 @@ internal fun PollForm(model: MobileModel, draft: PollDraft, sent: () -> Unit) {
     val state = model.state
     val title = copy("createPoll")
     val texts = draft.options.map { it.text }
+    val archived = state.channel?.archived == true
     val problem = pollProblem(draft.question.text, texts)
     // The answer to a poll on its way decides whether the form is still needed.
     fun close() { if (!state.sending) model.closePollForm() }
@@ -188,9 +189,9 @@ internal fun PollForm(model: MobileModel, draft: PollDraft, sent: () -> Unit) {
                     }
                     if (draft.options.size < MAX_POLL_OPTIONS) TextButton(onClick = draft::add, enabled = !state.sending,
                         modifier = Modifier.heightIn(min = 48.dp)) { Text(copy("addPollOption")) }
-                    val error = problem.takeIf { it == "pollDuplicate" } ?: state.connectionProblem ?: state.error
+                    val error = if (archived) "archivedNotice" else problem.takeIf { it == "pollDuplicate" } ?: state.connectionProblem ?: state.error
                     if (error != null) Text(copy(error), color = Danger, fontSize = 13.sp)
-                    Primary(copy("sendPoll"), enabled = problem == null && !state.sending && state.connectionProblem == null) {
+                    Primary(copy("sendPoll"), enabled = !archived && problem == null && !state.sending && state.connectionProblem == null) {
                         model.client.sendPoll(draft.id, draft.question.text, texts) { stored ->
                             if (stored && model.pollDraft === draft) {
                                 model.closePollForm()

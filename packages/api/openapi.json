@@ -2002,7 +2002,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MessageSaved"
+                  "$ref": "#/components/schemas/VoteSaved"
                 }
               }
             }
@@ -3744,22 +3744,10 @@
             "items": {
               "$ref": "#/components/schemas/PollOption"
             }
-          }
-        },
-        "required": ["options"]
-      },
-      "PollOption": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "text": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80
           },
           "voters": {
             "type": "array",
-            "description": "In the order of voting.",
+            "description": "Each voter appears once. Option indices refer to this array.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -3774,6 +3762,27 @@
               },
               "required": ["id", "nickname"]
             }
+          }
+        },
+        "required": ["options", "voters"]
+      },
+      "PollOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "voters": {
+            "type": "array",
+            "description": "Zero-based indices into poll.voters, in voting order.",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "uniqueItems": true
           }
         },
         "required": ["text", "voters"]
@@ -4074,6 +4083,20 @@
           }
         },
         "required": ["results", "before"]
+      },
+      "VoteSaved": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "saved": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": ["saved", "revision"]
       }
     },
     "securitySchemes": {

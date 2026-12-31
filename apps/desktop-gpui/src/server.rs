@@ -182,21 +182,8 @@ pub struct Reaction {
     pub participants: Vec<Person>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Poll {
-    /// The time is not shown, so a present value only means that voting has ended.
-    #[serde(default)]
-    pub closed_at: Option<String>,
-    pub options: Vec<PollOption>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct PollOption {
-    pub text: String,
-    /// Everyone who chose this option, in the order of their choice.
-    pub voters: Vec<Person>,
-}
+pub(crate) type Poll = yapper_poll_wire::Poll<Person>;
+pub(crate) type PollOption = yapper_poll_wire::PollOption<Person>;
 
 /// Someone who reacted or voted.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -736,14 +723,18 @@ impl Session {
         message_id: &str,
         option: usize,
         change: VoteChange,
-    ) -> Result<(), Failure> {
-        self.mutate_message(
-            channel_id,
-            message_id,
-            "votes",
-            json!({"option": option, "active": change == VoteChange::Cast}),
-        )
-        .await
+    ) -> Result<i64, Failure> {
+        let channel = uuid::Uuid::parse_str(channel_id).map_err(|_| Failure::Data)?;
+        let message = uuid::Uuid::parse_str(message_id).map_err(|_| Failure::Data)?;
+        let active = change == VoteChange::Cast;
+        let saved: yapper_poll_wire::VoteSaved = self
+            .request(
+                Method::POST,
+                &format!("/api/v1/channels/{channel}/messages/{message}/votes"),
+                Some(json!({ "option": option, "active": active })),
+            )
+            .await?;
+        Ok(saved.revision)
     }
 
     pub async fn close_poll(&self, channel_id: &str, message_id: &str) -> Result<(), Failure> {

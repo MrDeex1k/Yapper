@@ -18,6 +18,7 @@ packages/ui/          Shared design-system components
 packages/i18n/        Shared UI translations and locale helpers
 packages/api/         Generated TS contracts and client transport
 crates/event-policy/  Shared Rust timing rules for the live event connection
+crates/poll-wire/     Shared Rust decoding of poll options, voters and vote acknowledgments
 crates/message-text/  Shared Rust rules for links and day headings in messages
 crates/voice-policy/  Shared Rust microphone publication and return rules
 server/               Go application module

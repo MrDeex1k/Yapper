@@ -15,6 +15,7 @@ import type {
   ReactionInput,
   PollInput,
   VoteInput,
+  VoteSaved,
   MessageEdit,
   MessageRetention,
   SendInput,
@@ -403,7 +404,7 @@ export const api = {
   sendPoll: (channel: string, input: PollInput) =>
     request<Message>(`/api/v1/channels/${channel}/polls`, input),
   setVote: (channel: string, id: string, input: VoteInput) =>
-    request(`/api/v1/channels/${channel}/messages/${id}/votes`, input),
+    request<VoteSaved>(`/api/v1/channels/${channel}/messages/${id}/votes`, input),
   closePoll: (channel: string, id: string) =>
     request(`/api/v1/channels/${channel}/messages/${id}/close`, {}),
   markRead: (channel: string, sequence: number) =>

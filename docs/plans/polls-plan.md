@@ -54,8 +54,8 @@ Not included: anonymous votes, single-choice polls, closing at a set time, optio
 
 ```
 Message    { …, poll?: Poll }                       // absent for other messages
-Poll       { closedAt?: time, options: PollOption[] }
-PollOption { text: string, voters: Voter[] }        // in the order of voting
+Poll       { closedAt?: time, voters: Voter[], options: PollOption[] }
+PollOption { text: string, voters: number[] }       // indices into poll.voters, in voting order
 Voter      { id: uuid, nickname: string }
 ```
 
@@ -63,7 +63,7 @@ Voter      { id: uuid, nickname: string }
 
 `POST /channels/{id}/messages/{message}/close` with `{}` closes the poll of the caller. Repeating it succeeds and changes nothing.
 
-Both return `200 {"saved":true}`. A change gives the message a new `revision` and publishes `messages.changed`. It does not change `bodyRevision`, `editedAt`, or unread state.
+Voting returns `200 {"saved":true,"revision":58}` with the current message revision, even on a retry. Closing returns `200 {"saved":true}`. A change gives the message a new `revision` and publishes `messages.changed`. It does not change `bodyRevision`, `editedAt`, or unread state.
 
 | Response               | Cause                                                                                  |
 | ---------------------- | -------------------------------------------------------------------------------------- |
@@ -161,13 +161,14 @@ Each line has a test in the named tasks.
 **Produces:**
 
 ```go
-type Poll struct { ClosedAt *time.Time `json:"closedAt,omitempty"`; Options []PollOption `json:"options"` }
-type PollOption struct { Text string `json:"text"`; Voters []Voter `json:"voters"` } // never null
+type Poll struct { ClosedAt *time.Time `json:"closedAt,omitempty"`; Voters []Voter `json:"voters"`; Options []PollOption `json:"options"` }
+type PollOption struct { Text string `json:"text"`; Voters []int `json:"voters"` } // never null
 type Voter struct { ID string `json:"id"`; Nickname string `json:"nickname"` }
 // Message gains Poll *Poll `json:"poll,omitempty"`.
 
 func (s *Store) SendPoll(ctx context.Context, actor, channel, requestID, question string, options []string) (Message, *CreatedMessage, error)
-func (s *Store) SetVote(ctx context.Context, actor, channel, id string, option int, active bool) (bool, error)
+type PollChange struct { Changed bool; Revision int64 }
+func (s *Store) SetVote(ctx context.Context, actor, channel, id string, option int, active bool) (PollChange, error)
 func (s *Store) ClosePoll(ctx context.Context, actor, channel, id string) (bool, error)
 var ErrPollClosed error // 409 poll_closed
 var ErrNoPoll error     // 400 invalid_request
@@ -201,7 +202,7 @@ CREATE INDEX poll_votes_participant ON poll_votes(participant_id);
 ```
 
 - [x] Write failing store tests:
-  - `TestPoll`: a new poll has its options in order, empty non-null `voters`, and `CreatedMessage.Poll` set; an ordinary message has `Poll == nil`. One person votes for options 0 and 2, withdraws 0, and only 2 remains. Repeating a vote returns `false` and keeps the revision. Voters appear in the order of voting. A vote changes `Revision` but not `BodyRevision` or `EditedAt`.
+  - `TestPoll`: a new poll has its options in order, empty non-null `voters`, and `CreatedMessage.Poll` set; an ordinary message has `Poll == nil`. One person votes for options 0 and 2, withdraws 0, and only 2 remains. Repeating a vote returns `Changed: false` and keeps the revision. Voters appear in the order of voting. A vote changes `Revision` but not `BodyRevision` or `EditedAt`.
   - `TestPollRetry`: the same request after a vote and after closing returns the same ID and a nil `*CreatedMessage`. Another question, another option, another order, and a plain `Send` with the same request ID and text each return `ErrConflict`. `SendPoll` with the request ID of a plain message also does.
   - `TestClosePoll`: another participant and a moderator get `ErrDenied`; the author succeeds; a repeat returns `false`; a later vote or withdrawal returns `ErrPollClosed`; the votes remain.
   - `TestVoteWaitsForClosing`: a transaction holds the channel lock and closes the poll while `SetVote` waits. After the commit, `SetVote` returns `ErrPollClosed` and `poll_votes` is empty.

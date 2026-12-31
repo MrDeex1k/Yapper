@@ -42,9 +42,15 @@ fn line(text: &str) -> Cow<'_, str> {
 
 fn has_duplicate(filled: &[String]) -> bool {
     let mut seen = HashSet::with_capacity(filled.len());
-    !filled
-        .iter()
-        .all(|option| seen.insert(option.to_lowercase()))
+    let nfc = icu_normalizer::ComposingNormalizer::new_nfc();
+    filled.iter().any(|option| {
+        let key = nfc
+            .normalize(option)
+            .replace('İ', "i")
+            .to_lowercase()
+            .replace('ς', "σ");
+        !seen.insert(key)
+    })
 }
 
 pub(super) fn normalized_len(text: &str) -> usize {
@@ -116,6 +122,14 @@ mod tests {
         assert!(!accepts(&"ż".repeat(201), &options(2)));
         assert!(!accepts("  ", &options(2)));
 
+        for pair in [
+            ["İ", "i"],
+            ["ΟΣ", "οσ"],
+            ["ς", "σ"],
+            ["Cafe\u{301}", "CAFÉ"],
+        ] {
+            assert!(check("?", &pair).duplicate);
+        }
         let same = ["Łódź".to_owned(), " łódŹ ".to_owned()];
         assert!(check("Question?", &same).duplicate);
         assert!(!accepts("Question?", &same));

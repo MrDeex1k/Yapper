@@ -60,11 +60,12 @@
       "bodyRevision": 0,
       "reactions": [],
       "poll": {
+        "voters": [{ "id": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a03", "nickname": "Zażółć" }],
         "closedAt": "2026-12-22T11:00:00Z",
         "options": [
           {
             "text": "Da Grasso",
-            "voters": [{ "id": "0198f1d2-7a10-7c31-9f55-2f6d3c1b0a03", "nickname": "Zażółć" }]
+            "voters": [0]
           },
           { "text": "W domu", "voters": [] }
         ]

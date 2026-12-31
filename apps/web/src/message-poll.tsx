@@ -34,6 +34,13 @@ export function MessagePoll({
   const { poll } = message;
   const { votes, people } = poll ? pollTotals(poll) : { votes: 0, people: 0 };
   const canVote = Boolean(poll && !poll.closedAt && !readOnly);
+  const latest = useRef(message.revision);
+  useLayoutEffect(() => {
+    latest.current = message.revision;
+    for (const [index, vote] of synced.current) {
+      if (!canVote || vote.revision <= message.revision) synced.current.delete(index);
+    }
+  }, [message.revision, canVote]);
   const previousCanVote = useRef(canVote);
   useLayoutEffect(() => {
     // Withdrawing the last vote or locking the poll unmounts the focused control; keep focus in the row.
@@ -56,13 +63,14 @@ export function MessagePoll({
     if (sending.current.has(option)) return;
     if (last.current?.option === option && at - last.current.at < doubleClickTime) return;
     const pending = synced.current.get(option);
-    const active = !(pending && pending.revision === message.revision ? pending.active : own);
+    const active = !(pending && pending.revision > message.revision ? pending.active : own);
     last.current = { option, at };
     sending.current.add(option);
     setError(null);
     try {
-      await api.setVote(message.channelId, message.id, { option, active });
-      synced.current.set(option, { active, revision: message.revision });
+      const { revision } = await api.setVote(message.channelId, message.id, { option, active });
+      if (revision > latest.current) synced.current.set(option, { active, revision });
+      else synced.current.delete(option);
     } catch (e) {
       // Nothing was saved, so the next click is not a repeat.
       if (last.current?.option === option) last.current = null;
@@ -94,13 +102,13 @@ export function MessagePoll({
       )}
       <ul className="poll-options">
         {poll.options.map(({ text, voters }, index) => {
-          const own = voters.some((voter) => voter.id === self);
+          const own = voters.some((index) => poll.voters[index]?.id === self);
           const result = (
             <>
               <span className="poll-text">{text}</span>
               <span className="poll-count">{voters.length}</span>
               <progress aria-hidden="true" max={Math.max(1, people)} value={voters.length} />
-              {voters.length > 0 && <small>{voterNames(voters)}</small>}
+              {voters.length > 0 && <small>{voterNames(poll.voters, voters)}</small>}
             </>
           );
           return (
@@ -188,7 +196,7 @@ function PollVotes({
                 .map(({ text, voters }) => (
                   <li key={text}>
                     <strong>{text}</strong>
-                    <span>{voters.map((voter) => voter.nickname).join(", ")}</span>
+                    <span>{voters.map((index) => poll.voters[index]?.nickname).join(", ")}</span>
                   </li>
                 ))}
             </ul>

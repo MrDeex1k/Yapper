@@ -1113,15 +1113,17 @@ export interface components {
        */
       closedAt?: string;
       options: components["schemas"]["PollOption"][];
-    };
-    PollOption: {
-      text: string;
-      /** @description In the order of voting. */
+      /** @description Each voter appears once. Option indices refer to this array. */
       voters: {
         /** Format: uuid */
         id: string;
         nickname: string;
       }[];
+    };
+    PollOption: {
+      text: string;
+      /** @description Zero-based indices into poll.voters, in voting order. */
+      voters: number[];
     };
     /** @description The question and the options are single lines. Two options must differ in more than letter case. */
     PollInput: {
@@ -1213,6 +1215,10 @@ export interface components {
       results: components["schemas"]["SearchResult"][];
       /** Format: int64 */
       before: number;
+    };
+    VoteSaved: {
+      saved: boolean;
+      revision: number;
     };
   };
   responses: never;
@@ -2600,7 +2606,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["MessageSaved"];
+          "application/json": components["schemas"]["VoteSaved"];
         };
       };
       /** @description Stable error code. */

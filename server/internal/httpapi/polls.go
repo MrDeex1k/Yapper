@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -22,8 +24,11 @@ func validOptions(options []string) bool {
 	}
 	seen := map[string]bool{}
 	for _, option := range options {
-		key := strings.ToLower(option)
-		if !validLine(option, maxOption) || seen[key] {
+		if !validLine(option, maxOption) {
+			return false
+		}
+		key := strings.ReplaceAll(strings.ToLower(norm.NFC.String(option)), "ς", "σ")
+		if seen[key] {
 			return false
 		}
 		seen[key] = true
@@ -71,8 +76,15 @@ func (a *CommunityAPI) setVote(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_request")
 		return
 	}
-	changed, err := a.store.SetVote(r.Context(), p.participant.ID, channel, id, *input.Option, *input.Active)
-	a.messageResult(w, channel, changed, err)
+	result, err := a.store.SetVote(r.Context(), p.participant.ID, channel, id, *input.Option, *input.Active)
+	if err != nil {
+		resultError(w, err)
+		return
+	}
+	if result.Changed {
+		a.messagesChanged(channel)
+	}
+	writeJSON(w, 200, map[string]any{"saved": true, "revision": result.Revision})
 }
 
 func (a *CommunityAPI) closePoll(w http.ResponseWriter, r *http.Request) {

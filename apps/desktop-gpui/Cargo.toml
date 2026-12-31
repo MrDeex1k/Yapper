@@ -12,6 +12,7 @@ global-hotkey = "=0.11.0"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui-component = "=1.1.0"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 image = { version = "=0.25.10", default-features = false, features = [
   "bmp",
   "gif",
@@ -52,6 +53,7 @@ url = "=2.5.9"
 uuid = { version = "=1.29.3", features = ["v4"] }
 yapper-event-policy = { path = "../../crates/event-policy" }
 yapper-message-text = { path = "../../crates/message-text" }
+yapper-poll-wire = { path = "../../crates/poll-wire" }
 yapper-voice-policy = { path = "../../crates/voice-policy" }
 
 [target.'cfg(target_os = "windows")'.dependencies]

@@ -29,33 +29,37 @@ const { createRoot } = await import("react-dom/client");
 const { MessagePoll } = await import("../src/message-poll");
 const { MessageHistory } = await import("../src/message-history");
 const { PollForm } = await import("../src/poll-form");
-const { pollTotals, voterNames } = await import("../src/polls");
+const { pollTotals, voterNames, checkPoll } = await import("../src/polls");
 const { MessageComposer } = await import("../src/message-composer");
 const { createDrafts } = await import("../src/drafts");
 
 const t = messages.en;
 const voter = (id: string) => ({ id, nickname: id });
-const poll = (voters: string[][], closedAt?: string): Message => ({
-  id: "poll",
-  sequence: 1,
-  channelId: "general",
-  authorId: "author",
-  nickname: "author",
-  requestId: "request",
-  body: "Where?",
-  createdAt: "2026-12-01T10:00:00Z",
-  revision: 1,
-  bodyRevision: 0,
-  attachments: [],
-  reactions: [],
-  poll: {
-    ...(closedAt && { closedAt }),
-    options: voters.map((people, index) => ({
-      text: `Option ${index}`,
-      voters: people.map(voter),
-    })),
-  },
-});
+const poll = (voters: string[][], closedAt?: string): Message => {
+  const ids = [...new Set(voters.flat())];
+  return {
+    id: "poll",
+    sequence: 1,
+    channelId: "general",
+    authorId: "author",
+    nickname: "author",
+    requestId: "request",
+    body: "Where?",
+    createdAt: "2026-12-01T10:00:00Z",
+    revision: 1,
+    bodyRevision: 0,
+    attachments: [],
+    reactions: [],
+    poll: {
+      ...(closedAt && { closedAt }),
+      voters: ids.map(voter),
+      options: voters.map((people, index) => ({
+        text: `Option ${index}`,
+        voters: people.map((id) => ids.indexOf(id)),
+      })),
+    },
+  };
+};
 
 let container: HTMLElement;
 let root: ReturnType<typeof createRoot>;
@@ -93,12 +97,12 @@ test("totals count votes and distinct people", () => {
 });
 
 test("an option names three voters and counts the others", () => {
-  expect(voterNames(["a", "b", "c"].map(voter))).toBe("a, b, c");
-  expect(voterNames(["a", "b", "c", "d", "e"].map(voter))).toBe("a, b, c, +2");
+  expect(voterNames(["a", "b", "c"].map(voter), [0, 1, 2])).toBe("a, b, c");
+  expect(voterNames(["a", "b", "c", "d", "e"].map(voter), [0, 1, 2, 3, 4])).toBe("a, b, c, +2");
 });
 
 test("a second click waits for the answer to the first", async () => {
-  const answer = Promise.withResolvers<{ saved: true }>();
+  const answer = Promise.withResolvers<{ saved: true; revision: number }>();
   const vote = spyOn(api, "setVote").mockImplementation(() => answer.promise);
   try {
     await show(poll([[], ["me", "other"]]));
@@ -110,7 +114,7 @@ test("a second click waits for the answer to the first", async () => {
     expect(vote.mock.calls).toEqual([["general", "poll", { option: 0, active: true }]]);
     await act(async () => checkboxes()[1]!.click());
     expect(vote.mock.calls[1]).toEqual(["general", "poll", { option: 1, active: false }]);
-    await act(async () => answer.resolve({ saved: true }));
+    await act(async () => answer.resolve({ saved: true, revision: 3 }));
     // Only the version of the server changes what is shown.
     expect(checkboxes().map((box) => box.checked)).toEqual([false, true]);
     expect(container.textContent).toContain("Votes: 2 · People: 2");
@@ -120,7 +124,7 @@ test("a second click waits for the answer to the first", async () => {
 });
 
 test("a double click casts one vote even if the answer comes between the clicks", async () => {
-  const vote = spyOn(api, "setVote").mockResolvedValue({ saved: true });
+  const vote = spyOn(api, "setVote").mockResolvedValue({ saved: true, revision: 3 });
   const now = spyOn(performance, "now").mockReturnValue(1_000);
   try {
     await show(poll([[], []]));
@@ -141,7 +145,7 @@ test("a double click casts one vote even if the answer comes between the clicks"
 });
 
 test("another option between two clicks makes the second one a change of mind", async () => {
-  const vote = spyOn(api, "setVote").mockResolvedValue({ saved: true });
+  const vote = spyOn(api, "setVote").mockResolvedValue({ saved: true, revision: 3 });
   const now = spyOn(performance, "now").mockReturnValue(1_000);
   try {
     await show(poll([[], []]));
@@ -387,6 +391,17 @@ test("sending a poll leaves the message draft alone", async () => {
       ),
     );
     await act(async () => button(t.createPoll)!.click());
+    const add = spyOn(drafts, "addFiles").mockReturnValue(true);
+    const drop = new browser.Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", {
+      value: { types: ["Files"], files: [new browser.File(["foo"], "abc.txt")] },
+    });
+    await act(async () => {
+      document.querySelector(".poll-form")!.dispatchEvent(drop as unknown as Event);
+    });
+    expect(drop.defaultPrevented).toBe(true);
+    expect(add).not.toHaveBeenCalled();
+    add.mockRestore();
     await type(t.pollQuestion, "Where?");
     await type(optionLabel(1), "Here");
     await type(optionLabel(2), "There");
@@ -486,4 +501,43 @@ test("withdrawing the last vote does not steal focus from an idle document", asy
   expect(document.activeElement).toBe(document.body);
   await render([]);
   expect(document.activeElement).toBe(document.body);
+});
+
+test("an intermediate revision cannot cancel a confirmed vote", async () => {
+  const answer = Promise.withResolvers<{ saved: true; revision: number }>();
+  const vote = spyOn(api, "setVote").mockImplementation(() => answer.promise);
+  const now = spyOn(performance, "now").mockReturnValue(1000);
+  try {
+    await show(poll([[], []]));
+    await act(async () => checkboxes()[0]!.click());
+    await show({ ...poll([[], ["other"]]), revision: 2 });
+    await act(async () => answer.resolve({ saved: true, revision: 3 }));
+    now.mockReturnValue(1600);
+    await act(async () => checkboxes()[0]!.click());
+    expect(vote.mock.calls.map(([, , change]) => change.active)).toEqual([true, false]);
+    // A later choice on another device supersedes the acknowledged withdrawal.
+    await show({ ...poll([["me"], ["other"]]), revision: 5 });
+    now.mockReturnValue(2200);
+    await act(async () => checkboxes()[0]!.click());
+    expect(vote.mock.calls[2]?.[2].active).toBe(false);
+  } finally {
+    vote.mockRestore();
+    now.mockRestore();
+  }
+});
+
+test("poll options compare canonical forms, dotted I and both sigmas", () => {
+  for (const pair of [
+    ["İ", "i"],
+    ["ΟΣ", "οσ"],
+    ["ς", "σ"],
+    ["Cafe\u0301", "CAFÉ"],
+  ]) {
+    expect(
+      checkPoll(
+        "?",
+        pair.map((text) => ({ text })),
+      ).duplicate,
+    ).toBe(true);
+  }
 });

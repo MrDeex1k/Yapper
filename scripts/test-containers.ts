@@ -509,7 +509,10 @@ if (process.argv.includes("--verify-persistence")) {
   const poll = history.data.messages[1]!.poll;
   assert(poll?.closedAt, "The restored poll is open");
   assert.deepEqual(
-    poll.options.map(({ text, voters }) => [text, voters.map((voter) => voter.nickname)]),
+    poll.options.map(({ text, voters }) => [
+      text,
+      voters.map((index) => poll.voters[index]!.nickname),
+    ]),
     [
       ["Da Grasso", []],
       ["Pizza Hut", ["Guest Two", "Guest One"]],
@@ -888,11 +891,12 @@ const poll = await call<Schemas["Message"]>(`/api/v1/channels/${channel}/polls`,
 expect(poll.response.status, 200, "poll");
 const pollPath = `/api/v1/channels/${channel}/messages/${poll.data.id}`;
 for (const guest of [secondGuest, firstGuest]) {
-  const voted = await call(`${pollPath}/votes`, {
+  const voted = await call<Schemas["VoteSaved"]>(`${pollPath}/votes`, {
     body: { option: 1, active: true },
     cookie: guest.cookie,
   });
   expect(voted.response.status, 200, "vote");
+  assert(voted.data.revision > poll.data.revision);
 }
 expect(
   (await call(`${pollPath}/close`, { body: {}, cookie: firstGuest.cookie })).response.status,

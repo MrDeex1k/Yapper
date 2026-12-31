@@ -48,6 +48,7 @@ export function MessageComposer({
   const [tooMany, setTooMany] = useState(false);
   const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const pollOpen = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
   const filesReady = files.every((file) => file.id);
   const canSend = !disabled && !sending && filesReady && (body.trim() !== "" || files.length > 0);
@@ -67,6 +68,7 @@ export function MessageComposer({
     if (!event.dataTransfer?.types.includes("Files")) return;
     // Without this the browser would leave the page and open the file.
     event.preventDefault();
+    if (pollOpen.current) return;
     if (event.type === "drop") add(event.dataTransfer.files);
     setDragging(event.type === "dragover" && !disabled && !sending);
   });
@@ -186,6 +188,10 @@ export function MessageComposer({
           <Paperclip size={19} aria-hidden="true" />
         </Button>
         <PollForm
+          onVisibility={(open) => {
+            pollOpen.current = open;
+            if (open) setDragging(false);
+          }}
           archived={archived}
           channelId={channelId}
           locale={locale}

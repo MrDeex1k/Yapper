@@ -37,6 +37,7 @@ export type ReactionInput = components["schemas"]["ReactionInput"];
 export type Poll = components["schemas"]["Poll"];
 export type PollOption = components["schemas"]["PollOption"];
 export type PollInput = components["schemas"]["PollInput"];
+export type VoteSaved = components["schemas"]["VoteSaved"];
 export type VoteInput = components["schemas"]["VoteInput"];
 export type AttachmentStorage = components["schemas"]["AttachmentStorage"];
 

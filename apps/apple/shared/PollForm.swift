@@ -21,7 +21,8 @@ struct PollForm: View {
     private var sending: Bool { model.state.sending }
     private var texts: [String] { options.map(\.text) }
     private var problem: String? { pollProblem(question.text, texts) }
-    private var maySend: Bool { problem == nil && !sending && model.state.connectionProblem == nil }
+    private var archived: Bool { model.state.channel?.archived == true }
+    private var maySend: Bool { !archived && problem == nil && !sending && model.state.connectionProblem == nil }
 
     #if os(iOS)
     var body: some View {
@@ -83,7 +84,8 @@ struct PollForm: View {
                 .frame(minHeight: 44)
                 #endif
         }
-        if problem == "pollDuplicate" { failure("pollDuplicate") }
+        if archived { failure("archivedNotice") }
+        else if problem == "pollDuplicate" { failure("pollDuplicate") }
         else if let error = model.state.connectionProblem ?? model.state.error { failure(error) }
     }
 

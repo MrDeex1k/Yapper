@@ -62,12 +62,13 @@ func (f pollFixture) poll(channel string) Message {
 	return m
 }
 
-func (f pollFixture) vote(p Participant, m Message, option int, active, changes bool) {
+func (f pollFixture) vote(p Participant, m Message, option int, active, changes bool) int64 {
 	f.t.Helper()
-	changed, err := f.SetVote(f.t.Context(), p.ID, m.ChannelID, m.ID, option, active)
-	if err != nil || changed != changes {
-		f.t.Fatalf("%s option=%d active=%v: changed=%v, %v", p.Nickname, option, active, changed, err)
+	result, err := f.SetVote(f.t.Context(), p.ID, m.ChannelID, m.ID, option, active)
+	if err != nil || result.Changed != changes || result.Revision <= 0 {
+		f.t.Fatalf("%s option=%d active=%v: changed=%v, %v", p.Nickname, option, active, result, err)
 	}
+	return result.Revision
 }
 
 func (f pollFixture) latest() Message {
@@ -97,7 +98,7 @@ func pollSummary(m Message) string {
 	for _, option := range m.Poll.Options {
 		text := option.Text + ":"
 		for _, voter := range option.Voters {
-			text += " " + voter.Nickname
+			text += " " + m.Poll.Voters[voter].Nickname
 		}
 		parts = append(parts, text)
 	}
@@ -115,7 +116,7 @@ func TestPoll(t *testing.T) {
 		t.Fatal(got)
 	}
 	for _, m := range []Message{m, f.latest()} {
-		if slices.ContainsFunc(m.Poll.Options, func(o PollOption) bool { return o.Voters == nil }) {
+		if m.Poll.Voters == nil || slices.ContainsFunc(m.Poll.Options, func(o PollOption) bool { return o.Voters == nil }) {
 			t.Fatalf("voters are null: %+v", m.Poll)
 		}
 	}
@@ -123,16 +124,23 @@ func TestPoll(t *testing.T) {
 	f.vote(f.guest, m, 0, true, true)
 	f.vote(f.guest, m, 2, true, true)
 	f.vote(f.owner, m, 2, true, true)
-	f.vote(f.guest, m, 0, false, true)
+	if got := f.latest().Poll; len(got.Voters) != 2 || got.Options[0].Voters[0] != got.Options[2].Voters[0] {
+		t.Fatalf("duplicate voter: %+v", got)
+	}
+	revision := f.vote(f.guest, m, 0, false, true)
 	voted := f.latest()
+	if voted.Revision != revision {
+		t.Fatalf("withdrawal acknowledged at %d, stored at %d", revision, voted.Revision)
+	}
 	if got := pollSummary(voted); got != "Da Grasso: | Pizza Hut: | W domu: guest owner" {
 		t.Fatal(got)
 	}
 	if voted.Revision <= m.Revision || voted.BodyRevision != m.BodyRevision || voted.EditedAt != nil {
 		t.Fatalf("a vote changed the wrong fields: %+v", voted)
 	}
-	f.vote(f.guest, m, 2, true, false)
-	f.vote(f.guest, m, 0, false, false)
+	if f.vote(f.guest, m, 2, true, false) != revision || f.vote(f.guest, m, 0, false, false) != revision {
+		t.Fatal("retry did not acknowledge the current revision")
+	}
 	if again := f.latest(); again.Revision != voted.Revision {
 		t.Fatalf("a repeated vote moved the revision to %d", again.Revision)
 	}

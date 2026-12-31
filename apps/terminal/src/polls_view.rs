@@ -82,7 +82,7 @@ impl Selection {
 }
 
 impl Votes {
-    /// Returns whether to cast or withdraw the vote and the message revision, or `None` when
+    /// Returns whether to cast or withdraw the vote, or `None` when
     /// the press sends nothing.
     fn press(
         &mut self,
@@ -91,7 +91,7 @@ impl Votes {
         me: Uuid,
         archived: bool,
         now: Instant,
-    ) -> Option<(bool, i64)> {
+    ) -> Option<bool> {
         let (id, option) = place;
         let (message, poll) = polls_of(history).find(|(message, _)| message.id == id)?;
         let option = poll.options.get(option)?;
@@ -103,15 +103,15 @@ impl Votes {
             return None;
         }
         let own = match self.synced.get(&place) {
-            Some(&(active, revision)) if revision == message.revision => active,
+            Some(&(active, revision)) if revision > message.revision => active,
             _ => is_own(&option.voters, me),
         };
-        Some((!own, message.revision))
+        Some(!own)
     }
 
-    fn answered(&mut self, place: Place, revision: i64, active: bool, ok: bool) {
+    fn answered(&mut self, place: Place, active: bool, saved: Option<i64>) {
         self.running.remove(&place);
-        if ok {
+        if let Some(revision) = saved {
             self.synced.insert(place, (active, revision));
         } else if self.last.is_some_and(|(last, _)| last == place) {
             self.last = None;
@@ -132,7 +132,7 @@ pub(crate) async fn browse(
     let mut selection = Selection::default();
     let mut scroll = Scroll::default();
     let mut votes = Votes::default();
-    let mut requests: JoinSet<(Place, i64, bool, Result<(), Error>)> = JoinSet::new();
+    let mut requests: JoinSet<(Place, bool, Result<i64, Error>)> = JoinSet::new();
     let mut problem = None;
     let mut open = true;
     let result = loop {
@@ -147,6 +147,10 @@ pub(crate) async fn browse(
         let nothing = History::default();
         let history = channel.map_or(&nothing, |_| &*snapshot.history);
         let archived = channel.is_none_or(|channel| channel.archived);
+        votes.synced.retain(|(id, _), (_, revision)| {
+            polls_of(history)
+                .any(|(m, poll)| m.id == *id && m.revision < *revision && poll.closed_at.is_none())
+        });
         let places = places_of(history);
         let previous = selection.place;
         selection.update(&places);
@@ -168,13 +172,13 @@ pub(crate) async fn browse(
                 continue;
             }
             Some(answer) = requests.join_next() => {
-                if let Ok((place, revision, active, result)) = answer {
-                    votes.answered(place, revision, active, result.is_ok());
+                if let Ok((place, active, result)) = answer {
+                    votes.answered(place, active, result.as_ref().ok().copied());
                     match result {
-                        Ok(()) if snapshot.link != Link::Online => {
+                        Ok(_) if snapshot.link != Link::Online => {
                             let _ = work.actions.send(Action::RefreshChat);
                         }
-                        Ok(()) => {}
+                        Ok(_) => {}
                         Err(err) => {
                             problem = Some(err);
                             let action = if matches!(err, Error::Archived) {
@@ -213,8 +217,7 @@ pub(crate) async fn browse(
             KeyCode::Enter => {
                 if let Some(channel) = channel
                     && let Some(place) = selected
-                    && let Some((active, revision)) =
-                        votes.press(history, place, me, archived, Instant::now())
+                    && let Some(active) = votes.press(history, place, me, archived, Instant::now())
                 {
                     problem = None;
                     let session = session.clone();
@@ -223,7 +226,6 @@ pub(crate) async fn browse(
                         let (message, option) = place;
                         (
                             place,
-                            revision,
                             active,
                             session.vote(channel, message, option, active).await,
                         )
@@ -563,14 +565,8 @@ mod tests {
         let first = (Uuid::from_u128(1), 0);
         let second = (Uuid::from_u128(1), 1);
         let now = Instant::now();
-        assert_eq!(
-            votes.press(&history, first, ME, false, now),
-            Some((false, 1))
-        );
-        assert_eq!(
-            votes.press(&history, second, ME, false, now),
-            Some((true, 1))
-        );
+        assert_eq!(votes.press(&history, first, ME, false, now), Some(false));
+        assert_eq!(votes.press(&history, second, ME, false, now), Some(true));
     }
 
     #[test]
@@ -582,11 +578,11 @@ mod tests {
         let mut votes = Votes::default();
         assert_eq!(
             votes.press(&voted(&[]), place, ME, false, start),
-            Some((true, 1))
+            Some(true)
         );
         // A slow server has not answered yet.
         assert_eq!(votes.press(&voted(&[]), place, ME, false, after(900)), None);
-        votes.answered(place, 1, true, true);
+        votes.answered(place, true, Some(3));
         // A fast server answers between two presses, and a held key repeats them.
         let own = voted(&[(1, "Me")]);
         for millis in [1300, 1700, 2100] {
@@ -594,7 +590,7 @@ mod tests {
         }
         assert_eq!(
             votes.press(&own, place, ME, false, after(2700)),
-            Some((false, 1))
+            Some(false)
         );
     }
 
@@ -604,20 +600,17 @@ mod tests {
         let place = (Uuid::from_u128(1), 0);
         let start = Instant::now();
         let mut votes = Votes::default();
-        assert_eq!(
-            votes.press(&stale, place, ME, false, start),
-            Some((true, 1))
-        );
-        votes.answered(place, 1, true, false);
+        assert_eq!(votes.press(&stale, place, ME, false, start), Some(true));
+        votes.answered(place, true, None);
         assert_eq!(
             votes.press(&stale, place, ME, false, start + Duration::from_millis(100)),
-            Some((true, 1))
+            Some(true)
         );
-        votes.answered(place, 1, true, true);
+        votes.answered(place, true, Some(3));
         // Even before history refreshes, pressing after REPEAT_TIME withdraws instead of repeating.
         assert_eq!(
             votes.press(&stale, place, ME, false, start + Duration::from_millis(700)),
-            Some((false, 1))
+            Some(false)
         );
     }
 

@@ -4292,6 +4292,13 @@ name = "yapper-message-text"
 version = "0.1.0"
 
 [[package]]
+name = "yapper-poll-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "yapper-terminal"
 version = "0.1.0"
 dependencies = [
@@ -4315,6 +4322,7 @@ dependencies = [
  "uuid",
  "yapper-event-policy",
  "yapper-message-text",
+ "yapper-poll-wire",
  "yapper-voice-policy",
 ]
 

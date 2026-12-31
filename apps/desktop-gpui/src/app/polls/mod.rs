@@ -71,12 +71,22 @@ impl Votes {
     pub(super) fn synced_change(&self, choice: &Choice, revision: i64) -> Option<VoteChange> {
         self.synced
             .get(choice)
-            .and_then(|&(change, rev)| (rev == revision).then_some(change))
+            .and_then(|&(change, rev)| (rev > revision).then_some(change))
     }
 
-    pub(super) fn finish(&mut self, choice: &Choice, revision: i64, change: VoteChange, ok: bool) {
+    pub(super) fn prune(&mut self, messages: &[Message]) {
+        self.synced.retain(|(id, _), (_, revision)| {
+            messages.iter().any(|m| {
+                m.id == *id
+                    && m.revision < *revision
+                    && m.poll.as_ref().is_some_and(|poll| poll.closed_at.is_none())
+            })
+        });
+    }
+
+    pub(super) fn finish(&mut self, choice: &Choice, change: VoteChange, saved: Option<i64>) {
         self.pending.remove(choice);
-        if ok {
+        if let Some(revision) = saved {
             self.synced.insert(choice.clone(), (change, revision));
         } else if self.last.as_ref().is_some_and(|(last, _)| last == choice) {
             self.last = None;

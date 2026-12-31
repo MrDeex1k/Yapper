@@ -2,6 +2,8 @@ package yapper
 
 import kotlin.uuid.Uuid
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Transient
 
 @Serializable
 data class Voter(val id: String, val nickname: String)
@@ -17,18 +19,27 @@ data class PollOption(val text: String, val voters: List<Voter>) {
     }
 }
 
-/** The answers to the question in the text of a message. */
 @Serializable
-data class Poll(val closedAt: String? = null, val options: List<PollOption>) {
+internal data class VoteSaved(val revision: Long)
+
+@Serializable
+internal data class PollAnswer(val text: String, val voters: List<Int>)
+
+/** Resolve the indices once and share each voter across their answers. */
+@Serializable
+@ConsistentCopyVisibility
+data class Poll internal constructor(
+    val closedAt: String? = null,
+    private val voters: List<Voter>,
+    @SerialName("options") private val answers: List<PollAnswer>,
+) {
+    @Transient
+    val options = answers.map { answer -> PollOption(answer.text, answer.voters.map { voters[it] }) }
     val votes: Int get() = options.sumOf { it.voters.size }
-    val people: Int get() {
-        val ids = HashSet<String>()
-        for (option in options) {
-            for (voter in option.voters) ids.add(voter.id)
-        }
-        return ids.size
-    }
+    val people: Int get() = voters.size
 }
+
+internal expect fun pollNfc(text: String): String
 
 const val MIN_POLL_OPTIONS = 2
 const val MAX_POLL_OPTIONS = 10
@@ -62,7 +73,7 @@ internal fun filledOptions(options: List<String>): List<String> = options.map(::
 /** Returns the key of the text that says why the poll cannot be sent, or null when it can. */
 fun pollProblem(question: String, options: List<String>): String? {
     val filled = filledOptions(options)
-    if (filled.distinctBy { it.lowercase() }.size < filled.size) return "pollDuplicate"
+    if (filled.distinctBy { pollNfc(it).replace('İ', 'i').lowercase().replace('ς', 'σ') }.size < filled.size) return "pollDuplicate"
     val valid = fits(plainLine(question), MAX_POLL_QUESTION) && filled.size in MIN_POLL_OPTIONS..MAX_POLL_OPTIONS &&
         filled.all { fits(it, MAX_POLL_OPTION) }
     return if (valid) null else "invalid_message"

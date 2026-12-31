@@ -110,7 +110,7 @@ enum CommunityFailures {
                 + #""channels":[{"id":"general","name":"general","kind":"text","categoryId":"","archived":false}]}"#)
         case "/api/v1/events/ticket": return (503, "{}")
         case let path where path.contains("/timeline?"):
-            let poll = #","poll":{"options":[{"text":"Here","voters":[]},{"text":"There","voters":[]}]}"#
+            let poll = #","poll":{"voters":[],"options":[{"text":"Here","voters":[]},{"text":"There","voters":[]}]}"#
             return (200, #"{"messages":[\#(message("m1", "Where?", poll: poll))],"before":0,"revision":1}"#)
         case let path where path.contains("/messages/changes?"): return (200, #"{"changes":[]}"#)
         default: return nil
@@ -127,7 +127,7 @@ enum CommunityFailures {
         server.answer = { request in
             if let answer = read(request.path) { return answer }
             votes += 1
-            return votes == 1 ? refused : (200, #"{"saved":true}"#)
+            return votes == 1 ? refused : (200, #"{"saved":true,"revision":3}"#)
         }
         try await open(client, server)
         guard let poll = client.state.messages?.first else { throw Failure(step: "poll") }
@@ -139,6 +139,36 @@ enum CommunityFailures {
         client.toggleVote(message: poll, option: 0)
         try await Task.sleep(for: .milliseconds(100))
         try expect(votes == 2, "a double click casts one vote")
+        client.switchServer()
+    }
+
+    static func intermediateVote(_ client: CommunityClient, _ server: StubServer) async throws {
+        for pair in [["İ", "i"], ["ΟΣ", "οσ"], ["ς", "σ"], ["Cafe\u{301}", "CAFÉ"]] {
+            try expect(pollProblem("?", pair) == "pollDuplicate", "duplicate answers")
+        }
+        var votes: [Bool] = []
+        server.answer = { request in
+            if request.path.hasSuffix("/votes"), let active = request.body["active"] as? Bool {
+                votes.append(active)
+                return (200, #"{"saved":true,"revision":3}"#)
+            }
+            if !votes.isEmpty && request.path.hasSuffix("/changes?after=1") {
+                let poll = #","poll":{"voters":[{"id":"other","nickname":"Other"}],"options":[{"text":"Here","voters":[]},{"text":"There","voters":[0]}]}"#
+                let row = message("m1", "Where?", poll: poll).replacing(#""revision":1"#, with: #""revision":2"#)
+                return (200, #"{"changes":[{"id":"m1","revision":2,"message":\#(row)}]}"#)
+            }
+            return read(request.path) ?? (404, "{}")
+        }
+        try await open(client, server)
+        guard let poll = client.state.messages?.first else { throw Failure(step: "poll") }
+        client.toggleVote(message: poll, option: 0)
+        try await wait("intermediate revision") { client.state.messages?.first?.revision == 2 }
+        // A different choice breaks the double-click sequence.
+        client.toggleVote(message: poll, option: 1)
+        try await wait("second option") { votes.count == 2 }
+        client.toggleVote(message: poll, option: 0)
+        try await wait("withdrawal") { votes.count == 3 }
+        try expect(votes == [true, true, false], "a peer's vote cannot erase an accepted choice")
         client.switchServer()
     }
 
@@ -213,7 +243,7 @@ enum CommunityFailures {
         let server = try StubServer()
         try await wait("stub server") { server.ready }
         var failed = false
-        for (name, check) in [("failed vote", failedVote), ("previous session", previousSession), ("cleared message", clearedMessage)] {
+        for (name, check) in [("failed vote", failedVote), ("intermediate vote", intermediateVote), ("previous session", previousSession), ("cleared message", clearedMessage)] {
             let store = MemoryStore()
             _ = store.saveSecret(key: "guest:" + server.origin, value: "guest-session")
             let client = CommunityClient(store: store, debugLoopback: true, cacheDirectory: folder.path(percentEncoded: false))

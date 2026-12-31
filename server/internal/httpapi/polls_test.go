@@ -68,8 +68,16 @@ func TestPollRequests(t *testing.T) {
 	f.post(votes, "", `{"option":0,"active":true}`, 403, "access_denied")
 	plain := f.send(author, "hello")
 	f.post("/api/v1/channels/"+f.channel+"/messages/"+plain.ID+"/votes", author, `{"option":0,"active":true}`, 400, "invalid_request")
+	var revision int64
 	for range voteBurst - len(invalid) {
-		f.post(votes, reader, `{"option":9,"active":true}`, 200, "")
+		var result struct {
+			Saved    bool  `json:"saved"`
+			Revision int64 `json:"revision"`
+		}
+		if err := json.Unmarshal(f.post(votes, reader, `{"option":9,"active":true}`, 200, ""), &result); err != nil || !result.Saved || result.Revision <= poll.Revision || revision != 0 && result.Revision != revision {
+			t.Fatalf("vote reply: %+v, %v", result, err)
+		}
+		revision = result.Revision
 	}
 	f.post(votes, reader, `{"option":9,"active":false}`, 429, "try_later")
 	f.post(path+"/reactions", reader, `{"emoji":"👍","active":true}`, 200, "")
@@ -78,4 +86,12 @@ func TestPollRequests(t *testing.T) {
 	f.post(path+"/close", author, `{}`, 200, "")
 	f.post(path+"/close", author, `{}`, 200, "")
 	f.post(votes, author, `{"option":0,"active":true}`, 409, "poll_closed")
+}
+
+func TestPollDuplicateOptions(t *testing.T) {
+	for _, pair := range [][]string{{"İ", "i"}, {"ΟΣ", "οσ"}, {"ς", "σ"}, {"Cafe\u0301", "CAFÉ"}} {
+		if validOptions(pair) {
+			t.Errorf("accepted duplicates %q", pair)
+		}
+	}
 }

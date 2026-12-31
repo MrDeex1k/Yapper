@@ -5,14 +5,7 @@ import { messages, type Locale } from "@yapper/i18n";
 import type { Message, PollInput } from "@yapper/api";
 import { api } from "./api";
 import { errorText } from "./errors";
-import {
-  hasDuplicate,
-  maxOptionLength,
-  maxOptions,
-  maxQuestionLength,
-  minOptions,
-  plainLine,
-} from "./polls";
+import { checkPoll, maxOptions, minOptions } from "./polls";
 
 type Props = {
   channelId: string;
@@ -23,7 +16,7 @@ type Props = {
 };
 
 /** Opens the form for a new poll. Leaving the form discards it. */
-export function PollForm(props: Props) {
+export function PollForm(props: Props & { onVisibility?: (open: boolean) => void }) {
   const t = messages[props.locale];
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -34,7 +27,10 @@ export function PollForm(props: Props) {
       disablePointerDismissal
       onOpenChange={(next) => {
         // The answer to a poll on its way decides whether the form is still needed.
-        if (!sending) setOpen(next);
+        if (!sending) {
+          props.onVisibility?.(next);
+          setOpen(next);
+        }
       }}
     >
       <Dialog.Trigger
@@ -73,6 +69,7 @@ export function PollForm(props: Props) {
             sending={sending}
             onSending={setSending}
             onSent={(message) => {
+              props.onVisibility?.(false);
               setOpen(false);
               props.onSent(message);
             }}
@@ -109,18 +106,8 @@ function Fields({
   const focusOption = useRef<number | null>(null);
   const pending = useRef<PollInput | null>(null);
   const inFlight = useRef(false);
-  const normalizedOptions = options.map((option) => plainLine(option.text));
-  const filled = normalizedOptions.filter(Boolean);
-  const duplicate = hasDuplicate(filled);
-  const optionCounts = new Map<string, number>();
-  for (const option of filled) {
-    const key = option.toLowerCase();
-    optionCounts.set(key, (optionCounts.get(key) ?? 0) + 1);
-  }
-  const normalized = plainLine(question);
-  const questionTooLong = Array.from(normalized).length > maxQuestionLength;
-  const tooLong =
-    questionTooLong || filled.some((option) => Array.from(option).length > maxOptionLength);
+  const { normalized, filled, invalid, duplicate, questionTooLong, tooLong, lastFilled } =
+    checkPoll(question, options);
   const canSend =
     !archived &&
     !disabled &&
@@ -152,7 +139,7 @@ function Fields({
     const inputs = [...(form.current?.querySelectorAll("input") ?? [])];
     const next = inputs[inputs.indexOf(event.currentTarget) + 1];
     if (next) next.focus();
-    else if (options.length < maxOptions && normalizedOptions.at(-1)) add();
+    else if (options.length < maxOptions && lastFilled) add();
   }
   async function send(event: FormEvent) {
     event.preventDefault();
@@ -194,15 +181,11 @@ function Fields({
       </label>
       <ul>
         {options.map((option, index) => {
-          const text = normalizedOptions[index] ?? "";
-          const invalid =
-            Array.from(text).length > maxOptionLength ||
-            (text !== "" && (optionCounts.get(text.toLowerCase()) ?? 0) > 1);
           return (
             <li key={option.key}>
               <Input
                 aria-label={`${t.pollOption} ${index + 1}`}
-                aria-invalid={invalid || undefined}
+                aria-invalid={invalid.has(index) || undefined}
                 placeholder={`${t.pollOption} ${index + 1}`}
                 value={option.text}
                 readOnly={sending}

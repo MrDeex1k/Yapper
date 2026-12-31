@@ -47,6 +47,7 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 yapper-message-text = { path = "../../crates/message-text" }
 yapper-event-policy = { path = "../../crates/event-policy" }
+yapper-poll-wire = { path = "../../crates/poll-wire" }
 yapper-voice-policy = { path = "../../crates/voice-policy" }
 
 [lints.rust]

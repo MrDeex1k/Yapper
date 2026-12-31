@@ -62,8 +62,8 @@ class MobileContractTest {
         val text = """{"id":"m","authorId":"a","nickname":"Ala","body":"Where?","sequence":1,"revision":2,"bodyRevision":0"""
         assertEquals(null, wire.decodeFromString<Message>("$text}").poll)
         val voters = listOf("Ala", "Olek", "Iga", "Jan").joinToString { """{"id":"$it","nickname":"$it"}""" }
-        val poll = wire.decodeFromString<Message>("""$text,"poll":{"options":[{"text":"Here","voters":[$voters]},""" +
-            """{"text":"There","voters":[{"id":"Ala","nickname":"Ala"}]}]}}""").poll!!
+        val poll = wire.decodeFromString<Message>("""$text,"poll":{"voters":[$voters],"options":[{"text":"Here","voters":[0,1,2,3]},""" +
+            """{"text":"There","voters":[0]}]}}""").poll!!
         assertEquals(null, poll.closedAt)
         assertEquals(5, poll.votes)
         assertEquals(4, poll.people)
@@ -91,6 +91,9 @@ class MobileContractTest {
         assertEquals(null, pollProblem("Two\nlines", listOf("a\tb", "c")))
         assertEquals(listOf("a b", "c"), filledOptions(listOf("\ta\tb", "\t", "c")))
         assertEquals("pollDuplicate", pollProblem("Where?", listOf("a\tb", "a b")))
+        for (pair in listOf(listOf("İ", "i"), listOf("ΟΣ", "οσ"), listOf("ς", "σ"), listOf("Cafe\u0301", "CAFÉ"))) {
+            assertEquals("pollDuplicate", pollProblem("?", pair))
+        }
         assertEquals("pollDuplicate", pollProblem("", listOf("Łódź", " łódŹ ")))
     }
 

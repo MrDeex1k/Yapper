@@ -1,4 +1,4 @@
-import type { Poll, PollOption } from "@yapper/api";
+import type { Poll } from "@yapper/api";
 
 export const minOptions = 2;
 export const maxOptions = 10;
@@ -10,18 +10,15 @@ export const doubleClickTime = 500;
 const shownNames = 3;
 
 export function pollTotals(poll: Poll) {
-  let votes = 0;
-  const voters = new Set<string>();
-  for (const option of poll.options) {
-    votes += option.voters.length;
-    for (const voter of option.voters) voters.add(voter.id);
-  }
-  return { votes, people: voters.size };
+  return {
+    votes: poll.options.reduce((total, option) => total + option.voters.length, 0),
+    people: poll.voters.length,
+  };
 }
 
-export function voterNames(voters: PollOption["voters"]) {
-  const rest = voters.length - shownNames;
-  const names = voters.slice(0, shownNames).map((voter) => voter.nickname);
+export function voterNames(voters: Poll["voters"], indices: number[]) {
+  const rest = indices.length - shownNames;
+  const names = indices.slice(0, shownNames).map((index) => voters[index]?.nickname);
   return names.join(", ") + (rest > 0 ? `, +${rest}` : "");
 }
 
@@ -30,6 +27,32 @@ export function plainLine(text: string) {
   return text.replace(/\r\n|[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
 }
 
-export function hasDuplicate(options: string[]) {
-  return new Set(options.map((option) => option.toLowerCase())).size < options.length;
+export function checkPoll(question: string, options: { text: string }[]) {
+  const normalized = plainLine(question);
+  const questionTooLong = Array.from(normalized).length > maxQuestionLength;
+  const filled: string[] = [];
+  const first = new Map<string, number>();
+  const invalid = new Set<number>();
+  let duplicate = false;
+  let tooLong = questionTooLong;
+  let lastFilled = false;
+  for (const [index, option] of options.entries()) {
+    const text = plainLine(option.text);
+    lastFilled = text !== "";
+    if (!text) continue;
+    filled.push(text);
+    if (Array.from(text).length > maxOptionLength) {
+      tooLong = true;
+      invalid.add(index);
+    }
+    const key = text.normalize("NFC").replaceAll("İ", "i").toLowerCase().replaceAll("ς", "σ");
+    const previous = first.get(key);
+    if (previous === undefined) first.set(key, index);
+    else {
+      duplicate = true;
+      invalid.add(previous);
+      invalid.add(index);
+    }
+  }
+  return { normalized, filled, invalid, duplicate, questionTooLong, tooLong, lastFilled };
 }

@@ -49,18 +49,21 @@ fn a_double_click_casts_one_vote() {
     let mut votes = Votes::default();
     assert!(votes.begin(key(0), start));
     assert!(!votes.begin(key(0), after(600)), "the answer is missing");
-    votes.finish(&key(0), 1, VoteChange::Cast, true);
+    votes.finish(&key(0), VoteChange::Cast, Some(3));
     assert_eq!(votes.synced_change(&key(0), 1), Some(VoteChange::Cast));
-    assert_eq!(votes.synced_change(&key(0), 2), None);
+    assert_eq!(votes.synced_change(&key(0), 2), Some(VoteChange::Cast));
+    assert_eq!(votes.synced_change(&key(0), 3), None);
+    votes.prune(&[]);
+    assert!(votes.synced.is_empty());
     assert!(votes.begin(key(0), after(600)));
     // The answer of a fast server arrives between the two clicks.
-    votes.finish(&key(0), 1, VoteChange::Withdraw, true);
+    votes.finish(&key(0), VoteChange::Withdraw, Some(4));
     assert!(!votes.begin(key(0), after(700)));
     assert!(votes.begin(key(1), after(700)), "another option");
     // A failed vote can be retried at once.
-    votes.finish(&key(1), 1, VoteChange::Cast, false);
+    votes.finish(&key(1), VoteChange::Cast, None);
     assert!(votes.begin(key(1), after(800)));
-    votes.finish(&key(1), 1, VoteChange::Cast, true);
+    votes.finish(&key(1), VoteChange::Cast, Some(3));
     assert!(votes.begin(key(1), after(1400)));
 }
 

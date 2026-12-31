@@ -563,6 +563,7 @@ final class CommunityClient {
         next.channel = channel
         next.missed = false
         next.messages = history?.messages
+        pruneVotes(next.messages)
         next.hasOlder = (history?.before ?? 0) != 0
         next.hasNewer = (history?.after ?? 0) != 0
         next.catchingUp = history?.catchingUp ?? false
@@ -607,11 +608,21 @@ final class CommunityClient {
         state.navigation += 1
     }
 
+    private func pruneVotes(_ messages: [Message]?) {
+        guard !syncedVotes.isEmpty else { return }
+        syncedVotes = syncedVotes.filter { vote, saved in
+            guard let shown = messages?.first(where: { $0.id == vote.messageID }),
+                  let poll = shown.poll, poll.closedAt == nil else { return false }
+            return shown.revision < saved.revision
+        }
+    }
+
     private func publish(_ source: History) {
         guard source === history else { return }
         if source === opened && !source.suspendsRead { keep(source) }
         var next = state
         next.messages = source.messages
+        pruneVotes(next.messages)
         next.hasOlder = source.before != 0
         next.hasNewer = source.after != 0
         next.catchingUp = source.catchingUp
@@ -1062,7 +1073,7 @@ final class CommunityClient {
         let current = state.messages?.first { $0.id == message.id } ?? message
         guard let poll = current.poll, poll.closedAt == nil, poll.options.indices.contains(Int(option)) else { return }
         let vote = Vote(messageID: message.id, option: option)
-        let synced = syncedVotes[vote].flatMap { $0.revision == current.revision ? $0.active : nil }
+        let synced = syncedVotes[vote].flatMap { $0.revision > current.revision ? $0.active : nil }
         let active = !(synced ?? poll.options[Int(option)].includes(participantId: member.id))
         // The answer of a fast server arrives between the two clicks of a double click.
         if let lastVote, lastVote.vote == vote, lastVote.at.duration(to: .now) < .milliseconds(500) { return }
@@ -1071,9 +1082,12 @@ final class CommunityClient {
         state.error = nil
         Task {
             do {
-                try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/votes",
+                let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/votes",
                                   body: ["option": option, "active": active], using: owner)
-                if session?.id == owner.id { syncedVotes[vote] = (active, current.revision) }
+                if session?.id == owner.id {
+                    syncedVotes[vote] = (active, try JSONDecoder().decode(VoteSaved.self, from: reply).revision)
+                    pruneVotes(state.messages)
+                }
             } catch where Self.isCancellation(error) {
             } catch {
                 if session?.id == owner.id {

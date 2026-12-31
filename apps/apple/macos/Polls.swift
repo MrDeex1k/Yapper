@@ -3,7 +3,7 @@ import Foundation
 struct Voter: Decodable { let id, nickname: String }
 
 /// One answer of a poll, with everyone who chose it, in the order of their choice.
-struct PollOption: Decodable {
+struct PollOption {
     let text: String
     let voters: [Voter]
 
@@ -23,14 +23,28 @@ struct Poll: Decodable {
     let options: [PollOption]
 
     var votes: Int { options.reduce(0) { $0 + $1.voters.count } }
-    var people: Int {
-        var ids = Set<String>()
-        for option in options {
-            for voter in option.voters { ids.insert(voter.id) }
+    let people: Int
+
+    private struct Answer: Decodable { let text: String, voters: [Int] }
+    private enum CodingKeys: CodingKey { case closedAt, voters, options }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        closedAt = try data.decodeIfPresent(String.self, forKey: .closedAt)
+        let voters = try data.decode([Voter].self, forKey: .voters)
+        people = voters.count
+        options = try data.decode([Answer].self, forKey: .options).map { answer in
+            PollOption(text: answer.text, voters: try answer.voters.map { index in
+                guard voters.indices.contains(index) else {
+                    throw DecodingError.dataCorruptedError(forKey: .options, in: data, debugDescription: "Invalid voter index")
+                }
+                return voters[index]
+            })
         }
-        return ids.count
     }
 }
+
+struct VoteSaved: Decodable { let revision: Int64 }
 
 let minPollOptions = 2
 let maxPollOptions = 10
@@ -69,7 +83,10 @@ func filledOptions(_ options: [String]) -> [String] {
 /// Returns the key of the text that says why the poll cannot be sent, or nil when it can.
 func pollProblem(_ question: String, _ options: [String]) -> String? {
     let filled = filledOptions(options)
-    if Set(filled.map { $0.lowercased() }).count < filled.count { return "pollDuplicate" }
+    let keys = filled.map {
+        $0.precomposedStringWithCanonicalMapping.replacing("İ", with: "i").lowercased().replacing("ς", with: "σ")
+    }
+    if Set(keys).count < filled.count { return "pollDuplicate" }
     let valid = fits(plainLine(question), maxPollQuestion) && (minPollOptions...maxPollOptions).contains(filled.count)
         && filled.allSatisfy { fits($0, maxPollOption) }
     return valid ? nil : "invalid_message"

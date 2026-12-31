@@ -987,7 +987,7 @@ class MobileClientTest {
         var changes = """{"changes":[]}"""
         fun message(revision: Int, voters: String, closed: String = "") =
             """{"id":"m1","authorId":"user-1","nickname":"Friend","body":"Where?","sequence":1,"revision":$revision,"bodyRevision":0,""" +
-                """"poll":{$closed"options":[{"text":"Here","voters":[$voters]},{"text":"There","voters":[]}]}}"""
+                """"poll":{$closed"voters":[$voters],"options":[{"text":"Here","voters":[${if (voters.isEmpty()) "" else "0"}]},{"text":"There","voters":[]}]}}"""
         backend.intercept = { path ->
             if (path.endsWith("/votes")) answer.await()
             when {
@@ -1008,7 +1008,7 @@ class MobileClientTest {
             client.toggleVote(shown, 2)
             runCurrent()
             assertFalse(client.state.busy, "a vote does not block other actions")
-            changes = """{"changes":[{"id":"m1","revision":2,"message":${message(2, """{"id":"user-1","nickname":"Friend"}""")}}]}"""
+            changes = """{"changes":[{"id":"m1","revision":2,"message":${message(2, """{"id":"other","nickname":"Other"}""")}}]}"""
             answer.complete(Unit)
             runCurrent()
             assertEquals(listOf(sent(0, true), sent(1, true)), backend.votes)
@@ -1686,7 +1686,7 @@ class MobileClientTest {
     }
 
     private val OPEN_POLL = """{"id":"m1","authorId":"user-1","nickname":"Friend","body":"Where?","sequence":1,"revision":1,""" +
-        """"bodyRevision":0,"poll":{"options":[{"text":"Here","voters":[]},{"text":"There","voters":[]}]}}"""
+        """"bodyRevision":0,"poll":{"voters":[],"options":[{"text":"Here","voters":[]},{"text":"There","voters":[]}]}}"""
 
     private class Fixture : MobileTransport {
         var intercept: suspend (String) -> Reply? = { null }
@@ -1755,7 +1755,7 @@ class MobileClientTest {
             }
             path.endsWith("/votes") -> {
                 votes += "$path $payload"
-                Reply("""{"saved":true}""")
+                Reply("""{"saved":true,"revision":3}""")
             }
             path.endsWith("/close") -> {
                 closes += "$path $payload"

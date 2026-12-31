@@ -178,20 +178,9 @@ pub(crate) struct Reaction {
     pub participants: Vec<Person>,
 }
 
-/// The answers to the question in the text of a message.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct Poll {
-    /// Nobody can vote once it is present.
-    #[serde(default, rename = "closedAt")]
-    pub closed_at: Option<String>,
-    pub options: Vec<PollOption>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct PollOption {
-    pub text: String,
-    pub voters: Vec<Person>,
-}
+pub(crate) type Poll = yapper_poll_wire::Poll<Person>;
+#[cfg(test)]
+pub(crate) type PollOption = yapper_poll_wire::PollOption<Person>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Message {
@@ -831,14 +820,15 @@ impl Session {
         message: Uuid,
         option: usize,
         active: bool,
-    ) -> Result<(), Error> {
-        self.send(
-            Method::POST,
-            &format!("/api/v1/channels/{channel}/messages/{message}/votes"),
-            Some(json!({ "option": option, "active": active })),
-        )
-        .await
-        .map(|_| ())
+    ) -> Result<i64, Error> {
+        let saved: yapper_poll_wire::VoteSaved = self
+            .request(
+                Method::POST,
+                &format!("/api/v1/channels/{channel}/messages/{message}/votes"),
+                Some(json!({ "option": option, "active": active })),
+            )
+            .await?;
+        Ok(saved.revision)
     }
 
     /// Writes the content of a file to `file` and reports the received bytes.
@@ -1058,7 +1048,7 @@ pub(crate) mod tests {
     async fn a_vote_names_its_poll_and_reports_a_closed_one() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         for (reply, expected) in [
-            ("200 OK\n{\"saved\":true}", Ok(())),
+            ("200 OK\n{\"saved\":true,\"revision\":42}", Ok(42)),
             (
                 "409 Conflict\n{\"code\":\"poll_closed\"}",
                 Err(Error::PollClosed),

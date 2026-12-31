@@ -119,6 +119,12 @@ class MobileClient internal constructor(
 
     private fun set(next: MobileState) {
         if (state == next) return
+        if (state.messages !== next.messages && syncedVotes.isNotEmpty()) {
+            syncedVotes.entries.removeAll { (choice, saved) ->
+                val message = next.messages?.find { it.id == choice.first }
+                message?.poll == null || message.poll.closedAt != null || message.revision >= saved.second
+            }
+        }
         state = next
         listener?.invoke(next)
     }
@@ -1093,7 +1099,7 @@ class MobileClient internal constructor(
         val poll = current.poll?.takeIf { it.closedAt == null } ?: return
         val optionItem = poll.options.getOrNull(option) ?: return
         val change = message.id to option
-        val synced = syncedVotes[change]?.takeIf { it.second == current.revision }?.first
+        val synced = syncedVotes[change]?.takeIf { it.second > current.revision }?.first
         val active = !(synced ?: optionItem.includes(self))
         // The answer of a fast server arrives between the two taps of a double tap.
         val started = now()
@@ -1102,11 +1108,17 @@ class MobileClient internal constructor(
         lastVote = change to started
         perform({ this }, valid = { session === owner }) {
             try {
-                request("/api/v1/channels/${channel.id}/messages/${message.id}/votes", buildJsonObject {
+                val reply = request("/api/v1/channels/${channel.id}/messages/${message.id}/votes", buildJsonObject {
                     put("option", option)
                     put("active", active)
                 }, authenticated = owner)
-                if (session === owner) syncedVotes[change] = active to current.revision
+                if (session === owner) {
+                    val revision = wire.decodeFromString<VoteSaved>(reply).revision
+                    val shown = state.messages?.find { it.id == message.id }
+                    if (shown?.poll != null && shown.poll.closedAt == null && shown.revision < revision) {
+                        syncedVotes[change] = active to revision
+                    } else syncedVotes.remove(change)
+                }
             } catch (failure: Exception) {
                 if (failure !is CancellationException && session === owner && lastVote?.first == change) {
                     lastVote = null

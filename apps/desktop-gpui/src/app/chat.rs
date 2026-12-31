@@ -256,7 +256,15 @@ impl Chat {
         if self.id != id {
             return None;
         }
-        Some(self.apply(update))
+        let more = self.apply(update);
+        self.prune_votes();
+        Some(more)
+    }
+
+    fn prune_votes(&mut self) {
+        let window = self.opened.as_ref().unwrap_or(&self.live);
+        self.votes
+            .prune(window.messages.as_deref().unwrap_or_default());
     }
 
     fn promote(&mut self) {
@@ -1054,7 +1062,7 @@ impl Yapper {
         };
         let own_id = &admission.membership.participant.id;
         let key = (message_id.to_owned(), option);
-        let Some((change, revision)) = chat
+        let Some(change) = chat
             .messages
             .iter()
             .flatten()
@@ -1067,7 +1075,7 @@ impl Yapper {
                     Some(VoteChange::Withdraw) => VoteChange::Cast,
                     None => base,
                 };
-                Some((change, message.revision))
+                Some(change)
             })
         else {
             return;
@@ -1086,8 +1094,9 @@ impl Yapper {
         Self::track_chat_change(
             chat,
             request,
-            move |chat, ok| {
-                chat.votes.finish(&key, revision, change, ok);
+            move |chat, saved| {
+                chat.votes.finish(&key, change, saved);
+                chat.prune_votes();
             },
             cx,
         );
@@ -1118,27 +1127,27 @@ impl Yapper {
     }
 
     /// Reports the result of a request in its channel, after `finish` has ended the waiting there.
-    fn track_chat_change(
+    fn track_chat_change<T: Send + 'static>(
         chat: &Chat,
-        request: JoinHandle<Result<(), Failure>>,
-        finish: impl FnOnce(&mut Chat, bool) + 'static,
+        request: JoinHandle<Result<T, Failure>>,
+        finish: impl FnOnce(&mut Chat, Option<T>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let channel_id = chat.channel_id.clone();
         let generation = chat.generation;
         cx.spawn(async move |this, cx| {
             let result = request.await.unwrap_or(Err(Failure::Network));
-            let ok = result.is_ok();
             let _ = this.update(cx, |app, cx| {
+                let status = result.as_ref().map(|_| ()).map_err(|err| *err);
                 if let Some(chat) = app.chat_mut(generation) {
-                    finish(chat, ok);
+                    finish(chat, result.ok());
                 }
                 if record_chat_action_result(
                     app.chat.as_mut(),
                     &mut app.inactive_chats,
                     &channel_id,
                     generation,
-                    result,
+                    status,
                 ) {
                     app.chat_refresh.notify_one();
                     cx.notify();

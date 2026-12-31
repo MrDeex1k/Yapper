@@ -79,3 +79,31 @@ These are single-session execution times for the SQL projection. They exclude tr
 - The 76 shared Kotlin tests on the Android host and the iOS simulator, 75 terminal tests, Clippy, the Android debug build and lint, the macOS and iOS builds, and the macOS smoke test against a real server passed. iOS and macOS were not driven by hand.
 - GPUI follows the same rule for a cleared message, and a new test failed before the change. Web already dropped the request with an empty text; it now does so when only spaces are left, which a new test covers together with the empty text.
 - After this change `pnpm check` passed with 96 Web unit tests, and all 16 browser scenarios passed in Chromium, WebKit and Firefox. GPUI formatting, Clippy and 81 tests passed in a Linux arm64 container. The GPUI window was not driven by hand.
+
+## Vote synchronization and payload size, 2026-12-31
+
+All clients now use the revision returned by the vote request. The regression case starts from revision 1, shows a peer's change at revision 2 and confirms the local vote at revision 3. A withdrawal before revision 3 is visible sends `active: false`. Web also checks that a file dropped on the poll form cannot reach the upload queue. The creation forms and server compare NFC text with matching rules for dotted I and Greek sigma.
+
+The pre-release wire format changed together on the server and all clients. Use matching builds. No database migration is needed. A directory per poll keeps all voter names available offline and avoids a second request or a stale details panel. Each answer references entries from that same snapshot in vote order.
+
+### Measurements
+
+On local PostgreSQL 19.0 in a Linux arm64 container, the fixture contained 1,000 messages, including 50 polls with 10 options and the same 100 voters on every option. After ANALYZE, six alternating pairs of `EXPLAIN (ANALYZE, TIMING OFF)` runs compared the previous projection and the new one. The table shows medians after discarding the first pair. It measures the poll column alone, excluding HTTP, Go decoding and client rendering.
+
+| Selected messages    |  Previous |   Compact |
+| -------------------- | --------: | --------: |
+| One poll             |  0.556 ms |  0.371 ms |
+| 50 polls             | 26.341 ms | 16.959 ms |
+| 50 ordinary messages |  0.075 ms |  0.078 ms |
+
+One open poll took 68,233 bytes before and 10,016 bytes after in compact UTF-8 JSON, excluding the message envelope and compression. Expanding the indices reproduced the original ordered voter objects exactly. This case has high overlap. For single choices the directory adds a small overhead.
+
+On a separate loopback installation, five guests voted concurrently for each of ten options in sequence. Each batch ended with an HTTP changes read. All ten reads showed the highest acknowledged revision, five distinct voters and five votes on that option. The first batch took 21.09 ms and the remaining nine took 10.00–12.79 ms each. These local measurements do not predict production latency.
+
+### Checks
+
+- All seven parts of `pnpm check:full` passed, including 194 race-enabled Go tests with two expected skips, the 47-operation API contract, and persistence after a container restart. `pnpm check` passed again after extending the Web regression to cover a later vote on another device.
+- All 99 Web unit tests passed, including the two review regressions. The two targeted browser scenarios passed in Chromium, Firefox and WebKit. All 48 runs of the full browser suite then passed on the final server.
+- Terminal on macOS passed 76 tests. GPUI on Linux arm64 passed 81 tests with one ignored. Both passed Clippy with warnings denied.
+- Shared Kotlin passed 76 tests on each of Android host and iOS Simulator. Android debug build and lint and both Xcode debug builds passed. The macOS stub passed four scenarios including the intermediate revision. Two macOS clients also passed the live smoke test.
+- The native archive notice and button were compiled but not exercised interactively. Windows, physical devices, screen readers and backup restoration were not rechecked.
