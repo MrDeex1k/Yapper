@@ -294,9 +294,10 @@ impl Chat {
         self.live.show_sent(message)
     }
 
-    /// The picker of reactions closes itself, and an edit on its way can no longer be taken back.
+    /// The picker of reactions and the poll form close themselves, and an edit on its way can no
+    /// longer be taken back.
     fn escapes(&self) -> Option<Escapes> {
-        if self.reaction_picker.is_some() {
+        if self.reaction_picker.is_some() || self.poll_form.is_some() {
             None
         } else if self.confirmation.is_some() {
             Some(Escapes::Confirmation)
@@ -1003,6 +1004,7 @@ impl Yapper {
         use gpui_component::WindowExt as _;
         // A dialog or popup opened above the history handles its own Escape.
         if event.keystroke.key != "escape"
+            || event.keystroke.modifiers != gpui::Modifiers::default()
             || self.channels_open
             || self.roles.is_some()
             || window.has_active_dialog(cx)

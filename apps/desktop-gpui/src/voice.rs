@@ -77,6 +77,27 @@ pub fn is_current(current: Option<&Device>, index: usize, id: &str, name: &str) 
     }
 }
 
+/// Resolves the active device against a fresh snapshot of OS devices so the reported selection
+/// stays in sync with the published list when a device is switched or unplugged.
+fn resolve_current<'a>(
+    selected_id: Option<&str>,
+    current: Option<&Device>,
+    devices: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<Device> {
+    let mut devices = devices.into_iter();
+    if let Some(id) = selected_id {
+        devices
+            .find(|(device_id, _)| *device_id == id)
+            .map(|(device_id, name)| Device::new(device_id, name.to_owned()))
+    } else if let Some(current) = current {
+        devices
+            .any(|(device_id, name)| current.is(device_id, name))
+            .then(|| current.clone())
+    } else {
+        None
+    }
+}
+
 /// Returns the participant of a voice identity, which also names the voice session.
 pub fn participant(identity: &str) -> &str {
     identity
@@ -272,10 +293,6 @@ impl VoiceCommands {
         events: &mpsc::UnboundedSender<Event>,
     ) {
         if audio.switch_recording_device(&id).is_ok() {
-            self.current.microphone = audio
-                .recording_devices()
-                .find(|device| device.id == id)
-                .map(|device| Device::new(device.id.as_str(), device.name));
             self.recording_device = Some(id);
         } else {
             let _ = events.send(Event::Failed(Failure::Microphone));
@@ -289,25 +306,39 @@ impl VoiceCommands {
         events: &mpsc::UnboundedSender<Event>,
     ) {
         if audio.switch_playout_device(&id).is_ok() {
-            self.current.output = audio
-                .playout_devices()
-                .find(|device| device.id == id)
-                .map(|device| Device::new(device.id.as_str(), device.name));
             self.playout_device = Some(id);
         } else {
             let _ = events.send(Event::Failed(Failure::Voice));
         }
     }
 
-    fn publish_devices(&self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
+    fn publish_devices(&mut self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
+        let microphones: Vec<_> = audio.recording_devices().collect();
+        let outputs: Vec<_> = audio.playout_devices().collect();
+        self.current.microphone = resolve_current(
+            self.recording_device.as_ref().map(|id| id.as_str()),
+            self.current.microphone.as_ref(),
+            microphones
+                .iter()
+                .map(|device| (device.id.as_str(), device.name.as_str())),
+        );
+        self.current.output = resolve_current(
+            self.playout_device.as_ref().map(|id| id.as_str()),
+            self.current.output.as_ref(),
+            outputs
+                .iter()
+                .map(|device| (device.id.as_str(), device.name.as_str())),
+        );
         let _ = events.send(Event::Devices {
-            microphones: audio.recording_devices().collect(),
-            outputs: audio.playout_devices().collect(),
+            microphones,
+            outputs,
             current: self.current.clone(),
         });
     }
 
     fn apply_devices(&mut self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
+        // Each connection starts with a fresh PlatformAudio on the system default devices.
+        self.current = CurrentDevices::default();
         if let Some(id) = self.recording_device.take() {
             self.select_recording_device(id, audio, events);
         } else if let Some(saved) = &self.saved_microphone
@@ -667,6 +698,33 @@ mod tests {
         assert!(!is_current(Some(&headset), 0, "{a}", "Speakers"));
         assert_eq!(is_current(None, 0, "{a}", "Speakers"), LISTS_SYSTEM_DEFAULT);
         assert!(!is_current(None, 1, "{b}", "Headset"));
+    }
+
+    #[test]
+    fn resolve_current_drops_unplugged_devices_and_tracks_switched_ones() {
+        let devices = [("{a}", "Speakers"), ("{b}", "Headset")];
+        let headset = Device::new("{b}", "Headset".to_owned());
+
+        assert_eq!(
+            resolve_current(Some("{b}"), None, devices),
+            Some(headset.clone())
+        );
+        assert_eq!(
+            resolve_current(Some("{gone}"), Some(&headset), devices),
+            None
+        );
+        assert_eq!(
+            resolve_current(None, Some(&headset), devices),
+            Some(headset)
+        );
+        assert_eq!(
+            resolve_current(
+                None,
+                Some(&Device::new("{gone}", "USB".to_owned())),
+                devices
+            ),
+            None
+        );
     }
 
     #[test]
