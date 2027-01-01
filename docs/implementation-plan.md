@@ -6,7 +6,7 @@ Stages use completion gates rather than dates. Stage 6 can proceed while Stage 5
 
 ## Stage 5 — Stabilization
 
-**Status: deferred.** Private-group feedback, release-blocking defect triage, and the Web runtime benchmark remain available when this stage resumes.
+**Status: deferred. Deployment is paused as of 2027-01-01.** Private-group feedback, release-blocking defect triage, and the Web runtime benchmark remain available when this stage resumes.
 
 Collect deliberately shared feedback from the first group. Prioritize data loss, joining failures, audio defects, resource growth, and upgrade/restore failures. Maintain no automatic external telemetry.
 
@@ -62,11 +62,11 @@ The remaining work includes validating the profiles on deployment hosts and supp
 
 ## Message search
 
-**Status: implemented on `feat/message-search`, with platform acceptance open.** Every client searches message text and file names and opens the conversation at the found message. See the [design and plan](plans/message-search-plan.md) and the [verification record](evidence/message-search.md), which lists what was not verified.
+**Status: implemented, with platform acceptance open.** Every client searches message text and file names and opens the conversation at the found message. See the [design and plan](plans/message-search-plan.md) and the [verification record](evidence/message-search.md), which lists what was not verified.
 
 ## Polls
 
-**Status: implemented on `feat/polls`, with platform acceptance open.** Every client shows polls and votes in them. All clients except the terminal also create and close them. A poll shows the total number of votes and who voted for which option. People can choose several options and change their votes, and a poll has no expiry date. See the [design and plan](plans/polls-plan.md) and the [verification record](evidence/polls.md), which lists what was not verified.
+**Status: implemented, with platform acceptance open.** Every client shows polls and votes in them. All clients except the terminal also create and close them. A poll shows the total number of votes and who voted for which option. People can choose several options and change their votes, and a poll has no expiry date. See the [design and plan](plans/polls-plan.md) and the [verification record](evidence/polls.md), which lists what was not verified.
 
 ## Later feature backlog
 

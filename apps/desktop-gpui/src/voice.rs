@@ -39,6 +39,13 @@ pub struct Device {
 }
 
 impl Device {
+    pub fn new(id: &str, name: String) -> Self {
+        Self {
+            id: id.to_owned(),
+            name,
+        }
+    }
+
     /// Returns whether a present device is the chosen one.
     ///
     /// Some Linux systems only number their devices, so the name decides there.
@@ -48,6 +55,25 @@ impl Device {
         } else {
             self.id == id
         }
+    }
+}
+
+/// The devices that the call switched to. Without one, the call uses the system default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CurrentDevices {
+    pub microphone: Option<Device>,
+    pub output: Option<Device>,
+}
+
+/// WebRTC lists the system default as the first device on Linux. On Windows it opens the
+/// default device without telling which of the listed ones it is.
+pub const LISTS_SYSTEM_DEFAULT: bool = cfg!(target_os = "linux");
+
+/// Returns whether the call uses the listed device.
+pub fn is_current(current: Option<&Device>, index: usize, id: &str, name: &str) -> bool {
+    match current {
+        Some(current) => current.is(id, name),
+        None => LISTS_SYSTEM_DEFAULT && index == 0,
     }
 }
 
@@ -86,7 +112,11 @@ pub enum Event {
         peers: Vec<Peer>,
     },
     Peers(Vec<Peer>),
-    Devices(Vec<RecordingDeviceInfo>, Vec<PlayoutDeviceInfo>),
+    Devices {
+        microphones: Vec<RecordingDeviceInfo>,
+        outputs: Vec<PlayoutDeviceInfo>,
+        current: CurrentDevices,
+    },
     CanPublish(bool),
     MicrophoneActiveChanged(bool),
     /// The current voice session lost its connection and may resume.
@@ -175,6 +205,7 @@ struct VoiceCommands {
     saved_output: Option<Device>,
     recording_device: Option<RecordingDeviceId>,
     playout_device: Option<PlayoutDeviceId>,
+    current: CurrentDevices,
     switching: bool,
 }
 
@@ -190,6 +221,7 @@ impl VoiceCommands {
             saved_output: settings.output,
             recording_device: None,
             playout_device: None,
+            current: CurrentDevices::default(),
             switching: false,
         }
     }
@@ -240,6 +272,10 @@ impl VoiceCommands {
         events: &mpsc::UnboundedSender<Event>,
     ) {
         if audio.switch_recording_device(&id).is_ok() {
+            self.current.microphone = audio
+                .recording_devices()
+                .find(|device| device.id == id)
+                .map(|device| Device::new(device.id.as_str(), device.name));
             self.recording_device = Some(id);
         } else {
             let _ = events.send(Event::Failed(Failure::Microphone));
@@ -253,10 +289,22 @@ impl VoiceCommands {
         events: &mpsc::UnboundedSender<Event>,
     ) {
         if audio.switch_playout_device(&id).is_ok() {
+            self.current.output = audio
+                .playout_devices()
+                .find(|device| device.id == id)
+                .map(|device| Device::new(device.id.as_str(), device.name));
             self.playout_device = Some(id);
         } else {
             let _ = events.send(Event::Failed(Failure::Voice));
         }
+    }
+
+    fn publish_devices(&self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
+        let _ = events.send(Event::Devices {
+            microphones: audio.recording_devices().collect(),
+            outputs: audio.playout_devices().collect(),
+            current: self.current.clone(),
+        });
     }
 
     fn apply_devices(&mut self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
@@ -268,7 +316,10 @@ impl VoiceCommands {
                 .find(|device| saved.is(device.id.as_str(), &device.name))
         {
             // The system device stays in use when the saved one is absent or refuses.
-            let _ = audio.switch_recording_device(&device.id);
+            self.current.microphone = audio
+                .switch_recording_device(&device.id)
+                .is_ok()
+                .then(|| Device::new(device.id.as_str(), device.name));
         }
         if let Some(id) = self.playout_device.take() {
             self.select_playout_device(id, audio, events);
@@ -277,7 +328,10 @@ impl VoiceCommands {
                 .playout_devices()
                 .find(|device| saved.is(device.id.as_str(), &device.name))
         {
-            let _ = audio.switch_playout_device(&device.id);
+            self.current.output = audio
+                .switch_playout_device(&device.id)
+                .is_ok()
+                .then(|| Device::new(device.id.as_str(), device.name));
         }
     }
 }
@@ -402,7 +456,7 @@ async fn call(
     desired_microphone.borrow_and_update();
     controls.playback.apply(&room);
     controls.apply_devices(&audio, events);
-    publish_devices(&audio, events);
+    controls.publish_devices(&audio, events);
     let _ = events.send(Event::Connected {
         connection: *connection,
         can_publish,
@@ -419,14 +473,14 @@ async fn call(
                     controls.switching = true;
                     break Ok(());
                 }
-                Some(Command::RefreshDevices) => publish_devices(&audio, events),
+                Some(Command::RefreshDevices) => controls.publish_devices(&audio, events),
                 Some(Command::SelectMicrophone(id)) => {
                     controls.select_recording_device(id, &audio, events);
-                    publish_devices(&audio, events);
+                    controls.publish_devices(&audio, events);
                 }
                 Some(Command::Output(id)) => {
                     controls.select_playout_device(id, &audio, events);
-                    publish_devices(&audio, events);
+                    controls.publish_devices(&audio, events);
                 }
                 Some(Command::Deafen(value)) => {
                     controls.playback.deafened = value;
@@ -536,13 +590,6 @@ async fn call(
     result
 }
 
-fn publish_devices(audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
-    let _ = events.send(Event::Devices(
-        audio.recording_devices().collect(),
-        audio.playout_devices().collect(),
-    ));
-}
-
 fn peers(room: &Room) -> Vec<Peer> {
     let local = room.local_participant();
     let mut names = vec![Peer {
@@ -608,6 +655,18 @@ mod tests {
         assert!(!saved("{a}").is("{b}", "Headset"));
         assert!(saved("index:0").is("index:3", "Headset"));
         assert!(!saved("index:0").is("index:0", "Speakers"));
+    }
+
+    #[test]
+    fn the_current_device_is_marked_without_a_choice_only_where_it_is_known() {
+        let headset = Device {
+            id: "{b}".to_owned(),
+            name: "Headset".to_owned(),
+        };
+        assert!(is_current(Some(&headset), 1, "{b}", "Headset"));
+        assert!(!is_current(Some(&headset), 0, "{a}", "Speakers"));
+        assert_eq!(is_current(None, 0, "{a}", "Speakers"), LISTS_SYSTEM_DEFAULT);
+        assert!(!is_current(None, 1, "{b}", "Headset"));
     }
 
     #[test]

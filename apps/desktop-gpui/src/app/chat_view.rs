@@ -3,7 +3,7 @@ use super::{
     Yapper,
     appearance::{
         ACCENT, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE, MUTED, NAVIGATION, PANEL,
-        SELECTED, icon, outline_button, text_menu,
+        SELECTED, icon, no_menu, outline_button, with_text_menu,
     },
     chat::{Chat, Confirmation, FinalAction, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
 };
@@ -75,10 +75,10 @@ impl Yapper {
                     })
                     .into_any_element(),
             )
-            .when(channel.archived, |button| {
-                button.tooltip(self.language.copy().archived_chat)
-            })
-            .when(unread, |button| button.tooltip(self.language.copy().unread))
+            .when_some(
+                channel_tooltip(channel.archived, unread, self.language.copy()),
+                |button, text| button.tooltip(text),
+            )
             .on_click(
                 cx.listener(move |app, _, window, cx| app.select_text(id.clone(), window, cx)),
             );
@@ -410,8 +410,15 @@ impl Yapper {
             .when(editing, |button| button.font_weight(FontWeight::SEMIBOLD))
             .disabled(!chat.can_submit(body))
             .on_click(cx.listener(|app, _, window, cx| app.send_chat(window, cx)));
+        // A right click on a button must not open the text menu of the box around it.
+        let buttons = || {
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(8.))
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        };
         let app = cx.weak_entity();
-        let menu_state = self.message_input.clone();
         let field = div()
             .flex()
             .items_end()
@@ -423,19 +430,21 @@ impl Yapper {
             .px(px(14.))
             .py(px(8.))
             .when(!editing, |field| {
-                field
-                    .child(
-                        message_icon_button(
-                            "add-files".to_owned(),
-                            "icons/paperclip.svg",
-                            copy.add_files,
-                            ACCENT,
-                            chat.files.len() >= MAX_FILES,
-                            cx,
+                field.child(
+                    buttons()
+                        .child(
+                            message_icon_button(
+                                "add-files".to_owned(),
+                                "icons/paperclip.svg",
+                                copy.add_files,
+                                ACCENT,
+                                chat.files.len() >= MAX_FILES,
+                                cx,
+                            )
+                            .on_click(cx.listener(|app, _, _, cx| app.pick_files(cx))),
                         )
-                        .on_click(cx.listener(|app, _, _, cx| app.pick_files(cx))),
-                    )
-                    .child(self.create_poll_button(cx))
+                        .child(self.create_poll_button(cx)),
+                )
             })
             .child(
                 div().flex_1().min_w(px(0.)).child(
@@ -444,10 +453,7 @@ impl Yapper {
                             app.update(cx, |app, cx| app.paste_files(item, cx))
                                 .unwrap_or(false)
                         })
-                        .context_menu(move |menu, _, cx| {
-                            let able = menu_state.read(cx).context_menu_capabilities();
-                            text_menu(menu, able.is_editable(), able.is_copyable(), copy)
-                        })
+                        .context_menu(no_menu)
                         .aria_label(copy.message_placeholder)
                         .appearance(false)
                         .disabled(editing && chat.sending),
@@ -468,7 +474,7 @@ impl Yapper {
                     .child(icon("icons/pencil.svg", 15., ACCENT))
                     .child(copy.edit_message),
             )
-            .child(field)
+            .child(with_text_menu(field, &self.message_input, copy))
             .child(
                 div()
                     .flex()
@@ -489,7 +495,11 @@ impl Yapper {
             area.when(!chat.files.is_empty(), |area| {
                 area.child(self.draft_files(chat, cx))
             })
-            .child(field.child(submit))
+            .child(with_text_menu(
+                field.child(buttons().child(submit)),
+                &self.message_input,
+                copy,
+            ))
         };
         area.when(too_long, |area| {
             area.child(status(copy.message_too_long).text_color(rgb(DANGER)))
@@ -774,6 +784,16 @@ impl Yapper {
     }
 }
 
+/// A button keeps only its last tooltip, so one text covers both states of a channel.
+fn channel_tooltip(archived: bool, unread: bool, copy: &crate::copy::Copy) -> Option<SharedString> {
+    match (archived, unread) {
+        (true, true) => Some(format!("{} {}", copy.archived_chat, copy.unread).into()),
+        (true, false) => Some(copy.archived_chat.into()),
+        (false, true) => Some(copy.unread.into()),
+        (false, false) => None,
+    }
+}
+
 /// Asks below the message before the action, because it cannot be undone.
 fn final_action_item(
     label: &'static str,
@@ -1021,5 +1041,15 @@ mod tests {
         let sent = "2026-12-26T13:05:00[UTC]".parse().unwrap();
         assert_eq!(clock(&sent, Language::English), "1:05 PM");
         assert_eq!(clock(&sent, Language::Polish), "13:05");
+    }
+
+    #[test]
+    fn an_unread_archived_channel_tells_both() {
+        let copy = Language::English.copy();
+        assert_eq!(channel_tooltip(false, false, copy), None);
+        assert_eq!(
+            channel_tooltip(true, true, copy).as_deref(),
+            Some("This channel is archived. New messages")
+        );
     }
 }

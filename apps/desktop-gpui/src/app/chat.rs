@@ -60,6 +60,13 @@ pub(super) enum FinalAction {
     ClosePoll,
 }
 
+/// What Escape takes back in the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Escapes {
+    Confirmation,
+    Edit,
+}
+
 pub(super) struct Edit {
     pub(super) id: String,
     body_revision: i64,
@@ -285,6 +292,17 @@ impl Chat {
     pub(super) fn show_sent_message(&mut self, message: Message) -> bool {
         self.close_window();
         self.live.show_sent(message)
+    }
+
+    /// The picker of reactions closes itself, and an edit on its way can no longer be taken back.
+    fn escapes(&self) -> Option<Escapes> {
+        if self.reaction_picker.is_some() {
+            None
+        } else if self.confirmation.is_some() {
+            Some(Escapes::Confirmation)
+        } else {
+            (self.edit.is_some() && !self.sending).then_some(Escapes::Edit)
+        }
     }
 
     /// Returns whether the message or the edit may be sent with this text.
@@ -973,6 +991,38 @@ impl Yapper {
             window.focus(&self.workspace_focus, cx);
             cx.notify();
         }
+    }
+
+    /// Escape takes back a question below a message, or an edit, as their Cancel buttons do.
+    pub(super) fn message_action_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut AppWindow,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use gpui_component::WindowExt as _;
+        // A dialog or popup opened above the history handles its own Escape.
+        if event.keystroke.key != "escape"
+            || self.channels_open
+            || self.roles.is_some()
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+        {
+            return false;
+        }
+        let Some(chat) = &mut self.chat else {
+            return false;
+        };
+        match chat.escapes() {
+            Some(Escapes::Confirmation) => {
+                chat.confirmation = None;
+                window.focus(&self.workspace_focus, cx);
+                cx.notify();
+            }
+            Some(Escapes::Edit) => self.cancel_edit(window, cx),
+            None => return false,
+        }
+        true
     }
 
     /// Performs the action that the user has just confirmed.
@@ -1734,6 +1784,28 @@ mod tests {
             chat.begin_submission("unsent draft"),
             Submission::Send { request_id, .. } if request_id == original_request_id
         ));
+    }
+
+    #[test]
+    fn escape_takes_back_a_question_or_an_unsent_edit() {
+        let mut chat = Chat::new("general".to_owned());
+        assert_eq!(chat.escapes(), None);
+
+        chat.edit = Some(Edit {
+            id: "message".to_owned(),
+            body_revision: 1,
+            draft: String::new(),
+            has_files: false,
+        });
+        assert_eq!(chat.escapes(), Some(Escapes::Edit));
+        chat.sending = true;
+        assert_eq!(chat.escapes(), None, "the edit is on its way");
+
+        chat.confirmation = Some(Confirmation {
+            message_id: "message".to_owned(),
+            action: FinalAction::Delete,
+        });
+        assert_eq!(chat.escapes(), Some(Escapes::Confirmation));
     }
 
     #[test]

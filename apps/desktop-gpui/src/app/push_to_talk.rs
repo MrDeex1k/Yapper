@@ -75,7 +75,10 @@ impl Yapper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.search_key(event, window, cx) || self.poll_form_key(event, window, cx) {
+        if self.search_key(event, window, cx)
+            || self.poll_form_key(event, window, cx)
+            || self.message_action_key(event, window, cx)
+        {
             cx.stop_propagation();
             window.prevent_default();
             return;

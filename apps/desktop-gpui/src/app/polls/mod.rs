@@ -2,8 +2,8 @@
 use super::{
     Yapper,
     appearance::{
-        ACCENT, CONTROL_LINE, DANGER, HOVER, LINE, MUTED, NAVIGATION, PANEL, icon, outline_button,
-        text_length, text_menu,
+        ACCENT, CONTROL_LINE, DANGER, HOVER, LINE, MUTED, NAVIGATION, PANEL, icon, no_menu,
+        outline_button, text_length, with_text_menu,
     },
     chat_view::{message_icon_button, status},
     reactions::names,

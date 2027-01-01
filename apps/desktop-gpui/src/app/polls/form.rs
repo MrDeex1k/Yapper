@@ -353,13 +353,12 @@ impl Yapper {
         let copy = self.language.copy();
         let state = option.read(cx);
         let focused = state.focus_handle(cx).is_focused(window);
-        let menu_state = option.clone();
         let number = index + 1;
         div()
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(
+            .child(with_text_menu(
                 div()
                     .flex_1()
                     .min_w(px(0.))
@@ -382,14 +381,13 @@ impl Yapper {
                         Input::new(option)
                             .appearance(false)
                             .aria_label(format!("{} {number}", copy.poll_option))
-                            .context_menu(move |menu, _, cx| {
-                                let able = menu_state.read(cx).context_menu_capabilities();
-                                text_menu(menu, able.is_editable(), able.is_copyable(), copy)
-                            })
+                            .context_menu(no_menu)
                             .disabled(form.sending),
                     )
                     .children(excess(length, MAX_OPTION_LENGTH).map(|count| count.pr(px(12.)))),
-            )
+                option,
+                copy,
+            ))
             .when(form.options.len() > MIN_OPTIONS, |row| {
                 row.child(
                     message_icon_button(

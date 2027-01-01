@@ -3,8 +3,8 @@ use super::{
     Call, CallState, Yapper,
     appearance::{
         ACCENT, BACKGROUND, COMPACT_WIDTH, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE,
-        MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon,
-        outline_button, status_dot, text_menu, voice_button,
+        MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon, no_menu,
+        outline_button, status_dot, voice_button, with_text_menu,
     },
     chat_view::message_icon_button,
     global_key::{self, GlobalKey},
@@ -1129,7 +1129,7 @@ impl Yapper {
         let chosen_global_key = self.preferences.global_key;
         let global_key_is_taken = self.global_key_is_taken();
         let microphone_on_join = self.preferences.microphone_on_join;
-        let chosen = self.preferences.voice.clone();
+        let current = call.current_devices.clone();
         let microphones = call.microphones.clone();
         let outputs = call.outputs.clone();
         let commands = call.commands.clone();
@@ -1191,6 +1191,9 @@ impl Yapper {
                     let _ = refresh.send(Command::RefreshDevices);
                 }),
             );
+            if current.microphone.is_none() && !voice::LISTS_SYSTEM_DEFAULT {
+                menu = menu.item(system_default_item(copy.microphone_devices, copy));
+            }
             for device in &microphones {
                 let sender = commands.clone();
                 let app = app.clone();
@@ -1201,12 +1204,12 @@ impl Yapper {
                 };
                 menu = menu.item(
                     PopupMenuItem::new(format!("{} · {}", copy.microphone_devices, device.name))
-                        .checked(
-                            chosen
-                                .microphone
-                                .as_ref()
-                                .is_some_and(|chosen| chosen.is(&saved.id, &saved.name)),
-                        )
+                        .checked(voice::is_current(
+                            current.microphone.as_ref(),
+                            device.index,
+                            &saved.id,
+                            &saved.name,
+                        ))
                         .on_click(move |_, _, cx| {
                             let _ = sender.send(Command::SelectMicrophone(id.clone()));
                             let _ = app.update(cx, |app, cx| {
@@ -1216,6 +1219,9 @@ impl Yapper {
                             });
                         }),
                 );
+            }
+            if current.output.is_none() && !voice::LISTS_SYSTEM_DEFAULT {
+                menu = menu.item(system_default_item(copy.output_devices, copy));
             }
             for device in &outputs {
                 let sender = commands.clone();
@@ -1227,12 +1233,12 @@ impl Yapper {
                 };
                 menu = menu.item(
                     PopupMenuItem::new(format!("{} · {}", copy.output_devices, device.name))
-                        .checked(
-                            chosen
-                                .output
-                                .as_ref()
-                                .is_some_and(|chosen| chosen.is(&saved.id, &saved.name)),
-                        )
+                        .checked(voice::is_current(
+                            current.output.as_ref(),
+                            device.index,
+                            &saved.id,
+                            &saved.name,
+                        ))
                         .on_click(move |_, _, cx| {
                             let _ = sender.send(Command::Output(id.clone()));
                             let _ = app.update(cx, |app, cx| {
@@ -1543,6 +1549,13 @@ fn primary_entry(id: &'static str, label: &'static str, pending: bool) -> Button
         .disabled(pending)
 }
 
+/// Names the device in use when the system does not tell which one it is.
+fn system_default_item(kind: &'static str, copy: &Copy) -> PopupMenuItem {
+    PopupMenuItem::new(format!("{kind} · {}", copy.system_device))
+        .checked(true)
+        .disabled(true)
+}
+
 pub(super) fn field(
     label: &'static str,
     state: &Entity<InputState>,
@@ -1551,7 +1564,6 @@ pub(super) fn field(
     cx: &App,
     copy: &'static Copy,
 ) -> impl IntoElement {
-    let menu_state = state.clone();
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()
         .flex()
@@ -1563,7 +1575,7 @@ pub(super) fn field(
                 .line_height(text_length(17.))
                 .child(label),
         )
-        .child(
+        .child(with_text_menu(
             div()
                 .h(px(48.))
                 .flex()
@@ -1577,11 +1589,10 @@ pub(super) fn field(
                         .appearance(false)
                         .min_h_full()
                         .px(px(14.))
-                        .context_menu(move |menu, _, cx| {
-                            let able = menu_state.read(cx).context_menu_capabilities();
-                            text_menu(menu, able.is_editable(), able.is_copyable(), copy)
-                        })
+                        .context_menu(no_menu)
                         .disabled(pending),
                 ),
-        )
+            state,
+            copy,
+        ))
 }
