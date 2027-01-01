@@ -3,9 +3,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Opens the system's own windows for files and photos, so the app needs no access to the rest.
+/// A poll is the other thing that a message can carry, so its form opens from the same place.
 struct AddFilesButton: View {
     @EnvironmentObject private var model: CommunityModel
     let enabled: Bool
+    let createPoll: () -> Void
     @State private var choosingFiles = false
     #if os(iOS)
     @State private var choosingPhotos = false
@@ -26,6 +28,7 @@ struct AddFilesButton: View {
             Button(t("addFiles"), systemImage: "doc") { choosingFiles = true }
             // Only the system's own button may read what another app copied.
             PasteButton(supportedContentTypes: [.image]) { model.add($0) }
+            Button(t("createPoll"), systemImage: "chart.bar.xaxis", action: createPoll)
         } label: {
             Image(systemName: "paperclip").font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
         }
@@ -41,8 +44,11 @@ struct AddFilesButton: View {
     }
     #else
     private var control: some View {
-        SymbolButton(symbol: "paperclip", title: t("addFiles"), enabled: enabled) { choosingFiles = true }
-            .background(PasteFiles(enabled: enabled, add: model.add))
+        HStack(spacing: 4) {
+            SymbolButton(symbol: "paperclip", title: t("addFiles"), enabled: enabled) { choosingFiles = true }
+                .background(PasteFiles(enabled: enabled, add: model.add))
+            SymbolButton(symbol: "chart.bar.xaxis", title: t("createPoll"), enabled: enabled, action: createPoll)
+        }
     }
     #endif
 }

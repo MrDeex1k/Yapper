@@ -57,13 +57,21 @@ The same gear menu lets staff change their own password or sign out everywhere.
 
 ## Local chat smoke test
 
-Use an existing disposable, open-admission loopback server with a writable default text channel, a second text channel, and file storage. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, opening the last server again, and sending, downloading, and deleting files. It also checks origin normalization and message limits. For message search it writes about 150 messages, so it waits when the server limits the rate.
+Use an existing disposable, open-admission loopback server with a writable default text channel, a second text channel, and file storage. The smoke test admits two temporary guests, sends a message, observes its edit and deletion on the other client, and reconnects one guest with the same credential. It also covers per-channel drafts, visited-channel history, a network change, opening the last server again, and sending, downloading, and deleting files, and creating, voting in, and closing a poll. It also checks origin normalization and message limits. For message search it writes about 150 messages, so it waits when the server limits the rate.
 
 ```sh
 mkdir -p .tmp
-swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread,Attachments,LocalFiles,FileDrafts,FileTransfer,Reactions,Staff}.swift \
+swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread,Attachments,LocalFiles,FileDrafts,FileTransfer,Reactions,Polls,Staff}.swift \
   apps/apple/tests/CommunitySmoke.swift -o .tmp/mac-community-smoke
 .tmp/mac-community-smoke http://127.0.0.1:8090
 ```
 
 Add `--watch` to keep one guest connected and print each connection change. Pause or restart the disposable server meanwhile to check dead-connection detection and retries. Stop it with Ctrl+C.
+
+`CommunityFailures.swift` checks refused, lost, and late answers against its own stub, so it needs no server:
+
+```sh
+swiftc -parse-as-library apps/apple/macos/{CommunityClient,CommunityTransport,CommunityTypes,Unread,Attachments,LocalFiles,FileDrafts,FileTransfer,Reactions,Polls,Staff}.swift \
+  apps/apple/tests/CommunityFailures.swift -o .tmp/mac-community-failures
+.tmp/mac-community-failures
+```

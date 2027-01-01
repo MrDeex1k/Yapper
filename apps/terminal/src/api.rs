@@ -43,6 +43,7 @@ pub(crate) enum Error {
     Nickname,
     MessageText,
     Archived,
+    PollClosed,
     Gone,
     Conflict,
     RateLimit,
@@ -163,9 +164,9 @@ pub(crate) struct Attachment {
     pub size: u64,
 }
 
-/// Someone who reacted to a message.
+/// Someone who reacted to a message or voted in a poll.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct Reactor {
+pub(crate) struct Person {
     pub id: Uuid,
     pub nickname: String,
 }
@@ -174,8 +175,12 @@ pub(crate) struct Reactor {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Reaction {
     pub emoji: String,
-    pub participants: Vec<Reactor>,
+    pub participants: Vec<Person>,
 }
+
+pub(crate) type Poll = yapper_poll_wire::Poll<Person>;
+#[cfg(test)]
+pub(crate) type PollOption = yapper_poll_wire::PollOption<Person>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Message {
@@ -192,6 +197,8 @@ pub(crate) struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub poll: Option<Poll>,
 }
 
 /// A new message as the live event announces it.
@@ -525,6 +532,7 @@ impl Server {
             Some("invalid_password") => Error::NewPassword,
             Some("invitation_denied" | "invalid_invitation") => Error::Invitation,
             Some("channel_archived") => Error::Archived,
+            Some("poll_closed") => Error::PollClosed,
             Some("storage_unavailable") => Error::FileStorage,
             Some("media_unavailable") => Error::VoiceUnavailable,
             _ => match status {
@@ -805,6 +813,24 @@ impl Session {
         .await
     }
 
+    /// Casts or withdraws one vote. Repeating the request changes nothing.
+    pub async fn vote(
+        &self,
+        channel: Uuid,
+        message: Uuid,
+        option: usize,
+        active: bool,
+    ) -> Result<i64, Error> {
+        let saved: yapper_poll_wire::VoteSaved = self
+            .request(
+                Method::POST,
+                &format!("/api/v1/channels/{channel}/messages/{message}/votes"),
+                Some(json!({ "option": option, "active": active })),
+            )
+            .await?;
+        Ok(saved.revision)
+    }
+
     /// Writes the content of a file to `file` and reports the received bytes.
     pub async fn download(
         &self,
@@ -1015,6 +1041,33 @@ pub(crate) mod tests {
             let result = account_session(&origin).await.sign_out_everywhere().await;
             assert_eq!(result, expected, "reply {reply:?}");
             assert_eq!(requests.join().unwrap(), ["/api/auth/revoke-sessions"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_vote_names_its_poll_and_reports_a_closed_one() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        for (reply, expected) in [
+            ("200 OK\n{\"saved\":true,\"revision\":42}", Ok(42)),
+            (
+                "409 Conflict\n{\"code\":\"poll_closed\"}",
+                Err(Error::PollClosed),
+            ),
+        ] {
+            let (origin, requests) = serve(vec![reply]);
+            let session = account_session(&origin).await;
+            let result = session
+                .vote(Uuid::from_u128(1), Uuid::from_u128(2), 3, true)
+                .await;
+            assert_eq!(result, expected);
+            assert_eq!(
+                requests.join().unwrap(),
+                [format!(
+                    "/api/v1/channels/{}/messages/{}/votes",
+                    Uuid::from_u128(1),
+                    Uuid::from_u128(2)
+                )]
+            );
         }
     }
 

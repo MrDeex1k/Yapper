@@ -12,7 +12,7 @@ import (
 
 const messageFields = `m.id::text,m.sequence,m.channel_id::text,m.author_id::text,p.nickname,
 	m.request_id::text,m.body,m.created_at,m.edited_at,m.revision,m.body_revision,m.original_body_hash,` +
-	messageAttachments + "," + messageReactions
+	messageAttachments + "," + messageReactions + "," + messagePoll
 const messageRows = ` FROM messages m JOIN participants p ON p.id=m.author_id `
 
 // A deleted channel is gone for readers before its messages are purged.
@@ -51,7 +51,7 @@ func readMessage(row pgx.Row, extra ...any) (messageRecord, error) {
 	fields := []any{
 		&r.ID, &r.Sequence, &r.ChannelID, &r.AuthorID, &r.Nickname, &r.RequestID, &body,
 		&r.CreatedAt, &r.EditedAt, &r.Revision, &r.BodyRevision, &r.originalHash,
-		&r.Attachments, &r.Reactions,
+		&r.Attachments, &r.Reactions, &r.Poll,
 	}
 	err := row.Scan(append(fields, extra...)...)
 	r.deleted = body == nil
@@ -110,7 +110,12 @@ func channelDenial(ctx context.Context, db rowQuerier, channel, kind string) err
 // attempt with the same request stored. The second result is set only for a new message, which
 // the caller has to announce.
 func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string, files []string) (Message, *CreatedMessage, error) {
-	// The batch is one implicit transaction unless files extend it. Its first statement waits for the channel, so the
+	return s.send(ctx, actor, channel, requestID, body, files, nil)
+}
+
+// send stores a message, or a poll when there are options.
+func (s *Store) send(ctx context.Context, actor, channel, requestID, body string, files, options []string) (Message, *CreatedMessage, error) {
+	// The batch is one implicit transaction unless files or a poll extend it. Its first statement waits for the channel, so the
 	// snapshot of the second one contains every earlier change of that channel.
 	batch := &pgx.Batch{}
 	batch.Queue(`WITH actor AS (
@@ -142,13 +147,16 @@ func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string
 		return err
 	})
 	var err error
-	if len(files) == 0 {
+	if len(files) == 0 && len(options) == 0 {
 		err = s.Pool.SendBatch(ctx, batch).Close()
 	} else {
 		err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			err := tx.SendBatch(ctx, batch).Close()
-			if err == nil && fresh {
+			if err == nil && fresh && len(files) > 0 {
 				r.Attachments, err = claimAttachments(ctx, tx, actor, r.ID, files)
+			}
+			if err == nil && fresh && len(options) > 0 {
+				r.Poll, err = createPoll(ctx, tx, r.ID, options)
 			}
 			return err
 		})
@@ -173,7 +181,7 @@ func (s *Store) Send(ctx context.Context, actor, channel, requestID, body string
 		hash = digest(r.Body)
 	}
 	sameFiles := slices.EqualFunc(r.Attachments, files, func(a Attachment, id string) bool { return a.ID == id })
-	if !sameFiles || !bytes.Equal(hash, digest(body)) {
+	if !sameFiles || !r.Poll.offers(options) || !bytes.Equal(hash, digest(body)) {
 		return Message{}, nil, ErrConflict
 	}
 	return r.Message, nil, nil
@@ -291,10 +299,29 @@ func (s *Store) MessageChanges(ctx context.Context, channel string, after int64)
 	})
 }
 
-func editTarget(ctx context.Context, tx pgx.Tx, channel, id string) (messageRecord, error) {
-	m, err := readMessage(tx.QueryRow(ctx, "SELECT "+messageFields+messageRows+" WHERE m.channel_id=$1 AND m.id=$2", channel, id))
+type mutationTarget struct {
+	authorID     string
+	body         string
+	deleted      bool
+	bodyRevision int64
+	hasFiles     bool
+	hasPoll      bool
+}
+
+func editTarget(ctx context.Context, tx pgx.Tx, channel, id string) (mutationTarget, error) {
+	var m mutationTarget
+	var body *string
+	err := tx.QueryRow(ctx, `SELECT m.author_id::text,m.body,m.body_revision,
+		EXISTS(SELECT FROM attachments WHERE message_id=m.id),
+		EXISTS(SELECT FROM polls WHERE message_id=m.id)
+		FROM messages m WHERE m.channel_id=$1 AND m.id=$2`, channel, id).Scan(
+		&m.authorID, &body, &m.bodyRevision, &m.hasFiles, &m.hasPoll)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrMessageGone
+		return m, ErrMessageGone
+	}
+	m.deleted = body == nil
+	if body != nil {
+		m.body = *body
 	}
 	return m, err
 }
@@ -316,37 +343,42 @@ func (s *Store) EditMessage(ctx context.Context, actor, channel, id, body string
 		if err != nil {
 			return err
 		}
-		if m.AuthorID != actor {
+		if m.authorID != actor {
 			return ErrDenied
 		}
 		if m.deleted {
 			return ErrMessageGone
 		}
-		if m.Body == body {
+		if m.hasPoll {
+			return ErrPollEdit
+		}
+		if m.body == body {
 			return nil
 		}
-		if body == "" && len(m.Attachments) == 0 {
+		if body == "" && !m.hasFiles {
 			return ErrEmptyMessage
 		}
-		if m.BodyRevision != bodyRevision {
+		if m.bodyRevision != bodyRevision {
 			return ErrConflict
 		}
 		_, err = tx.Exec(ctx, `UPDATE messages SET body=$2,original_body_hash=COALESCE(original_body_hash,$3),
-			edited_at=clock_timestamp(),body_revision=body_revision+1,revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.Body))
+			edited_at=clock_timestamp(),body_revision=body_revision+1,revision=nextval('message_revisions') WHERE id=$1`, id, body, digest(m.body))
 		changed = err == nil
 		return err
 	})
 	return changed, err
 }
 
-// redactMessages erases the content of the selected messages, drops their reactions, and gives
-// up their files.
+// redactMessages erases the content of the selected messages, drops their reactions and
+// polls, and gives up their files.
 func redactMessages(ctx context.Context, tx pgx.Tx, where string, args ...any) error {
 	_, err := tx.Exec(ctx, `WITH redacted AS (
 		UPDATE messages SET body=NULL,original_body_hash=NULL,edited_at=NULL,revision=nextval('message_revisions')
 		WHERE `+where+` RETURNING id
 	), reacted AS (
 		DELETE FROM reactions r USING redacted WHERE r.message_id=redacted.id
+	), polled AS (
+		DELETE FROM polls p USING redacted WHERE p.message_id=redacted.id
 	) UPDATE attachments a SET message_id=NULL,deleted_at=now() FROM redacted WHERE a.message_id=redacted.id`, args...)
 	return err
 }
@@ -365,7 +397,7 @@ func (s *Store) DeleteMessage(ctx context.Context, actor, channel, id string) (b
 		if err != nil {
 			return err
 		}
-		if m.AuthorID != actor && role != "owner" && role != "moderator" {
+		if m.authorID != actor && role != "owner" && role != "moderator" {
 			return ErrDenied
 		}
 		if m.deleted {
@@ -374,9 +406,9 @@ func (s *Store) DeleteMessage(ctx context.Context, actor, channel, id string) (b
 		if err := redactMessages(ctx, tx, "id=$1", id); err != nil {
 			return err
 		}
-		if m.AuthorID != actor {
+		if m.authorID != actor {
 			if _, err := tx.Exec(ctx, `INSERT INTO moderation_audit(actor_id,target_id,action,message_id)
-				VALUES($1,$2,'delete_message',$3)`, actor, m.AuthorID, id); err != nil {
+				VALUES($1,$2,'delete_message',$3)`, actor, m.authorID, id); err != nil {
 				return err
 			}
 		}

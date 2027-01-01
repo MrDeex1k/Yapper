@@ -99,6 +99,7 @@ impl Language {
                 "This channel is archived. You can only read it.",
                 "Ten kanał jest zarchiwizowany. Możesz go tylko czytać.",
             ),
+            Error::PollClosed => self.text("This poll is closed.", "Ta ankieta jest zamknięta."),
             Error::Gone => self.text(
                 "This message has expired or been removed.",
                 "Ta wiadomość wygasła lub została usunięta.",
@@ -275,6 +276,12 @@ pub(crate) enum Label {
     OpenResult,
     BackToNewest,
     MessageMissing,
+    Polls,
+    NoPolls,
+    PollVotes,
+    PollVoters,
+    PollClosed,
+    Vote,
 }
 
 impl Language {
@@ -365,6 +372,15 @@ impl Language {
                 "This message is no longer available",
                 "Ta wiadomość nie jest już dostępna",
             ),
+            Label::Polls => self.text("Polls", "Ankiety"),
+            Label::NoPolls => self.text(
+                "No polls in the loaded messages",
+                "Brak ankiet we wczytanych wiadomościach",
+            ),
+            Label::PollVotes => self.text("Votes", "Głosy"),
+            Label::PollVoters => self.text("People", "Osoby"),
+            Label::PollClosed => self.text("Poll closed", "Ankieta zamknięta"),
+            Label::Vote => self.text("Vote / withdraw", "Głosuj / wycofaj"),
             Label::UseOrMute => self.text("Use device / mute", "Użyj urządzenia / wycisz"),
         }
     }
@@ -382,6 +398,7 @@ impl Language {
             Shortcut::Voice => self.label(Label::VoiceSettings),
             Shortcut::Files => self.label(Label::Files),
             Shortcut::Search => self.label(Label::SearchMessages),
+            Shortcut::Polls => self.label(Label::Polls),
             Shortcut::Leave => self.text("Leave voice", "Opuść rozmowę"),
             Shortcut::Refresh => self.text("Refresh", "Odśwież"),
             Shortcut::Language => self.text("Change language", "Zmień język"),

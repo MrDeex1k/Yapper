@@ -36,6 +36,7 @@ pub(crate) enum Action {
     Older(Uuid),
     Newer(Uuid),
     Refresh,
+    RefreshChat,
     Send {
         channel: Uuid,
         body: String,
@@ -655,6 +656,9 @@ impl Worker {
                 self.load_catalog();
                 self.load_latest();
             }
+            Action::RefreshChat => {
+                self.load_latest();
+            }
             Action::Send { channel, body } => {
                 Arc::make_mut(&mut self.snapshot.outbox).push(Outgoing {
                     channel,
@@ -1147,6 +1151,7 @@ mod tests {
                 created_at: None,
                 attachments: Vec::new(),
                 reactions: Vec::new(),
+                poll: None,
             },
             previous_revision: 9,
         };
@@ -1171,6 +1176,7 @@ mod tests {
             created_at: None,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            poll: None,
         };
         let mut timeline = History::default();
         timeline.load_first(Timeline {

@@ -5,15 +5,15 @@ use super::{
         ACCENT, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE, MUTED, NAVIGATION, PANEL,
         SELECTED, icon, outline_button, text_menu,
     },
-    chat::{Chat, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
+    chat::{Chat, Confirmation, FinalAction, HISTORY_HEADER, MAX_MESSAGE_LENGTH},
 };
 use crate::copy::Language;
 use crate::server::{Admission, Channel, Message, attachments::MAX_FILES};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, ExternalPaths, Focusable, FontWeight,
-    HighlightStyle, InteractiveText, MouseButton, SharedString, StyledText, UnderlineStyle, Window,
-    div, list, px, rgb, rgba,
+    HighlightStyle, InteractiveText, MouseButton, SharedString, StyledText, UnderlineStyle,
+    WeakEntity, Window, div, list, px, rgb, rgba,
 };
 use gpui_component::{
     Disableable, WindowExt,
@@ -129,12 +129,18 @@ impl Yapper {
             .min_w(px(0.))
             .flex()
             .flex_col()
-            .when(!channel.archived && chat.edit.is_none(), |view| {
-                view.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(HOVER)))
-                    .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
-                        app.drop_files(paths, cx);
-                    }))
-            })
+            .when(
+                !channel.archived
+                    && chat.edit.is_none()
+                    && chat.poll_form.is_none()
+                    && !self.search.open,
+                |view| {
+                    view.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(HOVER)))
+                        .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
+                            app.drop_files(paths, cx);
+                        }))
+                },
+            )
             .child(
                 div()
                     .id("message-history")
@@ -240,6 +246,9 @@ impl Yapper {
                         })
                     }),
             )
+            .when_some(chat.poll_form.as_ref(), |view, form| {
+                view.child(self.poll_form_panel(form, channel.archived, window, cx))
+            })
             .when(self.search.open, |view| view.child(self.search_panel(cx)))
     }
 
@@ -414,17 +423,19 @@ impl Yapper {
             .px(px(14.))
             .py(px(8.))
             .when(!editing, |field| {
-                field.child(
-                    message_icon_button(
-                        "add-files".to_owned(),
-                        "icons/paperclip.svg",
-                        copy.add_files,
-                        ACCENT,
-                        chat.files.len() >= MAX_FILES,
-                        cx,
+                field
+                    .child(
+                        message_icon_button(
+                            "add-files".to_owned(),
+                            "icons/paperclip.svg",
+                            copy.add_files,
+                            ACCENT,
+                            chat.files.len() >= MAX_FILES,
+                            cx,
+                        )
+                        .on_click(cx.listener(|app, _, _, cx| app.pick_files(cx))),
                     )
-                    .on_click(cx.listener(|app, _, _, cx| app.pick_files(cx))),
-                )
+                    .child(self.create_poll_button(cx))
             })
             .child(
                 div().flex_1().min_w(px(0.)).child(
@@ -511,7 +522,15 @@ impl Yapper {
         );
         let copy = self.language.copy();
         let editing = !archived && chat.edit.as_ref().is_some_and(|edit| edit.id == message.id);
-        let deleting = chat.delete_confirmation.as_ref() == Some(&message.id);
+        let confirmation = chat
+            .confirmation
+            .as_ref()
+            .filter(|asked| asked.message_id == message.id);
+        let is_poll = message.poll.is_some();
+        let is_open_poll = message
+            .poll
+            .as_ref()
+            .is_some_and(|poll| poll.closed_at.is_none());
         let time = sent.map(|sent| clock(sent, self.language));
         // The button and a right click open the same menu.
         let actions = {
@@ -528,7 +547,15 @@ impl Yapper {
                         },
                     ));
                 }
-                if own && !archived && !sending {
+                if own && !archived && !sending && is_open_poll {
+                    menu = menu.item(final_action_item(
+                        copy.close_poll,
+                        owner.clone(),
+                        id.clone(),
+                        FinalAction::ClosePoll,
+                    ));
+                }
+                if own && !archived && !sending && !is_poll {
                     let id = id.clone();
                     let owner = owner.clone();
                     menu = menu.item(PopupMenuItem::new(copy.edit_message).on_click(
@@ -538,27 +565,11 @@ impl Yapper {
                     ));
                 }
                 if (own || staff) && !sending {
-                    let id = id.clone();
-                    let owner = owner.clone();
-                    menu = menu.item(PopupMenuItem::new(copy.delete_message).on_click(
-                        move |_, window, cx| {
-                            let _ = owner.update(cx, |app, cx| {
-                                let Some(chat) = &app.chat else { return };
-                                if chat.sending
-                                    || !chat
-                                        .messages
-                                        .as_ref()
-                                        .is_some_and(|items| items.iter().any(|item| item.id == id))
-                                {
-                                    return;
-                                }
-                                app.cancel_edit(window, cx);
-                                if let Some(chat) = &mut app.chat {
-                                    chat.delete_confirmation = Some(id.clone());
-                                    cx.notify();
-                                }
-                            });
-                        },
+                    menu = menu.item(final_action_item(
+                        copy.delete_message,
+                        owner.clone(),
+                        id.clone(),
+                        FinalAction::Delete,
                     ));
                 }
                 menu
@@ -646,6 +657,10 @@ impl Yapper {
                     content
                         .child(message_action_panel(ACCENT).child(self.composer(chat, window, cx)))
                 })
+                .when_some(message.poll.as_ref(), |content, poll| {
+                    let own_id = &admission.membership.participant.id;
+                    content.child(self.message_poll(message, poll, own_id, archived, cx))
+                })
                 .when(!message.attachments.is_empty(), |content| {
                     content.child(self.message_files(message, cx))
                 })
@@ -653,8 +668,8 @@ impl Yapper {
                     let own_id = &admission.membership.participant.id;
                     content.child(self.reaction_row(message, own_id, archived, cx))
                 })
-                .when(deleting, |content| {
-                    content.child(self.delete_panel(message, cx))
+                .when_some(confirmation, |content, asked| {
+                    content.child(self.confirmation_panel(message, asked, cx))
                 }),
             controls,
         )
@@ -677,44 +692,48 @@ impl Yapper {
         })
     }
 
-    fn delete_panel(&self, message: &Message, cx: &mut Context<Self>) -> Div {
+    fn confirmation_panel(
+        &self,
+        message: &Message,
+        asked: &Confirmation,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let copy = self.language.copy();
-        let id = message.id.clone();
+        let (question, label) = match asked.action {
+            FinalAction::Delete if message.attachments.is_empty() => {
+                (copy.confirm_message_delete, copy.delete_message)
+            }
+            FinalAction::Delete => (copy.confirm_message_delete_files, copy.delete_message),
+            FinalAction::ClosePoll => (copy.confirm_close_poll, copy.close_poll),
+        };
+        let asked = asked.clone();
         message_action_panel(DANGER)
-            .child(
-                div()
-                    .text_size(text_length(14.))
-                    .child(if message.attachments.is_empty() {
-                        copy.confirm_message_delete
-                    } else {
-                        copy.confirm_message_delete_files
-                    }),
-            )
+            .child(div().text_size(text_length(14.)).child(question))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
                     .child(
-                        Button::new("confirm-delete")
+                        Button::new("confirm-action")
                             .custom(
                                 ButtonCustomVariant::new(cx)
                                     .foreground(rgb(DANGER).into())
                                     .color(rgb(DANGER_SURFACE).into())
                                     .hover(rgb(HOVER).into()),
                             )
-                            .label(copy.delete_message)
+                            .label(label)
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.confirm_message_delete(&id, cx);
+                                app.confirm_action(&asked, cx);
                             })),
                     )
                     .child(
-                        Button::new("cancel-delete")
+                        Button::new("cancel-action")
                             .ghost()
                             .label(copy.cancel)
                             .on_click(cx.listener(|app, _, _, cx| {
                                 if let Some(chat) = &mut app.chat {
-                                    chat.delete_confirmation = None;
+                                    chat.confirmation = None;
                                     cx.notify();
                                 }
                             })),
@@ -755,6 +774,36 @@ impl Yapper {
     }
 }
 
+/// Asks below the message before the action, because it cannot be undone.
+fn final_action_item(
+    label: &'static str,
+    app: WeakEntity<Yapper>,
+    message_id: String,
+    action: FinalAction,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = app.update(cx, |app, cx| {
+            let Some(chat) = &app.chat else { return };
+            if chat.sending
+                || !chat
+                    .messages
+                    .as_ref()
+                    .is_some_and(|items| items.iter().any(|item| item.id == message_id))
+            {
+                return;
+            }
+            app.cancel_edit(window, cx);
+            if let Some(chat) = &mut app.chat {
+                chat.confirmation = Some(Confirmation {
+                    message_id: message_id.clone(),
+                    action,
+                });
+                cx.notify();
+            }
+        });
+    })
+}
+
 fn confirm_item(
     label: &'static str,
     copy: &'static crate::copy::Copy,
@@ -786,7 +835,7 @@ fn confirm_item(
     })
 }
 
-fn status(text: &'static str) -> Div {
+pub(super) fn status(text: &'static str) -> Div {
     div()
         .text_size(text_length(13.))
         .line_height(text_length(21.))

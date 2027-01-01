@@ -94,6 +94,7 @@ func TestIdentityCleanupKeepsEveryoneWhoMayReturnOrLeftTraces(t *testing.T) {
 	author := guest("author", 800)
 	banned := guest("banned", 800)
 	reactor := guest("reactor", 800)
+	voter := guest("voter", 800)
 	channels, err := s.Channels(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +107,13 @@ func TestIdentityCleanupKeepsEveryoneWhoMayReturnOrLeftTraces(t *testing.T) {
 	if _, err := s.SetReaction(ctx, reactor.ID, text, hello.ID, "👍", true); err != nil {
 		t.Fatal(err)
 	}
+	poll, _, err := s.SendPoll(ctx, author.ID, text, uuid.New().String(), "Question", []string{"yes", "no"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetVote(ctx, voter.ID, text, poll.ID, 1, true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Pool.Exec(ctx, "UPDATE participants SET banned=true WHERE id=$1", banned.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +123,7 @@ func TestIdentityCleanupKeepsEveryoneWhoMayReturnOrLeftTraces(t *testing.T) {
 	if removed, more, err := s.RemoveInactiveGuests(ctx); err != nil || removed != 1 || more {
 		t.Fatalf("removed %d, more %v, %v", removed, more, err)
 	}
-	for _, p := range []Participant{owner, recent, author, reactor, banned, gone} {
+	for _, p := range []Participant{owner, recent, author, reactor, voter, banned, gone} {
 		var exists bool
 		if err := s.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM participants WHERE id=$1)", p.ID).Scan(&exists); err != nil {
 			t.Fatal(err)

@@ -46,6 +46,7 @@ pub enum Failure {
     Microphone,
     VoiceTargetGone,
     TooManyFiles,
+    PollClosed,
     AttachmentTooLarge,
     AttachmentUnavailable,
     DamagedImage,
@@ -71,6 +72,7 @@ fn rejection(status: StatusCode, code: &str) -> Failure {
         "invalid_message" => return Failure::MessageText,
         "message_gone" => return Failure::MessageGone,
         "channel_archived" => return Failure::Archived,
+        "poll_closed" => return Failure::PollClosed,
         "media_unavailable" => return Failure::VoiceUnavailable,
         "attachment_too_large" => return Failure::AttachmentTooLarge,
         "attachment_unavailable" => return Failure::AttachmentUnavailable,
@@ -166,6 +168,9 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// The answers and their votes, when the text is the question of a poll.
+    #[serde(default)]
+    pub poll: Option<Poll>,
     #[serde(default, deserialize_with = "timestamp")]
     pub created_at: Option<Timestamp>,
 }
@@ -174,11 +179,15 @@ pub struct Message {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Reaction {
     pub emoji: String,
-    pub participants: Vec<Reactor>,
+    pub participants: Vec<Person>,
 }
 
+pub(crate) type Poll = yapper_poll_wire::Poll<Person>;
+pub(crate) type PollOption = yapper_poll_wire::PollOption<Person>;
+
+/// Someone who reacted or voted.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct Reactor {
+pub struct Person {
     pub id: String,
     pub nickname: String,
 }
@@ -187,6 +196,13 @@ pub struct Reactor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReactionChange {
     Add,
+    Withdraw,
+}
+
+/// Whether the participant votes for an option or takes the vote back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoteChange {
+    Cast,
     Withdraw,
 }
 
@@ -701,6 +717,31 @@ impl Session {
         .await
     }
 
+    pub async fn change_vote(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        option: usize,
+        change: VoteChange,
+    ) -> Result<i64, Failure> {
+        let channel = uuid::Uuid::parse_str(channel_id).map_err(|_| Failure::Data)?;
+        let message = uuid::Uuid::parse_str(message_id).map_err(|_| Failure::Data)?;
+        let active = change == VoteChange::Cast;
+        let saved: yapper_poll_wire::VoteSaved = self
+            .request(
+                Method::POST,
+                &format!("/api/v1/channels/{channel}/messages/{message}/votes"),
+                Some(json!({ "option": option, "active": active })),
+            )
+            .await?;
+        Ok(saved.revision)
+    }
+
+    pub async fn close_poll(&self, channel_id: &str, message_id: &str) -> Result<(), Failure> {
+        self.mutate_message(channel_id, message_id, "close", json!({}))
+            .await
+    }
+
     async fn mutate_message(
         &self,
         channel_id: &str,
@@ -762,6 +803,26 @@ impl Session {
             Method::POST,
             &format!("/api/v1/channels/{id}/messages"),
             Some(message),
+        )
+        .await
+    }
+
+    pub async fn send_poll(
+        &self,
+        channel: &str,
+        question: &str,
+        options: &[String],
+        request_id: uuid::Uuid,
+    ) -> Result<Message, Failure> {
+        let id = uuid::Uuid::parse_str(channel).map_err(|_| Failure::Data)?;
+        self.request(
+            Method::POST,
+            &format!("/api/v1/channels/{id}/polls"),
+            Some(json!({
+                "requestId": request_id.to_string(),
+                "question": question,
+                "options": options,
+            })),
         )
         .await
     }

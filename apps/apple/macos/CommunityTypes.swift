@@ -27,6 +27,7 @@ struct Message: Decodable {
     let editedAt: String?
     let attachments: [Attachment]
     let reactions: [Reaction]
+    let poll: Poll?
 }
 /// A part of a found text. Matching parts are marked in the results.
 struct Segment: Decodable {

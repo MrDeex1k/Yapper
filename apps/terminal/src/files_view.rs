@@ -303,6 +303,7 @@ mod tests {
                 })
                 .collect(),
             reactions: Vec::new(),
+            poll: None,
         }
     }
 

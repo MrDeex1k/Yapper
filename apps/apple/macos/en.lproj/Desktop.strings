@@ -1,4 +1,5 @@
 "access_denied" = "Access denied.";
+"addPollOption" = "Add an option";
 "addReaction" = "Add a reaction";
 "admissionSettings" = "Community settings";
 "archiveChannel" = "Archive channel";
@@ -27,6 +28,8 @@
 "channels" = "Channels";
 "chooseServer" = "Where are your people?";
 "closeAdmission" = "Require invitations";
+"closePoll" = "Close poll";
+"confirmClosePoll" = "Nobody will be able to vote or change a vote. This cannot be undone.";
 "confirmMessageDelete" = "Permanently delete the body of this message?";
 "conflict" = "This action conflicts with the current server state.";
 "connectServer" = "Connect to server";
@@ -35,7 +38,18 @@
 "copied" = "Copied";
 "copy" = "Copy";
 "create" = "Create";
+"createPoll" = "Create a poll";
 "currentServer" = "Current server";
+"pollClosed" = "Poll closed";
+"pollDuplicate" = "Two options are the same.";
+"pollHint" = "You can choose several answers.";
+"pollOption" = "Option";
+"pollQuestion" = "Question";
+"pollVoters" = "People";
+"pollVotes" = "Votes";
+"removePollOption" = "Remove option";
+"sendPoll" = "Send poll";
+"showVotes" = "Show votes";
 "soundOff" = "Sound off";
 "listeningOnly" = "Listening only";
 "appearance" = "Appearance";
@@ -97,6 +111,7 @@
 "messageRetention" = "Message retention";
 "message_conflict" = "This message has changed. Open it again before editing.";
 "message_gone" = "This message has been deleted or expired.";
+"poll_closed" = "This poll is closed.";
 "micActive" = "Microphone active";
 "microphoneOnJoin" = "Turn on microphone when joining";
 "micMuted" = "Microphone muted";

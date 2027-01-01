@@ -58,6 +58,46 @@ class MobileContractTest {
     }
 
     @Test
+    fun aPollCountsVotesAndPeople() {
+        val text = """{"id":"m","authorId":"a","nickname":"Ala","body":"Where?","sequence":1,"revision":2,"bodyRevision":0"""
+        assertEquals(null, wire.decodeFromString<Message>("$text}").poll)
+        val voters = listOf("Ala", "Olek", "Iga", "Jan").joinToString { """{"id":"$it","nickname":"$it"}""" }
+        val poll = wire.decodeFromString<Message>("""$text,"poll":{"voters":[$voters],"options":[{"text":"Here","voters":[0,1,2,3]},""" +
+            """{"text":"There","voters":[0]}]}}""").poll!!
+        assertEquals(null, poll.closedAt)
+        assertEquals(5, poll.votes)
+        assertEquals(4, poll.people)
+        assertTrue(poll.options[1].includes("Ala"))
+        assertFalse(poll.options[1].includes("Olek"))
+        assertEquals("Ala, Olek, Iga, +1", poll.options[0].who(3))
+        assertEquals("Ala, Olek, Iga, Jan", poll.options[0].who())
+    }
+
+    @Test
+    fun onlyACompletePollCanBeSent() {
+        fun options(count: Int) = List(count) { "$it" }
+        assertEquals("invalid_message", pollProblem("Where?", options(1)))
+        assertEquals(null, pollProblem("Where?", options(2)))
+        assertEquals(null, pollProblem("Where?", options(10)))
+        assertEquals("invalid_message", pollProblem("Where?", options(11)))
+        assertEquals(null, pollProblem("Where?", options(2) + "  "), "an empty option is skipped")
+        assertEquals("invalid_message", pollProblem(" ", options(2)))
+        assertEquals(null, pollProblem("😀".repeat(200), options(2)))
+        assertEquals("invalid_message", pollProblem("😀".repeat(201), options(2)))
+        assertEquals(null, pollProblem("Where?", listOf("😀".repeat(80), "b")))
+        assertEquals("invalid_message", pollProblem("Where?", listOf("😀".repeat(81), "b")))
+        assertEquals("a b c", plainLine("a\u2028b\u2029c"))
+        assertEquals("a b", plainLine("\u00A0a\r\nb\u00A0"))
+        assertEquals(null, pollProblem("Two\nlines", listOf("a\tb", "c")))
+        assertEquals(listOf("a b", "c"), filledOptions(listOf("\ta\tb", "\t", "c")))
+        assertEquals("pollDuplicate", pollProblem("Where?", listOf("a\tb", "a b")))
+        for (pair in listOf(listOf("İ", "i"), listOf("ΟΣ", "οσ"), listOf("ς", "σ"), listOf("Cafe\u0301", "CAFÉ"))) {
+            assertEquals("pollDuplicate", pollProblem("?", pair))
+        }
+        assertEquals("pollDuplicate", pollProblem("", listOf("Łódź", " łódŹ ")))
+    }
+
+    @Test
     fun messageLimitCountsUnicodeCodePoints() {
         assertTrue(validMessage("😀".repeat(2000)))
         assertFalse(validMessage("😀".repeat(2001)))
@@ -71,7 +111,7 @@ class MobileContractTest {
         // The codes of packages/api/openapi.json, except the generic one.
         val codes = listOf("access_denied", "channel_archived", "conflict", "invalid_invitation", "invalid_message",
             "invalid_nickname", "invalid_request", "attachment_too_large", "attachment_unavailable",
-            "invalid_image", "storage_full", "storage_unavailable", "ip_blocked", "ip_unavailable", "media_unavailable", "message_gone",
+            "invalid_image", "storage_full", "storage_unavailable", "ip_blocked", "ip_unavailable", "media_unavailable", "message_gone", "poll_closed",
             "not_configured", "origin_denied", "participant_banned", "request_too_large", "setup_denied", "try_later",
             "unauthorized", "unsupported_media")
         for (locale in listOf("en", "pl")) for (code in codes)

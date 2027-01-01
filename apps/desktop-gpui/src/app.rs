@@ -33,6 +33,7 @@ mod events;
 mod file_storage;
 mod global_key;
 mod placement;
+mod polls;
 mod preferences;
 mod push_to_talk;
 mod reactions;
@@ -231,11 +232,16 @@ impl Yapper {
         cx.subscribe_in(
             &message_input,
             window,
-            |app, _, event, window, cx| match event {
+            |app, input, event, window, cx| match event {
                 // Shift+Enter has already added a line.
                 InputEvent::PressEnter { shift: false, .. } => app.send_chat(window, cx),
                 InputEvent::Focus => app.release_push_to_talk(cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    if let Some(chat) = &mut app.chat {
+                        chat.text_changed(&input.read(cx).value());
+                    }
+                    cx.notify();
+                }
                 _ => {}
             },
         )
@@ -268,6 +274,10 @@ impl Yapper {
         cx.on_focus_lost(window, |app, window, cx| {
             if app.search.open {
                 window.focus(&gpui::Focusable::focus_handle(&app.search_input, cx), cx);
+            } else if app.roles.is_none()
+                && let Some(form) = app.chat.as_ref().and_then(|chat| chat.poll_form.as_ref())
+            {
+                window.focus(&form.first_field(cx), cx);
             } else {
                 window.focus(&app.workspace_focus, cx);
             }

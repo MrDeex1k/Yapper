@@ -57,6 +57,8 @@ data class Message(
     val editedAt: String? = null,
     val attachments: List<Attachment> = emptyList(),
     val reactions: List<Reaction> = emptyList(),
+    /** Present when the text is the question of a poll. */
+    val poll: Poll? = null,
 )
 
 @Serializable

@@ -1,15 +1,16 @@
 use super::{
     Yapper,
     drafts::DraftFile,
+    polls::{self, PollForm, Votes},
     reactions::{self, ReactionPicker},
 };
-use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline};
+use crate::server::{CreatedMessage, Failure, Message, MessageChange, Timeline, VoteChange};
 use gpui::{
     Context, FollowMode, ListAlignment, ListOffset, ListScrollEvent, ListState,
     Window as AppWindow, px,
 };
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use yapper_event_policy::{CONTROL_INTERVAL, FALLBACK_INTERVAL, REPORT_DELAY, VERIFY_DELAY};
@@ -33,14 +34,30 @@ pub(super) struct Chat {
     pub(super) action_error: Option<Failure>,
     pub(super) sending: bool,
     pub(super) edit: Option<Edit>,
-    pub(super) delete_confirmation: Option<String>,
+    pub(super) confirmation: Option<Confirmation>,
     pub(super) reaction_picker: Option<ReactionPicker>,
     /// The message and the emoji of each reaction change without an answer yet.
     changing_reactions: HashSet<(String, String)>,
+    votes: Votes,
+    /// The unsent poll stays with its channel, like the draft of a message.
+    pub(super) poll_form: Option<PollForm>,
     /// Files for the next message, in the order of their addition.
     pub(super) files: Vec<DraftFile>,
     retry: Option<Retry>,
     draft: String,
+}
+
+/// A question below a message before an action that cannot be undone.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Confirmation {
+    pub(super) message_id: String,
+    pub(super) action: FinalAction,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FinalAction {
+    Delete,
+    ClosePoll,
 }
 
 pub(super) struct Edit {
@@ -145,9 +162,11 @@ impl Chat {
             action_error: None,
             sending: false,
             edit: None,
-            delete_confirmation: None,
+            confirmation: None,
             reaction_picker: None,
             changing_reactions: HashSet::new(),
+            votes: Votes::default(),
+            poll_form: None,
             files: Vec::new(),
             retry: None,
             draft: String::new(),
@@ -237,7 +256,15 @@ impl Chat {
         if self.id != id {
             return None;
         }
-        Some(self.apply(update))
+        let more = self.apply(update);
+        self.prune_votes();
+        Some(more)
+    }
+
+    fn prune_votes(&mut self) {
+        let window = self.opened.as_ref().unwrap_or(&self.live);
+        self.votes
+            .prune(window.messages.as_deref().unwrap_or_default());
     }
 
     fn promote(&mut self) {
@@ -255,7 +282,7 @@ impl Chat {
         }
     }
 
-    fn show_sent_message(&mut self, message: Message) -> bool {
+    pub(super) fn show_sent_message(&mut self, message: Message) -> bool {
         self.close_window();
         self.live.show_sent(message)
     }
@@ -300,6 +327,14 @@ impl Chat {
             request_id,
         });
         Submission::Send { request_id, files }
+    }
+
+    /// Clearing the text gives up a failed message, so the same text written again is a new one.
+    pub(super) fn text_changed(&mut self, body: &str) {
+        // During an edit the text is not the draft, and with files left the message still waits.
+        if self.edit.is_none() && self.files.is_empty() && body.trim().is_empty() {
+            self.retry = None;
+        }
     }
 
     fn finish_submission(
@@ -570,13 +605,16 @@ impl Yapper {
         self.highlight_target = false;
         window.focus(&self.workspace_focus, cx);
         if self.chat.as_ref().is_some_and(|chat| chat.channel_id == id) {
+            if let Some(form) = self.chat.as_ref().and_then(|chat| chat.poll_form.as_ref()) {
+                window.focus(&form.first_field(cx), cx);
+            }
             self.back_to_newest(cx);
             return;
         }
         if let Some(mut chat) = self.chat.take() {
             chat.close_window();
             chat.draft = self.message_input.read(cx).value().to_string();
-            chat.delete_confirmation = None;
+            chat.confirmation = None;
             self.inactive_chats.insert(chat.channel_id.clone(), chat);
         }
         self.open_text(id, cx);
@@ -585,6 +623,9 @@ impl Yapper {
             self.message_input.update(cx, |input, cx| {
                 input.set_value(chat.draft.clone(), window, cx);
             });
+            if let Some(form) = &chat.poll_form {
+                window.focus(&form.first_field(cx), cx);
+            }
         }
     }
 
@@ -611,7 +652,7 @@ impl Yapper {
             if let Some(mut chat) = self.chat.take() {
                 chat.draft = self.message_input.read(cx).value().to_string();
                 chat.close_window();
-                chat.delete_confirmation = None;
+                chat.confirmation = None;
                 self.inactive_chats.insert(chat.channel_id.clone(), chat);
             }
             self.open_text_at(id, Some(sequence), cx);
@@ -896,11 +937,14 @@ impl Yapper {
         else {
             return;
         };
+        if message.poll.is_some() {
+            return;
+        }
         let draft = chat.edit.take().map_or_else(
             || self.message_input.read(cx).value().to_string(),
             |edit| edit.draft,
         );
-        chat.delete_confirmation = None;
+        chat.confirmation = None;
         chat.send_error = None;
         chat.edit = Some(Edit {
             id: id.to_owned(),
@@ -931,11 +975,16 @@ impl Yapper {
         }
     }
 
-    pub(super) fn confirm_message_delete(&mut self, message_id: &str, cx: &mut Context<Self>) {
+    /// Performs the action that the user has just confirmed.
+    pub(super) fn confirm_action(&mut self, asked: &Confirmation, cx: &mut Context<Self>) {
         let Some(chat) = &mut self.chat else { return };
-        if chat.delete_confirmation.as_deref() == Some(message_id) {
-            chat.delete_confirmation = None;
-            self.delete_message(message_id.to_owned(), cx);
+        if chat.confirmation.as_ref() == Some(asked) {
+            chat.confirmation = None;
+            let message_id = asked.message_id.clone();
+            match asked.action {
+                FinalAction::Delete => self.delete_message(message_id, cx),
+                FinalAction::ClosePoll => self.close_poll(message_id, cx),
+            }
             cx.notify();
         }
     }
@@ -949,6 +998,18 @@ impl Yapper {
         let request = self
             .runtime
             .spawn(async move { session.delete_message(&channel_id, &message_id).await });
+        Self::track_chat_action(chat, request, cx);
+    }
+
+    fn close_poll(&self, message_id: String, cx: &mut Context<Self>) {
+        let (Some(chat), Some(admission)) = (&self.chat, &self.admission) else {
+            return;
+        };
+        let session = admission.session.clone();
+        let channel_id = chat.channel_id.clone();
+        let request = self
+            .runtime
+            .spawn(async move { session.close_poll(&channel_id, &message_id).await });
         Self::track_chat_action(chat, request, cx);
     }
 
@@ -978,38 +1039,67 @@ impl Yapper {
         }
         let session = admission.session.clone();
         let channel_id = chat.channel_id.clone();
-        let generation = chat.generation;
-        let origin = channel_id.clone();
         let (message_id, emoji) = key.clone();
         let request = self.runtime.spawn(async move {
             session
                 .change_reaction(&channel_id, &message_id, &emoji, change)
                 .await
         });
-        cx.spawn(async move |this, cx| {
-            let result = request.await.unwrap_or(Err(Failure::Network));
-            let _ = this.update(cx, |app, cx| {
-                if let Some(chat) = app
-                    .chat
-                    .iter_mut()
-                    .chain(app.inactive_chats.values_mut())
-                    .find(|chat| chat.generation == generation)
-                {
-                    chat.changing_reactions.remove(&key);
-                }
-                if record_chat_action_result(
-                    app.chat.as_mut(),
-                    &mut app.inactive_chats,
-                    &origin,
-                    generation,
-                    result,
-                ) {
-                    app.chat_refresh.notify_one();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        Self::track_chat_change(
+            chat,
+            request,
+            move |chat, _| {
+                chat.changing_reactions.remove(&key);
+            },
+            cx,
+        );
+    }
+
+    /// Votes for an option of a poll, or takes the vote back.
+    pub(super) fn toggle_vote(&mut self, message_id: &str, option: usize, cx: &mut Context<Self>) {
+        let (Some(chat), Some(admission)) = (&mut self.chat, &self.admission) else {
+            return;
+        };
+        let own_id = &admission.membership.participant.id;
+        let key = (message_id.to_owned(), option);
+        let Some(change) = chat
+            .messages
+            .iter()
+            .flatten()
+            .find(|message| message.id == message_id)
+            .and_then(|message| {
+                let poll = message.poll.as_ref()?;
+                let base = polls::next_vote(poll, option, own_id)?;
+                let change = match chat.votes.synced_change(&key, message.revision) {
+                    Some(VoteChange::Cast) => VoteChange::Withdraw,
+                    Some(VoteChange::Withdraw) => VoteChange::Cast,
+                    None => base,
+                };
+                Some(change)
+            })
+        else {
+            return;
+        };
+        if !chat.votes.begin(key.clone(), Instant::now()) {
+            return;
+        }
+        let session = admission.session.clone();
+        let channel_id = chat.channel_id.clone();
+        let message_id = message_id.to_owned();
+        let request = self.runtime.spawn(async move {
+            session
+                .change_vote(&channel_id, &message_id, option, change)
+                .await
+        });
+        Self::track_chat_change(
+            chat,
+            request,
+            move |chat, saved| {
+                chat.votes.finish(&key, change, saved);
+                chat.prune_votes();
+            },
+            cx,
+        );
     }
 
     pub(super) fn moderate_participant(
@@ -1033,17 +1123,31 @@ impl Yapper {
         request: JoinHandle<Result<(), Failure>>,
         cx: &mut Context<Self>,
     ) {
+        Self::track_chat_change(chat, request, |_, _| {}, cx);
+    }
+
+    /// Reports the result of a request in its channel, after `finish` has ended the waiting there.
+    fn track_chat_change<T: Send + 'static>(
+        chat: &Chat,
+        request: JoinHandle<Result<T, Failure>>,
+        finish: impl FnOnce(&mut Chat, Option<T>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let channel_id = chat.channel_id.clone();
         let generation = chat.generation;
         cx.spawn(async move |this, cx| {
             let result = request.await.unwrap_or(Err(Failure::Network));
             let _ = this.update(cx, |app, cx| {
+                let status = result.as_ref().map(|_| ()).map_err(|err| *err);
+                if let Some(chat) = app.chat_mut(generation) {
+                    finish(chat, result.ok());
+                }
                 if record_chat_action_result(
                     app.chat.as_mut(),
                     &mut app.inactive_chats,
                     &channel_id,
                     generation,
-                    result,
+                    status,
                 ) {
                     app.chat_refresh.notify_one();
                     cx.notify();
@@ -1256,6 +1360,7 @@ mod tests {
             body: "text".to_owned(),
             attachments: Vec::new(),
             reactions: Vec::new(),
+            poll: None,
             created_at: None,
         }
     }
@@ -1670,6 +1775,39 @@ mod tests {
             Submission::Send { request_id, .. } if request_id != original_request_id
         ));
         assert_eq!(chat.finish_submission(Ok(()), true), Some(String::new()));
+    }
+
+    #[test]
+    fn clearing_the_text_gives_up_a_failed_message() {
+        fn send(chat: &mut Chat) -> Uuid {
+            let Submission::Send { request_id, .. } = chat.begin_submission("ok") else {
+                panic!("expected an ordinary send");
+            };
+            chat.finish_submission(Err(Failure::Network), true);
+            request_id
+        }
+        let mut chat = Chat::new("general".to_owned());
+        let first = send(&mut chat);
+        chat.text_changed("ok, then");
+        assert_eq!(send(&mut chat), first, "the text was only changed");
+
+        chat.edit = Some(Edit {
+            id: "message-to-edit".to_owned(),
+            body_revision: 5,
+            draft: "ok".to_owned(),
+            has_files: false,
+        });
+        chat.text_changed("");
+        chat.edit = None;
+        assert_eq!(send(&mut chat), first, "the text belonged to an edit");
+
+        chat.files = vec![DraftFile::ready("a")];
+        chat.text_changed("");
+        chat.files.clear();
+        assert_eq!(send(&mut chat), first, "a file was still waiting");
+
+        chat.text_changed(" ");
+        assert_ne!(send(&mut chat), first);
     }
 
     #[test]

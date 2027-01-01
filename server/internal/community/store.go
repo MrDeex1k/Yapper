@@ -59,6 +59,8 @@ type Message struct {
 	Attachments []Attachment `json:"attachments"`
 	// Reactions is empty, not null, for a message without reactions.
 	Reactions []Reaction `json:"reactions"`
+	// Poll is absent for a message that is not a poll.
+	Poll *Poll `json:"poll,omitempty"`
 }
 type State struct {
 	Name          string `json:"name"`

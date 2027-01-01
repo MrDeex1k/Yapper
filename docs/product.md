@@ -19,7 +19,7 @@ The initial acceptance workload is 100 stored participant identities/accounts, 3
 - Losing client data creates a new guest identity. Reusing the same nickname does not restore message ownership or permissions. The application explains this limitation.
 - Identity transfer, guest recovery, and linking a guest to a registered account are later features. Store identity references so those features can be added without rewriting message authorship.
 - Each server defaults to invitation-only admission. The owner can enable open admission, allowing anyone with the address to join.
-- The server removes a guest identity after 400 days without a visit, which is longer than its cookie lasts, unless that guest wrote a message, reacted to one that still exists, is banned, or appears in the audit log. It removes an ended invitation after 30 days.
+- The server removes a guest identity after 400 days without a visit, which is longer than its cookie lasts, unless that guest wrote a message, reacted to one that still exists, voted in a poll that still exists, is banned, or appears in the audit log. It removes an ended invitation after 30 days.
 - Invitations are links/codes with optional expiration, usage limits, and revocation. Existing membership and invitation validity are separate concepts: revoking an invitation stops new admission; removing an existing participant requires moderation.
 
 ## Roles and administration
@@ -56,7 +56,9 @@ Bans target persistent identities. Optional IP blocking and admission/message ra
 - A file is deleted with its message. The owner sets the space for files: 5 GB by default, and 0 turns uploads off. Chat works when the space is used up.
 - Participants can react to any message, including their own, with any of 40 chosen emoji, and withdraw a reaction. Several different emoji per person are allowed. Everyone sees who reacted. An archived channel keeps its reactions and accepts no changes. Reactions do not mark a channel as unread. The terminal only shows them.
 - Custom emoji, reaction notifications, and removing single reactions of others are not included.
-- Participants can search message text and file names, in one channel or in every text channel that they can read. A query has 3 to 100 characters and up to 8 words. At least one word must contain three consecutive letters or digits. It ignores letter case and Polish accents, and it matches parts of words. All words must occur in the text of a message, or all in the name of one file. Results start with the newest and open the conversation at the found message. Search does not cover nicknames or the contents of files, and it does not correct spelling.
+- Participants can ask a question with 2 to 10 fixed answers in a text channel. A person can choose several answers and change or withdraw each vote. Everyone sees the number of votes and who voted for which answer. Only the author closes a poll, and this is final. The author, moderators, and the owner can delete it. A poll has no expiry date, but message retention also removes old polls. A new poll marks a channel as unread, votes do not. The terminal shows polls and votes in them, but does not create or close them.
+- A poll cannot be edited. Anonymous votes, single-choice polls, a closing time, and notifications about votes are not included.
+- Participants can search message text and file names, in one channel or in every text channel that they can read. A query has 3 to 100 characters and up to 8 words. At least one word must contain three consecutive letters or digits. It ignores letter case and Polish accents, and it matches parts of words. All words must occur in the text of a message, or all in the name of one file. Results start with the newest and open the conversation at the found message. Search does not cover nicknames or the contents of files, and it does not correct spelling. A search finds the question of a poll, not its answers.
 - Rich embeds, threads, and direct messages are later scope unless separately approved. So are media players, image editing, and malware scanning of files.
 
 ## Voice communication
@@ -89,7 +91,7 @@ The first private release supports macOS through Web. Record supported OS/browse
 
 The repository includes native Android, iPhone, iPad, and macOS clients in development. Android uses Jetpack Compose. iPhone and iPad use SwiftUI, with client logic shared with Android through Kotlin Multiplatform. macOS uses SwiftUI and a Swift client. Physical-device and distribution acceptance are tracked in [Validation](validation.md#native-mobile-acceptance). Stabilization is deferred.
 
-The [Stage 8 Rust/Ratatui terminal client](../apps/terminal/README.md) targets macOS, Linux, and Windows. It supports text chat and voice. It lists the files of messages and saves them, but does not send files or show pictures. Staff can manage channels and moderate their current voice room after signing in with `--staff`. Owners can also manage moderator roles. Message editing and message deletion are outside the terminal client's scope.
+The [Stage 8 Rust/Ratatui terminal client](../apps/terminal/README.md) targets macOS, Linux, and Windows. It supports text chat and voice. It lists the files of messages and saves them, but does not send files or show pictures. It shows polls and votes in them, but does not create or close them. Staff can manage channels and moderate their current voice room after signing in with `--staff`. Owners can also manage moderator roles. Message editing and message deletion are outside the terminal client's scope.
 
 ## Privacy and distribution
 

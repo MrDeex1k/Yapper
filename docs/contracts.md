@@ -108,6 +108,18 @@ A transfer has no total limit of 12 seconds like other requests. It ends after 3
 
 An archived channel answers `403 channel_archived`, and a deleted message answers `410 message_gone`. A participant can change 60 reactions per minute, with bursts of 20.
 
+## Polls
+
+A poll is a message. Its question is `body`, and `Message.poll` is absent for every other message.
+
+`POST /channels/{id}/polls` with `{requestId, question, options}` stores a poll and publishes `message.created`. The question has 1 to 200 characters. There are 2 to 10 options of 1 to 80 characters, and they must differ in more than letter case. All of them are single lines. To compare options, normalize to NFC, map `İ` to `i`, lowercase without locale-specific rules and map `ς` to `σ`. Preserve the submitted spelling for display. A poll shares the rate limit of messages. A retry with the same request ID, question, and options returns the stored poll, also after votes or closing. Any other payload with that request ID returns `409 conflict`.
+
+`POST /channels/{id}/messages/{message}/votes` with `{option, active}` casts or withdraws one vote of the caller. `option` is the index in `poll.options`. The reply includes `saved: true` and the message `revision` under the channel lock, including for a repeated vote. Clients use the confirmed choice for subsequent clicks until they receive that revision or a newer one. The request names the wanted state, so a retry is safe, and a person can vote for several options. `POST .../close` with `{}` ends the voting. Only the author can do that, and it is final.
+
+`poll.options` keeps the order from the request. `poll.voters` contains one `{id, nickname}` per person. Each option has its `text` and a `voters` array of zero-based indices into that list in voting order. Resolve indices only within the returned poll. They may change with each revision. `poll.closedAt` is present once the poll is closed. A vote or closing gives the message a new `revision` and publishes `messages.changed`. It does not change `editedAt`, `bodyRevision`, or unread state. An edit of a poll returns `400 invalid_message`. Deletion and retention remove the poll with its votes.
+
+A vote after closing answers `409 poll_closed`. An unknown option or a message without a poll answers `400 invalid_request`. An archived channel answers `403 channel_archived`, and a deleted poll answers `410 message_gone`. A participant can change 60 votes per minute, with bursts of 20, separately from reactions.
+
 ## Voice switching and recovery
 
 A manual join sends the channel ID to `POST /api/v1/voice/grant`. The service invalidates the old identity and finishes pending LiveKit removals for that participant before returning the new grant. Leave requests with a media identity affect that identity or its still-pending automatic replacement.

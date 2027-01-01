@@ -44,7 +44,7 @@ impl Render for Yapper {
             && self
                 .chat
                 .as_ref()
-                .is_some_and(|chat| chat.messages.is_some())
+                .is_some_and(|chat| chat.messages.is_some() && chat.poll_form.is_none())
         {
             self.target_pending = false;
             if let Some(chat) = &self.chat {

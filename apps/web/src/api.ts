@@ -13,6 +13,9 @@ import type {
   SearchPage,
   MessageChanges,
   ReactionInput,
+  PollInput,
+  VoteInput,
+  VoteSaved,
   MessageEdit,
   MessageRetention,
   SendInput,
@@ -398,6 +401,12 @@ export const api = {
     request(`/api/v1/channels/${channel}/messages/${id}/delete`, {}),
   setReaction: (channel: string, id: string, input: ReactionInput) =>
     request(`/api/v1/channels/${channel}/messages/${id}/reactions`, input),
+  sendPoll: (channel: string, input: PollInput) =>
+    request<Message>(`/api/v1/channels/${channel}/polls`, input),
+  setVote: (channel: string, id: string, input: VoteInput) =>
+    request<VoteSaved>(`/api/v1/channels/${channel}/messages/${id}/votes`, input),
+  closePoll: (channel: string, id: string) =>
+    request(`/api/v1/channels/${channel}/messages/${id}/close`, {}),
   markRead: (channel: string, sequence: number) =>
     request(`/api/v1/channels/${channel}/read`, { sequence }),
   messageRetention: (signal: AbortSignal) =>

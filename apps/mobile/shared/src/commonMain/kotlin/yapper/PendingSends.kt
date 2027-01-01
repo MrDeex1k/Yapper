@@ -20,7 +20,7 @@ internal class PendingSends(private val store: DeviceStore) {
         return send.id
     }
 
-    fun acknowledge(key: String) {
+    fun forget(key: String) {
         unsaved.remove(key)
         store.removeSecret(key)
     }

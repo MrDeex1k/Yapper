@@ -8682,6 +8682,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "icu_normalizer",
  "image",
  "jiff 1.1.1",
  "keyring",
@@ -8698,12 +8699,20 @@ dependencies = [
  "windows-sys 0.101.0",
  "yapper-event-policy",
  "yapper-message-text",
+ "yapper-poll-wire",
  "yapper-voice-policy",
 ]
 
 [[package]]
 name = "yapper-message-text"
 version = "0.1.0"
+
+[[package]]
+name = "yapper-poll-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "yapper-voice-policy"

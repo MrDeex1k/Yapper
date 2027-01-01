@@ -321,6 +321,11 @@ struct Chat: View {
     @State private var enlarged: Attachment?
     /// The message whose reaction panel is open.
     @State private var reacting: String?
+    @State private var creatingPoll = false
+    /// The poll that its author is about to close.
+    @State private var closing: Message?
+    /// Messages whose voters popover is open.
+    @State private var openPollVotes = Set<String>()
     var composerFocused: FocusState<Bool>.Binding
 
     private var state: CommunityState { model.state }
@@ -374,7 +379,10 @@ struct Chat: View {
                 Rectangle().fill(divider).frame(height: 1)
                 if !state.files.isEmpty { DraftFiles() }
                 HStack(spacing: 4) {
-                    AddFilesButton(enabled: mayAddFiles)
+                    AddFilesButton(enabled: mayAddFiles) {
+                        model.client.dismissError()
+                        creatingPoll = true
+                    }
                     TextField(t("messagePlaceholder"), text: Binding(get: { draft }, set: updateDraft),
                               prompt: Text(t("messagePlaceholder")).foregroundStyle(muted), axis: .vertical)
                         #if os(macOS)
@@ -396,9 +404,7 @@ struct Chat: View {
         .modifier(DropFiles(enabled: mayAddFiles))
         .modifier(SaveDownloads(active: enlarged == nil))
         #if os(iOS)
-        .onChange(of: editing != nil || confirming != nil || enlarged != nil || reacting != nil, initial: true) {
-            model.messageOverlayOpen = editing != nil || confirming != nil || enlarged != nil || reacting != nil
-        }
+        .onChange(of: overlayOpen, initial: true) { model.messageOverlayOpen = overlayOpen }
         .onDisappear { model.messageOverlayOpen = false }
         #endif
         #if os(iOS)
@@ -411,6 +417,19 @@ struct Chat: View {
             editing = nil
             confirming = nil
             reacting = nil
+            creatingPoll = false
+            closing = nil
+            openPollVotes.removeAll()
+        }
+        .onChange(of: closingStillOpen) { if !closingStillOpen { closing = nil } }
+        .sheet(isPresented: $creatingPoll) { PollForm { sentCount += 1 } }
+        .confirmationDialog(t("closePoll"), isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
+                            titleVisibility: .visible, presenting: closing) { target in
+            Button(t("closePoll"), role: .destructive) { model.client.closePoll(message: target) }
+                .disabled(!actionsAllowed)
+            Button(t("cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(t("confirmClosePoll"))
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             editSheet
@@ -425,6 +444,19 @@ struct Chat: View {
             Text(t(target.attachments.isEmpty ? "confirmMessageDelete" : "confirmMessageDeleteFiles"))
         }
     }
+
+    private var closingStillOpen: Bool {
+        guard let target = closing, state.channel?.archived == false, let messages = state.messages else {
+            return closing == nil
+        }
+        return messages.contains { $0.id == target.id && $0.poll != nil && $0.poll?.closedAt == nil }
+    }
+
+    #if os(iOS)
+    private var overlayOpen: Bool {
+        editing != nil || confirming != nil || enlarged != nil || reacting != nil || creatingPoll || closing != nil || !openPollVotes.isEmpty
+    }
+    #endif
 
     private var editSheet: some View {
         NavigationStack {
@@ -555,6 +587,11 @@ struct Chat: View {
                         .frame(maxWidth: 720, alignment: .leading)
                 }
                 if grouped && message.editedAt != nil { edited }
+                if let poll = message.poll {
+                    MessagePoll(message: message, poll: poll, archived: channel.archived) { presented in
+                        if presented { openPollVotes.insert(message.id) } else { openPollVotes.remove(message.id) }
+                    }
+                }
                 ForEach(message.attachments, id: \.id) { file in MessageFile(file: file) { enlarged = file } }
                 MessageReactions(message: message, readOnly: channel.archived) { reacting = message.id }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -629,7 +666,10 @@ struct Chat: View {
                 #endif
             }
         }
-        if own && !channel.archived {
+        if own && !channel.archived, let poll = message.poll, poll.closedAt == nil {
+            Button(t("closePoll"), systemImage: "checkmark.circle") { closing = message }.disabled(!actionsAllowed)
+        }
+        if own && !channel.archived && message.poll == nil {
             Button(t("editMessage"), systemImage: "pencil") {
                 model.client.dismissError()
                 editBody = message.body
@@ -749,8 +789,8 @@ private struct Timeline<Row: View>: View {
                 .onChange(of: messages.last?.id, initial: true) { previous, latest in
                     if followLatest && (previous == latest || isAtBottom) { reader.scrollTo("latest", anchor: .bottom) }
                 }
-                // The first reaction adds a line under the newest message.
-                .onChange(of: messages.last?.reactions.count) {
+                // The first reaction or vote adds a line to the newest message.
+                .onChange(of: messages.last?.revision) {
                     if followLatest && isAtBottom { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 .onChange(of: sentCount) { if followLatest { reader.scrollTo("latest", anchor: .bottom) } }

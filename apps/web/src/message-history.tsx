@@ -19,6 +19,7 @@ import { errorText } from "./errors";
 import { isStaff, type ModerationNotice } from "./staff";
 import { MemberMenu } from "./staff-tools";
 import { MessageAttachments } from "./message-attachments";
+import { MessagePoll } from "./message-poll";
 import { MessageReactions, ReactionPicker, useReactions } from "./message-reactions";
 import { MessageText } from "./message-text";
 import type { Drafts, Edit } from "./drafts";
@@ -290,6 +291,7 @@ export const MessageHistory = memo(function MessageHistory({
     <section
       ref={history}
       className="message-history"
+      tabIndex={-1}
       aria-label={t.messageHistory}
       aria-busy={loadingHistory}
       aria-live="polite"
@@ -374,7 +376,7 @@ export const MessageHistory = memo(function MessageHistory({
   );
 });
 
-type Action = ({ kind: "edit" } & Edit) | { kind: "delete" };
+type Action = ({ kind: "edit" } & Edit) | { kind: "delete" } | { kind: "close" };
 
 function validEdit(body: string, mayBeEmpty: boolean) {
   const length = Array.from(body.trim()).length;
@@ -454,6 +456,7 @@ const MessageRow = memo(function MessageRow({
     if (!action || busy || locked) return;
     if (action.kind === "edit" && (archived || !validEdit(action.body, hasFiles) || isEditStale))
       return;
+    if (action.kind === "close" && (archived || Boolean(message.poll?.closedAt))) return;
     setBusy(true);
     setError(null);
     try {
@@ -462,6 +465,8 @@ const MessageRow = memo(function MessageRow({
           body: action.body.trim(),
           bodyRevision: action.bodyRevision,
         });
+      } else if (action.kind === "close") {
+        await api.closePoll(message.channelId, message.id);
       } else {
         await api.deleteMessage(message.channelId, message.id);
         const { activeElement } = document;
@@ -568,7 +573,17 @@ const MessageRow = memo(function MessageRow({
                           {t.copy}
                         </Menu.Item>
                       )}
-                      {own && !archived && (
+                      {own && !archived && message.poll && !message.poll.closedAt && (
+                        <Menu.Item
+                          disabled={locked || busy}
+                          onClick={() => {
+                            if (menu.current) open({ kind: "close" }, menu.current);
+                          }}
+                        >
+                          {t.closePoll}
+                        </Menu.Item>
+                      )}
+                      {own && !archived && !message.poll && (
                         <Menu.Item
                           disabled={locked || busy}
                           onClick={() => {
@@ -605,6 +620,16 @@ const MessageRow = memo(function MessageRow({
           </div>
         </header>
         {action?.kind !== "edit" && message.body && <MessageText body={message.body} />}
+        {message.poll && (
+          <MessagePoll
+            message={message}
+            self={actor.id}
+            locale={locale}
+            readOnly={archived}
+            disabled={locked}
+            onChanged={onChanged}
+          />
+        )}
         {hasFiles && <MessageAttachments files={message.attachments} locale={locale} />}
         {message.reactions.length > 0 && (
           <MessageReactions
@@ -633,6 +658,7 @@ const MessageRow = memo(function MessageRow({
             busy={busy}
             locked={locked}
             archived={archived}
+            pollClosed={Boolean(message.poll?.closedAt)}
             error={error}
             newerBody={isEditStale ? message.body : null}
             onUseLatest={() => {
@@ -659,6 +685,7 @@ function MessageActionForm({
   busy,
   locked,
   archived,
+  pollClosed,
   error,
   newerBody,
   onUseLatest,
@@ -673,6 +700,7 @@ function MessageActionForm({
   busy: boolean;
   locked: boolean;
   archived: boolean;
+  pollClosed: boolean;
   error: unknown;
   newerBody: string | null;
   onUseLatest: () => void;
@@ -681,11 +709,16 @@ function MessageActionForm({
   onSave: (event: FormEvent<HTMLFormElement>) => Promise<void>;
 }) {
   const t = messages[locale];
+  const label = {
+    edit: t.editMessage,
+    delete: t.deleteMessage,
+    close: t.closePoll,
+  }[action.kind];
   return (
     <form
       className="message-action"
       data-action={action.kind}
-      aria-label={action.kind === "delete" ? t.deleteMessage : t.editMessage}
+      aria-label={label}
       ref={form}
       onSubmit={(event) => void onSave(event)}
     >
@@ -700,7 +733,13 @@ function MessageActionForm({
           onChange={(event) => onBody(event.target.value)}
         />
       ) : (
-        <p>{hasFiles ? t.confirmMessageDeleteFiles : t.confirmMessageDelete}</p>
+        <p>
+          {action.kind === "close"
+            ? t.confirmClosePoll
+            : hasFiles
+              ? t.confirmMessageDeleteFiles
+              : t.confirmMessageDelete}
+        </p>
       )}
       {action.kind === "edit" && Array.from(action.body.trim()).length > 2000 && (
         <p role="alert">{t.messageLengthError}</p>
@@ -721,6 +760,9 @@ function MessageActionForm({
           </Button>
         </>
       )}
+      {action.kind === "close" && (archived || pollClosed) && (
+        <output>{archived ? t.archivedNotice : t.pollClosed}</output>
+      )}
       <div className="panel-actions">
         <Button
           type="submit"
@@ -729,11 +771,12 @@ function MessageActionForm({
           disabled={
             busy ||
             locked ||
+            (action.kind === "close" && (archived || pollClosed)) ||
             (action.kind === "edit" &&
               (archived || !validEdit(action.body, hasFiles) || newerBody !== null))
           }
         >
-          {action.kind === "delete" ? t.deleteMessage : t.save}
+          {action.kind === "edit" ? t.save : label}
         </Button>
         <Button
           type="button"
@@ -741,7 +784,7 @@ function MessageActionForm({
           size="sm"
           disabled={busy}
           onClick={onCancel}
-          data-autofocus={action.kind === "delete" ? true : undefined}
+          data-autofocus={action.kind === "edit" ? undefined : true}
         >
           {t.cancel}
         </Button>

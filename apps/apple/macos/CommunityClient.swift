@@ -42,6 +42,7 @@ final class CommunityClient {
     /// Ordered from the least to the most recently opened channel.
     private var histories: [History] = []
     private var history: History?
+    private var pendingPoll: PollRequest?
     /// The history opened by a search result. It joins `histories` when it reaches the newest message.
     private var opened: History?
     private var searching: Task<Void, Never>?
@@ -53,6 +54,12 @@ final class CommunityClient {
     private var images: [String: Task<String?, Never>] = [:]
     /// The message and the emoji of each reaction that is on its way.
     private var changingReactions: Set<[String]> = []
+    private struct Vote: Hashable { let messageID: String, option: Int32 }
+    /// Votes that are on their way.
+    private var changingVotes: Set<Vote> = []
+    private var lastVote: (vote: Vote, at: ContinuousClock.Instant)?
+    /// Votes accepted by the server whose message revision has not been refreshed yet.
+    private var syncedVotes: [Vote: (active: Bool, revision: Int64)] = [:]
     private let imageLimit = TurnLimit(4)
     private var unread = Unread() { didSet { if state.unread != unread.channels { state.unread = unread.channels } } }
     private var report: Task<Void, Never>?
@@ -556,6 +563,7 @@ final class CommunityClient {
         next.channel = channel
         next.missed = false
         next.messages = history?.messages
+        pruneVotes(next.messages)
         next.hasOlder = (history?.before ?? 0) != 0
         next.hasNewer = (history?.after ?? 0) != 0
         next.catchingUp = history?.catchingUp ?? false
@@ -600,11 +608,21 @@ final class CommunityClient {
         state.navigation += 1
     }
 
+    private func pruneVotes(_ messages: [Message]?) {
+        guard !syncedVotes.isEmpty else { return }
+        syncedVotes = syncedVotes.filter { vote, saved in
+            guard let shown = messages?.first(where: { $0.id == vote.messageID }),
+                  let poll = shown.poll, poll.closedAt == nil else { return false }
+            return shown.revision < saved.revision
+        }
+    }
+
     private func publish(_ source: History) {
         guard source === history else { return }
         if source === opened && !source.suspendsRead { keep(source) }
         var next = state
         next.messages = source.messages
+        pruneVotes(next.messages)
         next.hasOlder = source.before != 0
         next.hasNewer = source.after != 0
         next.catchingUp = source.catchingUp
@@ -819,7 +837,18 @@ final class CommunityClient {
     /// Unsent text of one channel. It stays in memory only.
     func draft(channelId: String) -> String { drafts[draftKey(channelId)] ?? "" }
 
-    func saveDraft(channelId: String, body: String) { drafts[draftKey(channelId)] = body.isEmpty ? nil : body }
+    private func pendingKey(_ channelId: String) -> String { "pending:\(state.origin):\(state.membership?.participant.id ?? ""):\(channelId)" }
+
+    /// Clearing the text gives up a failed message, so the same text written again is a new one.
+    func saveDraft(channelId: String, body: String) {
+        func blank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+        let key = draftKey(channelId)
+        // With files left, the rest of the message still waits.
+        if blank(body), !blank(drafts[key] ?? ""), fileDrafts.files(key).isEmpty {
+            store.saveSetting(key: pendingKey(channelId), value: "")
+        }
+        drafts[key] = body.isEmpty ? nil : body
+    }
 
     private func files(of channel: Channel?) -> [DraftFile] { channel.map { fileDrafts.files(draftKey($0.id)) } ?? [] }
 
@@ -929,34 +958,73 @@ final class CommunityClient {
 
     /// Clears the channel's draft on success, unless it changed while the message was on its way.
     func send(body: String, completion: @escaping (Bool) -> Void) {
-        guard !state.sending, let channel = state.channel,
-              let member = state.membership?.participant, !channel.archived, canSend(body, state.files), state.connectionProblem == nil else { return }
+        guard !state.sending, let owner = session, let channel = state.channel, !channel.archived, canSend(body, state.files), state.connectionProblem == nil else { return }
         backToNewest()
         guard let shown = history, shown.channelId == channel.id else { return }
         let draft = draftKey(channel.id)
         let files = state.files.compactMap(\.id)
-        let key = "pending:\(state.origin):\(member.id):\(channel.id)"
-        perform(\.sending) { [self] in
+        let key = pendingKey(channel.id)
+        perform(\.sending, while: { [self] in session?.id == owner.id }) { [self] in
             let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            let digest = Data(SHA256.hash(data: Data(([text] + files).joined(separator: "\0").utf8))).base64EncodedString()
-            let pending = store.readSetting(key: key)?.components(separatedBy: "|") ?? []
-            let id = pending.count == 2 && pending[0] == digest ? pending[1].lowercased() : UUID().uuidString.lowercased()
-            store.saveSetting(key: key, value: digest + "|" + id)
-            let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages", body: ["body": text, "requestId": id, "attachments": files])
+            let id = requestID(key, for: [text] + files)
+            let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages",
+                                          body: ["body": text, "requestId": id, "attachments": files], using: owner)
+            // The draft and its request ID stay, so sending it again later repeats this request.
+            guard session?.id == owner.id else { return }
             store.saveSetting(key: key, value: "")
             if drafts[draft]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[draft] = nil }
             fileDrafts.sent(draft, files)
-            let sent = try? JSONDecoder().decode(Message.self, from: reply)
-            // The person may have opened a search result while the message was on its way.
-            if state.channel?.id == channel.id { backToNewest() }
-            let target = histories.first { $0.channelId == channel.id } ?? shown
-            if let sent {
-                target.add(sent)
-                publish(target)
+            showSent(reply, in: shown)
+            completion(true)
+        }
+    }
+
+    /// The same content repeats its request after a failure, so the server stores it once.
+    private func requestID(_ key: String, for content: [String]) -> String {
+        let digest = Data(SHA256.hash(data: Data(content.joined(separator: "\0").utf8))).base64EncodedString()
+        let pending = store.readSetting(key: key)?.components(separatedBy: "|") ?? []
+        let id = pending.count == 2 && pending[0] == digest ? pending[1].lowercased() : UUID().uuidString.lowercased()
+        store.saveSetting(key: key, value: digest + "|" + id)
+        return id
+    }
+
+    /// Shows the message that the server has just stored, among the newest ones.
+    private func showSent(_ reply: Data, in shown: History) {
+        let sent = try? JSONDecoder().decode(Message.self, from: reply)
+        // The person may have opened a search result while the message was on its way.
+        if state.channel?.id == shown.channelId { backToNewest() }
+        let target = histories.first { $0.channelId == shown.channelId } ?? shown
+        if let sent {
+            target.add(sent)
+            publish(target)
+        }
+        // The event connection announces the message too and reads the changes before it.
+        if target === history && (sent == nil || !state.connected) { syncChat() }
+    }
+
+    /// Leaves the channel's draft unchanged. After a failure, the same poll from the same form repeats its request.
+    func sendPoll(form: String, question: String, options: [String], completion: @escaping (Bool) -> Void) {
+        guard !state.sending, let owner = session, let channel = state.channel, state.connectionProblem == nil,
+              let shown = history, shown.channelId == channel.id else { return }
+        let poll = PollRequest(form: form, channelId: channel.id, question: plainLine(question), options: filledOptions(options))
+        perform(\.sending, while: { [self] in session?.id == owner.id }) { [self] in
+            do {
+                // The channel may have been archived while the form was open.
+                guard !channel.archived else { throw ServiceError("channel_archived") }
+                if let problem = pollProblem(poll.question, poll.options) { throw ServiceError(problem) }
+                let sent = pendingPoll.flatMap { $0.repeats(poll) ? $0 : nil } ?? poll
+                pendingPoll = sent
+                let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/polls",
+                                              body: ["requestId": sent.id, "question": sent.question, "options": sent.options],
+                                              using: owner)
+                guard session?.id == owner.id else { return }
+                pendingPoll = nil
+                showSent(reply, in: shown)
+            } catch {
+                if !Self.isCancellation(error), session?.id == owner.id { completion(false) }
+                throw error
             }
             completion(true)
-            // The event connection announces the message too and reads the changes before it.
-            if target === history && (sent == nil || !state.connected) { syncChat() }
         }
     }
 
@@ -980,7 +1048,7 @@ final class CommunityClient {
 
     /// Adds or withdraws the person's reaction. A repeated click waits for the first one.
     func toggleReaction(message: Message, emoji: String) {
-        guard let channel = state.channel, !channel.archived, let member = state.membership?.participant,
+        guard let owner = session, let channel = state.channel, !channel.archived, let member = state.membership?.participant,
               state.connectionProblem == nil, changingReactions.insert([message.id, emoji]).inserted else { return }
         let current = state.messages?.first { $0.id == message.id } ?? message
         let active = !current.reactions.contains { $0.emoji == emoji && $0.includes(participantId: member.id) }
@@ -988,11 +1056,58 @@ final class CommunityClient {
         Task {
             do {
                 try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/reactions",
-                                  body: ["emoji": emoji, "active": active])
+                                  body: ["emoji": emoji, "active": active], using: owner)
             } catch where Self.isCancellation(error) {
-            } catch { state.error = Self.code(error) }
+            } catch { if session?.id == owner.id { state.error = Self.code(error) } }
+            guard session?.id == owner.id else { return }
             changingReactions.remove([message.id, emoji])
             // A failure can mean that the shown message is out of date.
+            syncChat()
+        }
+    }
+
+    /// Votes for the option or takes the vote back. A repeated click waits for the first one.
+    func toggleVote(message: Message, option: Int32) {
+        guard let owner = session, let channel = state.channel, !channel.archived, let member = state.membership?.participant,
+              state.connectionProblem == nil else { return }
+        let current = state.messages?.first { $0.id == message.id } ?? message
+        guard let poll = current.poll, poll.closedAt == nil, poll.options.indices.contains(Int(option)) else { return }
+        let vote = Vote(messageID: message.id, option: option)
+        let synced = syncedVotes[vote].flatMap { $0.revision > current.revision ? $0.active : nil }
+        let active = !(synced ?? poll.options[Int(option)].includes(participantId: member.id))
+        // The answer of a fast server arrives between the two clicks of a double click.
+        if let lastVote, lastVote.vote == vote, lastVote.at.duration(to: .now) < .milliseconds(500) { return }
+        guard changingVotes.insert(vote).inserted else { return }
+        lastVote = (vote, .now)
+        state.error = nil
+        Task {
+            do {
+                let reply = try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/votes",
+                                  body: ["option": option, "active": active], using: owner)
+                if session?.id == owner.id {
+                    syncedVotes[vote] = (active, try JSONDecoder().decode(VoteSaved.self, from: reply).revision)
+                    pruneVotes(state.messages)
+                }
+            } catch where Self.isCancellation(error) {
+            } catch {
+                if session?.id == owner.id {
+                    if lastVote?.vote == vote { lastVote = nil }
+                    state.error = Self.code(error)
+                }
+            }
+            guard session?.id == owner.id else { return }
+            changingVotes.remove(vote)
+            // A failure can mean that the shown poll is out of date.
+            syncChat()
+        }
+    }
+
+    func closePoll(message: Message) {
+        guard !state.busy, let owner = session, let channel = state.channel, state.connectionProblem == nil else { return }
+        perform(\.busy, while: { [self] in session?.id == owner.id }) { [self] in
+            try await request("/api/v1/channels/\(pathSegment(channel.id))/messages/\(pathSegment(message.id))/close",
+                              body: [:], using: owner)
+            guard session?.id == owner.id else { return }
             syncChat()
         }
     }
@@ -1122,6 +1237,11 @@ final class CommunityClient {
         history = nil
         opened = nil
         histories = []
+        pendingPoll = nil
+        changingReactions = []
+        changingVotes = []
+        lastVote = nil
+        syncedVotes = [:]
         stopSearch()
         report?.cancel()
         report = nil

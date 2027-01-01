@@ -24,6 +24,7 @@ const codes = {
   ip_unavailable: "addressUnavailable",
   media_unavailable: "errorMedia",
   message_gone: "messageGone",
+  poll_closed: "pollClosedError",
   not_configured: "errorNotConfigured",
   origin_denied: "errorOrigin",
   participant_banned: "participantBanned",

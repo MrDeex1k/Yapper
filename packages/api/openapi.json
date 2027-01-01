@@ -519,6 +519,81 @@
         ]
       }
     },
+    "/api/v1/channels/{id}/polls": {
+      "post": {
+        "operationId": "sendPoll",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/events/ticket": {
       "post": {
         "operationId": "eventTicket",
@@ -1910,6 +1985,136 @@
         }
       }
     },
+    "/api/v1/channels/{id}/messages/{message}/votes": {
+      "post": {
+        "operationId": "setVote",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoteSaved"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "message",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoteInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/channels/{id}/messages/{message}/close": {
+      "post": {
+        "operationId": "closePoll",
+        "security": [
+          {
+            "guestCookie": []
+          },
+          {
+            "accountJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageSaved"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Stable error code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "message",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyInput"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/channels/{id}/read": {
       "post": {
         "operationId": "markRead",
@@ -2426,6 +2631,7 @@
               "not_configured",
               "origin_denied",
               "participant_banned",
+              "poll_closed",
               "request_too_large",
               "service_unavailable",
               "setup_denied",
@@ -2563,6 +2769,9 @@
             "items": {
               "$ref": "#/components/schemas/Reaction"
             }
+          },
+          "poll": {
+            "$ref": "#/components/schemas/Poll"
           }
         },
         "required": [
@@ -2648,6 +2857,9 @@
             "items": {
               "$ref": "#/components/schemas/Reaction"
             }
+          },
+          "poll": {
+            "$ref": "#/components/schemas/Poll"
           }
         },
         "required": [
@@ -3515,6 +3727,110 @@
         },
         "required": ["emoji", "active"]
       },
+      "Poll": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "The answers to the question in the body of the message.",
+        "properties": {
+          "closedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Present once the author has closed the poll."
+          },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/PollOption"
+            }
+          },
+          "voters": {
+            "type": "array",
+            "description": "Each voter appears once. Option indices refer to this array.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "nickname": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "nickname"]
+            }
+          }
+        },
+        "required": ["options", "voters"]
+      },
+      "PollOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "voters": {
+            "type": "array",
+            "description": "Zero-based indices into poll.voters, in voting order.",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": ["text", "voters"]
+      },
+      "PollInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "The question and the options are single lines. Two options must differ in more than letter case.",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          }
+        },
+        "required": ["requestId", "question", "options"]
+      },
+      "VoteInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "option": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9,
+            "description": "The index in the options of the poll."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "True casts the vote and false withdraws it."
+          }
+        },
+        "required": ["option", "active"]
+      },
       "MessageSaved": {
         "type": "object",
         "additionalProperties": false,
@@ -3767,6 +4083,20 @@
           }
         },
         "required": ["results", "before"]
+      },
+      "VoteSaved": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "saved": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": ["saved", "revision"]
       }
     },
     "securitySchemes": {
