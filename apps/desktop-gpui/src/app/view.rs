@@ -1129,9 +1129,6 @@ impl Yapper {
         let chosen_global_key = self.preferences.global_key;
         let global_key_is_taken = self.global_key_is_taken();
         let microphone_on_join = self.preferences.microphone_on_join;
-        let current = call.current_devices.clone();
-        let microphones = call.microphones.clone();
-        let outputs = call.outputs.clone();
         let commands = call.commands.clone();
         voice_button(
             "audio-devices",
@@ -1142,7 +1139,7 @@ impl Yapper {
         )
         .size(px(size))
         .disabled(call.state != CallState::Connected)
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, cx| {
             if can_publish {
                 let app = app.clone();
                 menu = menu.item(
@@ -1191,19 +1188,26 @@ impl Yapper {
                     let _ = refresh.send(Command::RefreshDevices);
                 }),
             );
-            if current.microphone.is_none() && !voice::LISTS_SYSTEM_DEFAULT {
-                menu = menu.item(system_default_item(copy.microphone_devices, copy));
-            }
-            for device in &microphones {
-                let sender = commands.clone();
-                let app = app.clone();
-                let id = device.id.clone();
-                let saved = voice::Device {
-                    id: id.as_str().to_owned(),
-                    name: device.name.clone(),
-                };
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{} · {}", copy.microphone_devices, device.name))
+            if let Some(yapper) = app.upgrade()
+                && let Some(call) = &yapper.read(cx).call
+            {
+                let current = &call.current_devices;
+                if current.microphone.is_none()
+                    && !voice::LISTS_SYSTEM_DEFAULT
+                    && !call.microphones.is_empty()
+                {
+                    menu = menu.item(system_default_item(copy.microphone_devices, copy));
+                }
+                for device in &call.microphones {
+                    let sender = commands.clone();
+                    let app = app.clone();
+                    let id = device.id.clone();
+                    let saved = voice::Device::new(id.as_str(), device.name.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(format!(
+                            "{} · {}",
+                            copy.microphone_devices, device.name
+                        ))
                         .checked(voice::is_current(
                             current.microphone.as_ref(),
                             device.index,
@@ -1218,36 +1222,37 @@ impl Yapper {
                                 cx.notify();
                             });
                         }),
-                );
-            }
-            if current.output.is_none() && !voice::LISTS_SYSTEM_DEFAULT {
-                menu = menu.item(system_default_item(copy.output_devices, copy));
-            }
-            for device in &outputs {
-                let sender = commands.clone();
-                let app = app.clone();
-                let id = device.id.clone();
-                let saved = voice::Device {
-                    id: id.as_str().to_owned(),
-                    name: device.name.clone(),
-                };
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{} · {}", copy.output_devices, device.name))
-                        .checked(voice::is_current(
-                            current.output.as_ref(),
-                            device.index,
-                            &saved.id,
-                            &saved.name,
-                        ))
-                        .on_click(move |_, _, cx| {
-                            let _ = sender.send(Command::Output(id.clone()));
-                            let _ = app.update(cx, |app, cx| {
-                                app.preferences.voice.output = Some(saved.clone());
-                                app.preferences.save();
-                                cx.notify();
-                            });
-                        }),
-                );
+                    );
+                }
+                if current.output.is_none()
+                    && !voice::LISTS_SYSTEM_DEFAULT
+                    && !call.outputs.is_empty()
+                {
+                    menu = menu.item(system_default_item(copy.output_devices, copy));
+                }
+                for device in &call.outputs {
+                    let sender = commands.clone();
+                    let app = app.clone();
+                    let id = device.id.clone();
+                    let saved = voice::Device::new(id.as_str(), device.name.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{} · {}", copy.output_devices, device.name))
+                            .checked(voice::is_current(
+                                current.output.as_ref(),
+                                device.index,
+                                &saved.id,
+                                &saved.name,
+                            ))
+                            .on_click(move |_, _, cx| {
+                                let _ = sender.send(Command::Output(id.clone()));
+                                let _ = app.update(cx, |app, cx| {
+                                    app.preferences.voice.output = Some(saved.clone());
+                                    app.preferences.save();
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
             }
             menu
         })

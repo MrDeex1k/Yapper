@@ -17,25 +17,20 @@ use std::{
 
 /// What the menu of a text field asks a field of one or more lines.
 pub(super) trait TextField: Focusable {
-    fn is_editable(&self) -> bool;
-    fn is_copyable(&self) -> bool;
+    fn capabilities(&self) -> (bool, bool);
 }
 
 impl TextField for InputState {
-    fn is_editable(&self) -> bool {
-        self.context_menu_capabilities().is_editable()
-    }
-    fn is_copyable(&self) -> bool {
-        self.context_menu_capabilities().is_copyable()
+    fn capabilities(&self) -> (bool, bool) {
+        let caps = self.context_menu_capabilities();
+        (caps.is_editable(), caps.is_copyable())
     }
 }
 
 impl TextField for TextareaState {
-    fn is_editable(&self) -> bool {
-        self.context_menu_capabilities().is_editable()
-    }
-    fn is_copyable(&self) -> bool {
-        self.context_menu_capabilities().is_copyable()
+    fn capabilities(&self) -> (bool, bool) {
+        let caps = self.context_menu_capabilities();
+        (caps.is_editable(), caps.is_copyable())
     }
 }
 
@@ -57,8 +52,7 @@ pub(super) fn with_text_menu<T: TextField>(
             window.focus(&focus, cx);
         })
         .context_menu(move |menu, _, cx| {
-            let field = state.read(cx);
-            let (editable, copyable) = (field.is_editable(), field.is_copyable());
+            let (editable, copyable) = state.read(cx).capabilities();
             menu.action_context(state.focus_handle(cx))
                 .item(
                     PopupMenuItem::new(copy.cut_text)
