@@ -633,6 +633,9 @@ h1 {
   /* The history keeps its own place when older messages load above it. */
   overflow-anchor: none;
 }
+.message-history:focus-visible {
+  outline-offset: -2px;
+}
 .message-day {
   margin: 14px 0 4px;
   padding-block-end: 6px;

@@ -291,6 +291,7 @@ export const MessageHistory = memo(function MessageHistory({
     <section
       ref={history}
       className="message-history"
+      tabIndex={-1}
       aria-label={t.messageHistory}
       aria-busy={loadingHistory}
       aria-live="polite"

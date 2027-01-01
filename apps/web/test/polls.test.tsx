@@ -210,32 +210,31 @@ const user = (id: string, role: CurrentUser["participant"]["role"]): CurrentUser
     unread: [],
   }) as unknown as CurrentUser;
 
+const historyOf = (actor: CurrentUser, items: Message[], archived = false) =>
+  createElement(MessageHistory, {
+    items,
+    historyReady: true,
+    loadingHistory: false,
+    live: true,
+    hasOlder: false,
+    loadingOlder: false,
+    onLoadOlder: () => {},
+    hasNewer: false,
+    loadingNewer: false,
+    onLoadNewer: () => {},
+    onChanged: () => {},
+    archived,
+    locked: false,
+    user: actor,
+    locale: "en",
+    drafts: createDrafts(actor.participant.id),
+    onModerate: () => {},
+    onModerationError: () => {},
+    onModerationNotice: () => {},
+  });
+
 async function menuOf(actor: CurrentUser, message: Message) {
-  await act(async () =>
-    root.render(
-      createElement(MessageHistory, {
-        items: [message],
-        historyReady: true,
-        loadingHistory: false,
-        live: true,
-        hasOlder: false,
-        loadingOlder: false,
-        onLoadOlder: () => {},
-        hasNewer: false,
-        loadingNewer: false,
-        onLoadNewer: () => {},
-        onChanged: () => {},
-        archived: false,
-        locked: false,
-        user: actor,
-        locale: "en",
-        drafts: createDrafts(actor.participant.id),
-        onModerate: () => {},
-        onModerationError: () => {},
-        onModerationNotice: () => {},
-      }),
-    ),
-  );
+  await act(async () => root.render(historyOf(actor, [message])));
   await act(async () => button(t.messageActions)!.click());
   return [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
 }
@@ -454,6 +453,37 @@ test("archiving keeps an open poll but blocks submission", async () => {
       (input) => input.value,
     ),
   ).toEqual(["Where?", "Here", "There"]);
+});
+
+test("leaving the form of an archived channel focuses the history, not its oldest message", async () => {
+  const drafts = createDrafts("me");
+  const items = [poll([[], []]), { ...poll([[], []]), id: "newer", sequence: 2 }];
+  const render = (archived: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(
+          "main",
+          null,
+          historyOf(user("me", "participant"), items, archived),
+          createElement(MessageComposer, {
+            channelId: "general",
+            name: "general",
+            locale: "en",
+            drafts,
+            onSent: () => {},
+            disabled: false,
+            archived,
+          }),
+        ),
+      ),
+    );
+  await render(false);
+  await act(async () => button(t.createPoll)!.click());
+  await render(true);
+  await act(async () => button(t.cancel)!.click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(document.querySelector(".poll-form")).toBeNull();
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(t.messageHistory);
 });
 
 test("poll limits count code points and normalize Unicode line separators", async () => {

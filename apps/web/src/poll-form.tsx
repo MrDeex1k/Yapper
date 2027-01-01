@@ -47,17 +47,13 @@ export function PollForm(props: Props & { onVisibility?: (open: boolean) => void
           className="poll-dialog"
           initialFocus={question}
           finalFocus={
+            // The button that opened the form is hidden in an archived channel. Returning the
+            // history instead of focusing it here would focus the first control inside it.
             props.archived
               ? () => {
-                  const region = document.querySelector<HTMLElement>(
-                    '[role="region"][tabindex], main [tabindex="-1"], main',
-                  );
-                  if (region) {
-                    if (!region.hasAttribute("tabindex")) region.tabIndex = -1;
-                    region.focus({ preventScroll: true });
-                    return false;
-                  }
-                  return true;
+                  const history = document.querySelector<HTMLElement>(".message-history");
+                  history?.focus({ preventScroll: true });
+                  return !history;
                 }
               : undefined
           }

@@ -107,3 +107,9 @@ On a separate loopback installation, five guests voted concurrently for each of 
 - Terminal on macOS passed 76 tests. GPUI on Linux arm64 passed 81 tests with one ignored. Both passed Clippy with warnings denied.
 - Shared Kotlin passed 76 tests on each of Android host and iOS Simulator. Android debug build and lint and both Xcode debug builds passed. The macOS stub passed four scenarios including the intermediate revision. Two macOS clients also passed the live smoke test.
 - The native archive notice and button were compiled but not exercised interactively. Windows, physical devices, screen readers and backup restoration were not rechecked.
+
+## Focus after archiving, 2027-01-01
+
+- Closing the Web poll form in an archived channel moved focus to the oldest loaded message. Focus now goes to the message history. A new test failed before the change.
+- At `514a70f`, before this change, `pnpm check:full` passed. So did 76 terminal tests, 81 GPUI tests in a Linux arm64 container with one ignored, 76 shared Kotlin tests on each of Android host and iOS Simulator, the Android debug build and lint, both Xcode debug builds, and the four macOS stub scenarios.
+- After this change `pnpm check` passed with 100 Web unit tests, and all 16 browser scenarios passed in Chromium, WebKit and Firefox on rebuilt images. No client was driven by hand and the live macOS smoke test was not repeated.
