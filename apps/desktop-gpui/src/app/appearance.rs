@@ -15,22 +15,35 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// What the menu of a text field can offer right now.
+#[derive(Clone, Copy)]
+pub(super) struct TextMenuCapabilities {
+    pub(super) editable: bool,
+    pub(super) copyable: bool,
+}
+
 /// What the menu of a text field asks a field of one or more lines.
 pub(super) trait TextField: Focusable {
-    fn capabilities(&self) -> (bool, bool);
+    fn capabilities(&self) -> TextMenuCapabilities;
 }
 
 impl TextField for InputState {
-    fn capabilities(&self) -> (bool, bool) {
+    fn capabilities(&self) -> TextMenuCapabilities {
         let caps = self.context_menu_capabilities();
-        (caps.is_editable(), caps.is_copyable())
+        TextMenuCapabilities {
+            editable: caps.is_editable(),
+            copyable: caps.is_copyable(),
+        }
     }
 }
 
 impl TextField for TextareaState {
-    fn capabilities(&self) -> (bool, bool) {
+    fn capabilities(&self) -> TextMenuCapabilities {
         let caps = self.context_menu_capabilities();
-        (caps.is_editable(), caps.is_copyable())
+        TextMenuCapabilities {
+            editable: caps.is_editable(),
+            copyable: caps.is_copyable(),
+        }
     }
 }
 
@@ -52,22 +65,22 @@ pub(super) fn with_text_menu<T: TextField>(
             window.focus(&focus, cx);
         })
         .context_menu(move |menu, _, cx| {
-            let (editable, copyable) = state.read(cx).capabilities();
+            let caps = state.read(cx).capabilities();
             menu.action_context(state.focus_handle(cx))
                 .item(
                     PopupMenuItem::new(copy.cut_text)
                         .action(Box::new(Cut))
-                        .disabled(!(editable && copyable)),
+                        .disabled(!(caps.editable && caps.copyable)),
                 )
                 .item(
                     PopupMenuItem::new(copy.copy_text)
                         .action(Box::new(Copy))
-                        .disabled(!copyable),
+                        .disabled(!caps.copyable),
                 )
                 .item(
                     PopupMenuItem::new(copy.paste_text)
                         .action(Box::new(Paste))
-                        .disabled(!editable),
+                        .disabled(!caps.editable),
                 )
                 .separator()
                 .item(PopupMenuItem::new(copy.select_all_text).action(Box::new(SelectAll)))
