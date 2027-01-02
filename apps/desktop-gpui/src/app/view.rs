@@ -1561,7 +1561,7 @@ fn add_device_items<'a, Id: Clone + 'static>(
         let on_select = on_select.clone();
         menu = menu.item(
             PopupMenuItem::new(format!("{kind} · {name}"))
-                .checked(voice::is_current(current, index, &saved.id, &saved.name))
+                .checked(voice::is_current(current, index, &saved.id))
                 .on_click(move |_, _, cx| on_select(id.clone(), saved.clone(), cx)),
         );
     }

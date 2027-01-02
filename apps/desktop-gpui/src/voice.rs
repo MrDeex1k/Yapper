@@ -56,6 +56,19 @@ impl Device {
             self.id == id
         }
     }
+
+    /// Finds the chosen device in a fresh list, given as identifiers and names.
+    ///
+    /// Numbered devices may share a name, so the one that also kept its number goes first.
+    fn position<'a>(
+        &self,
+        devices: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    ) -> Option<usize> {
+        devices
+            .clone()
+            .position(|(id, name)| self.id == id && self.is(id, name))
+            .or_else(|| devices.clone().position(|(id, name)| self.is(id, name)))
+    }
 }
 
 /// The devices that the call switched to. Without one, the call uses the system default.
@@ -69,10 +82,11 @@ pub struct CurrentDevices {
 /// default device without telling which of the listed ones it is.
 pub const LISTS_SYSTEM_DEFAULT: bool = cfg!(target_os = "linux");
 
-/// Returns whether the call uses the listed device.
-pub fn is_current(current: Option<&Device>, index: usize, id: &str, name: &str) -> bool {
+/// Returns whether the call uses the listed device. Both come from the same published list, so
+/// the identifier tells apart devices that share a name.
+pub fn is_current(current: Option<&Device>, index: usize, id: &str) -> bool {
     match current {
-        Some(current) => current.is(id, name),
+        Some(current) => current.id == id,
         None => LISTS_SYSTEM_DEFAULT && index == 0,
     }
 }
@@ -82,20 +96,18 @@ pub fn is_current(current: Option<&Device>, index: usize, id: &str, name: &str) 
 fn resolve_current<'a>(
     selected_id: Option<&str>,
     current: Option<&Device>,
-    devices: impl IntoIterator<Item = (&'a str, &'a str)>,
+    devices: impl IntoIterator<Item = (&'a str, &'a str), IntoIter: Clone>,
 ) -> Option<Device> {
     let mut devices = devices.into_iter();
-    if let Some(current) = current {
-        devices
-            .find(|(device_id, name)| current.is(device_id, name))
-            .map(|(device_id, name)| Device::new(device_id, name.to_owned()))
-    } else if let Some(id) = selected_id {
-        devices
-            .find(|(device_id, _)| *device_id == id)
-            .map(|(device_id, name)| Device::new(device_id, name.to_owned()))
+    let position = if let Some(current) = current {
+        current.position(devices.clone())
     } else {
-        None
-    }
+        let id = selected_id?;
+        devices.clone().position(|(device_id, _)| device_id == id)
+    };
+    devices
+        .nth(position?)
+        .map(|(id, name)| Device::new(id, name.to_owned()))
 }
 
 /// Returns the participant of a voice identity, which also names the voice session.
@@ -337,7 +349,7 @@ impl VoiceCommands {
             microphone.as_ref().and_then(|current| {
                 microphones
                     .iter()
-                    .find(|device| current.is(device.id.as_str(), &device.name))
+                    .find(|device| current.id == device.id.as_str())
                     .map(|device| device.id.clone())
             })
         } else {
@@ -356,7 +368,7 @@ impl VoiceCommands {
             output.as_ref().and_then(|current| {
                 outputs
                     .iter()
-                    .find(|device| current.is(device.id.as_str(), &device.name))
+                    .find(|device| current.id == device.id.as_str())
                     .map(|device| device.id.clone())
             })
         } else {
@@ -383,9 +395,12 @@ impl VoiceCommands {
         if let Some(id) = self.recording_device.take() {
             self.select_recording_device(id, audio, events);
         } else if let Some(saved) = &self.saved_microphone
-            && let Some(device) = microphones
-                .iter()
-                .find(|device| saved.is(device.id.as_str(), &device.name))
+            && let Some(index) = saved.position(
+                microphones
+                    .iter()
+                    .map(|device| (device.id.as_str(), device.name.as_str())),
+            )
+            && let Some(device) = microphones.get(index)
         {
             // The system device stays in use when the saved one is absent or refuses.
             self.current.microphone = audio
@@ -396,9 +411,12 @@ impl VoiceCommands {
         if let Some(id) = self.playout_device.take() {
             self.select_playout_device(id, audio, events);
         } else if let Some(saved) = &self.saved_output
-            && let Some(device) = outputs
-                .iter()
-                .find(|device| saved.is(device.id.as_str(), &device.name))
+            && let Some(index) = saved.position(
+                outputs
+                    .iter()
+                    .map(|device| (device.id.as_str(), device.name.as_str())),
+            )
+            && let Some(device) = outputs.get(index)
         {
             self.current.output = audio
                 .switch_playout_device(&device.id)
@@ -735,10 +753,10 @@ mod tests {
             id: "{b}".to_owned(),
             name: "Headset".to_owned(),
         };
-        assert!(is_current(Some(&headset), 1, "{b}", "Headset"));
-        assert!(!is_current(Some(&headset), 0, "{a}", "Speakers"));
-        assert_eq!(is_current(None, 0, "{a}", "Speakers"), LISTS_SYSTEM_DEFAULT);
-        assert!(!is_current(None, 1, "{b}", "Headset"));
+        assert!(is_current(Some(&headset), 1, "{b}"));
+        assert!(!is_current(Some(&headset), 0, "{a}"));
+        assert_eq!(is_current(None, 0, "{a}"), LISTS_SYSTEM_DEFAULT);
+        assert!(!is_current(None, 1, "{b}"));
     }
 
     #[test]
@@ -785,6 +803,74 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_choice_between_devices_with_one_name_survives_a_refresh() {
+        let (_sender, receive) = mpsc::unbounded_channel();
+        let (events, _events) = mpsc::unbounded_channel();
+        let mut controls = VoiceCommands::new(receive, Settings::default());
+        // A successful switch leaves only the identifier until the next list.
+        controls.recording_device = Some(RecordingDeviceId::from_index(2));
+        controls.playout_device = Some(PlayoutDeviceId::from_index(2));
+        let mut publish = |names: &[&str]| {
+            let microphones = names.iter().enumerate();
+            let outputs = microphones.clone();
+            controls.publish_device_snapshot(
+                microphones
+                    .map(|(index, name)| RecordingDeviceInfo {
+                        id: RecordingDeviceId::from_index(index),
+                        name: (*name).to_owned(),
+                        index,
+                    })
+                    .collect(),
+                outputs
+                    .map(|(index, name)| PlayoutDeviceInfo {
+                        id: PlayoutDeviceId::from_index(index),
+                        name: (*name).to_owned(),
+                        index,
+                    })
+                    .collect(),
+                &events,
+            );
+            (
+                controls.recording_device.clone(),
+                controls.playout_device.clone(),
+                controls.current.clone(),
+            )
+        };
+        for (names, index) in [
+            (["Default", "Headset", "Headset"].as_slice(), 2),
+            // The second refresh starts from the device that the first one found.
+            (["Default", "Headset", "Headset"].as_slice(), 2),
+            (["Default", "Headset"].as_slice(), 1),
+        ] {
+            let (recording, playout, current) = publish(names);
+            assert_eq!(recording, Some(RecordingDeviceId::from_index(index)));
+            assert_eq!(playout, Some(PlayoutDeviceId::from_index(index)));
+            for current in [current.microphone, current.output] {
+                let marked: Vec<_> = (0..names.len())
+                    .filter(|index| is_current(current.as_ref(), *index, &format!("index:{index}")))
+                    .collect();
+                assert_eq!(marked, [index], "only the device in use is marked");
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_choice_between_devices_with_one_name_keeps_its_number() {
+        let saved = Device::new("index:2", "Headset".to_owned());
+        let list = |names: &[&'static str]| {
+            let devices: Vec<_> = names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| (format!("index:{index}"), *name))
+                .collect();
+            saved.position(devices.iter().map(|(id, name)| (id.as_str(), *name)))
+        };
+        assert_eq!(list(&["Default", "Headset", "Headset"]), Some(2));
+        assert_eq!(list(&["Default", "Headset", "Webcam"]), Some(1));
+        assert_eq!(list(&["Default", "Speakers", "Webcam"]), None);
     }
 
     #[test]

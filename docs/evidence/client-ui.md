@@ -146,6 +146,14 @@ On Windows 11 x64 at 125% display scaling, with Rust 1.100.1 and MSVC 14.44, for
 - The first round passed for the dialogs, Escape, the audio menu, the tooltip and the layouts, and for the text menu in all fields except the message box and the message edit, where the edges opened no menu. The audio menu ran with one physical microphone and output: the "System default" entry was marked before a choice, and the chosen devices stayed marked after rejoining.
 - The second round used the corrected message box. The menu opened on the text, padding and border of both fields, all four actions worked, and none opened over the buttons. Escape and saving an edit worked, and the message menu still opened.
 
+Later changes on the same branch, checked on 2027-01-02:
+
+- The panel that names the voters of a poll closes first on Escape. It and the reaction picker also close when their message is deleted or scrolled out of view, or the channel changes, and the panel when the last vote is withdrawn. An open panel without its button would hold back the search.
+- Devices that share a name are told apart by the number that Linux gives them, so a refresh or a new connection keeps the choice, and the audio menu marks only the device in use. Two such devices cannot be told apart after the system renumbers them.
+- Clippy also requires a safety comment on unsafe blocks and a reason on lint exceptions.
+
+With these changes, formatting, Clippy with warnings denied and the debug build passed on both systems, and 88 tests passed with one ignored. On Windows, the voters panel, the reaction picker, the audio menu, the text menu and Escape passed on screen in Polish, with a second participant who deleted the poll and withdrew the vote. On Linux these changes were not repeated on screen. Devices that share a name are covered only by unit tests.
+
 Known and left unchanged: a right click beside selected text clears the selection, so Cut and Copy are then disabled. This comes from the component library. A left click on the label inside an empty poll option did not focus it on Windows.
 
-Not verified: Wayland, macOS, a release build, audible sound on physical devices, moving the mark between several physical devices, and display scaling on Windows other than 125%.
+Not verified: Wayland, macOS, a release build, audible sound on physical devices, moving the mark between several physical devices, unplugging a device in use, and display scaling on Windows other than 125%.

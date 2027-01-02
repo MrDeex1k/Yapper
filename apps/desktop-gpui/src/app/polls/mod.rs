@@ -135,6 +135,11 @@ fn request_id(retry: &mut Option<Retry>, contents: &Contents) -> Uuid {
     request_id
 }
 
+/// Returns whether the poll offers the panel that names the voters.
+pub(super) fn has_votes(poll: &Poll) -> bool {
+    Totals::of(poll).votes > 0
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Totals {
     votes: usize,

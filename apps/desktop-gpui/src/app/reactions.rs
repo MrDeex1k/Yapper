@@ -45,8 +45,17 @@ static CHOICES: LazyLock<Vec<Choice>> = LazyLock::new(|| {
 
 /// The open panel with the emoji for one message.
 pub(super) struct ReactionPicker {
-    message_id: String,
+    pub(super) message_id: String,
     choices: Choices,
+}
+
+impl ReactionPicker {
+    pub(super) fn new(message_id: String) -> Self {
+        Self {
+            message_id,
+            choices: Choices::Quick,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,10 +254,7 @@ impl Yapper {
                 .open(open)
                 .on_open_change(cx.listener(move |app, open: &bool, _, cx| {
                     let Some(chat) = &mut app.chat else { return };
-                    chat.reaction_picker = open.then(|| ReactionPicker {
-                        message_id: message_id.clone(),
-                        choices: Choices::Quick,
-                    });
+                    chat.reaction_picker = open.then(|| ReactionPicker::new(message_id.clone()));
                     cx.notify();
                 }))
                 .p(px(6.))
