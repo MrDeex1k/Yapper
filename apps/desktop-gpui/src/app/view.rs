@@ -3,8 +3,8 @@ use super::{
     Call, CallState, Yapper,
     appearance::{
         ACCENT, BACKGROUND, COMPACT_WIDTH, CONTROL_LINE, DANGER, DANGER_SURFACE, HOVER, LINE,
-        MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon,
-        outline_button, status_dot, text_menu, voice_button,
+        MUTED, NAVIGATION, PANEL, SELECTED, SIDEBAR_WIDTH, SUCCESS, TEXT, brand, icon, no_menu,
+        outline_button, status_dot, voice_button, with_text_menu,
     },
     chat_view::message_icon_button,
     global_key::{self, GlobalKey},
@@ -20,7 +20,7 @@ use gpui_component::{
     Disableable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::{Input, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
 
 // These dimensions match the entry header and footer at the Web desktop breakpoint.
@@ -1123,16 +1123,6 @@ impl Yapper {
     fn audio_devices(&self, call: &Call, size: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let copy = self.language.copy();
         let app = cx.entity().downgrade();
-        let can_publish = call.can_publish;
-        let push_to_talk = self.microphone_mode.is_push_to_talk();
-        let offers_global_key = can_publish && push_to_talk && global_key::is_supported(cx);
-        let chosen_global_key = self.preferences.global_key;
-        let global_key_is_taken = self.global_key_is_taken();
-        let microphone_on_join = self.preferences.microphone_on_join;
-        let chosen = self.preferences.voice.clone();
-        let microphones = call.microphones.clone();
-        let outputs = call.outputs.clone();
-        let commands = call.commands.clone();
         voice_button(
             "audio-devices",
             "icons/sliders-horizontal.svg",
@@ -1142,7 +1132,21 @@ impl Yapper {
         )
         .size(px(size))
         .disabled(call.state != CallState::Connected)
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, cx| {
+            let Some(yapper) = app.upgrade() else {
+                return menu;
+            };
+            let state = yapper.read(cx);
+            let Some(call) = &state.call else {
+                return menu;
+            };
+            let can_publish = call.can_publish;
+            let push_to_talk = state.microphone_mode.is_push_to_talk();
+            let offers_global_key = can_publish && push_to_talk && global_key::is_supported(cx);
+            let chosen_global_key = state.preferences.global_key;
+            let global_key_is_taken = state.global_key_is_taken();
+            let microphone_on_join = state.preferences.microphone_on_join;
+            let commands = call.commands.clone();
             if can_publish {
                 let app = app.clone();
                 menu = menu.item(
@@ -1191,59 +1195,55 @@ impl Yapper {
                     let _ = refresh.send(Command::RefreshDevices);
                 }),
             );
-            for device in &microphones {
-                let sender = commands.clone();
-                let app = app.clone();
-                let id = device.id.clone();
-                let saved = voice::Device {
-                    id: id.as_str().to_owned(),
-                    name: device.name.clone(),
-                };
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{} · {}", copy.microphone_devices, device.name))
-                        .checked(
-                            chosen
-                                .microphone
-                                .as_ref()
-                                .is_some_and(|chosen| chosen.is(&saved.id, &saved.name)),
-                        )
-                        .on_click(move |_, _, cx| {
-                            let _ = sender.send(Command::SelectMicrophone(id.clone()));
-                            let _ = app.update(cx, |app, cx| {
-                                app.preferences.voice.microphone = Some(saved.clone());
-                                app.preferences.save();
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
-            for device in &outputs {
-                let sender = commands.clone();
-                let app = app.clone();
-                let id = device.id.clone();
-                let saved = voice::Device {
-                    id: id.as_str().to_owned(),
-                    name: device.name.clone(),
-                };
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{} · {}", copy.output_devices, device.name))
-                        .checked(
-                            chosen
-                                .output
-                                .as_ref()
-                                .is_some_and(|chosen| chosen.is(&saved.id, &saved.name)),
-                        )
-                        .on_click(move |_, _, cx| {
-                            let _ = sender.send(Command::Output(id.clone()));
-                            let _ = app.update(cx, |app, cx| {
-                                app.preferences.voice.output = Some(saved.clone());
-                                app.preferences.save();
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
-            menu
+            let current = &call.current_devices;
+            let mic_commands = commands.clone();
+            let mic_app = app.clone();
+            menu = add_device_items(
+                menu,
+                copy.microphone_devices,
+                copy,
+                current.microphone.as_ref(),
+                call.microphones.iter().map(|device| {
+                    (
+                        device.index,
+                        &device.id,
+                        device.id.as_str(),
+                        device.name.as_str(),
+                    )
+                }),
+                move |id, saved, cx| {
+                    let _ = mic_commands.send(Command::SelectMicrophone(id));
+                    let _ = mic_app.update(cx, |app, cx| {
+                        app.preferences.voice.microphone = Some(saved);
+                        app.preferences.save();
+                        cx.notify();
+                    });
+                },
+            );
+            let out_commands = commands;
+            let out_app = app.clone();
+            add_device_items(
+                menu,
+                copy.output_devices,
+                copy,
+                current.output.as_ref(),
+                call.outputs.iter().map(|device| {
+                    (
+                        device.index,
+                        &device.id,
+                        device.id.as_str(),
+                        device.name.as_str(),
+                    )
+                }),
+                move |id, saved, cx| {
+                    let _ = out_commands.send(Command::Output(id));
+                    let _ = out_app.update(cx, |app, cx| {
+                        app.preferences.voice.output = Some(saved);
+                        app.preferences.save();
+                        cx.notify();
+                    });
+                },
+            )
         })
     }
 
@@ -1543,6 +1543,38 @@ fn primary_entry(id: &'static str, label: &'static str, pending: bool) -> Button
         .disabled(pending)
 }
 
+fn add_device_items<'a, Id: Clone + 'static>(
+    mut menu: PopupMenu,
+    kind: &'static str,
+    copy: &Copy,
+    current: Option<&voice::Device>,
+    devices: impl IntoIterator<Item = (usize, &'a Id, &'a str, &'a str)>,
+    on_select: impl Fn(Id, voice::Device, &mut App) + Clone + 'static,
+) -> PopupMenu {
+    let mut devices = devices.into_iter().peekable();
+    if current.is_none() && !voice::LISTS_SYSTEM_DEFAULT && devices.peek().is_some() {
+        menu = menu.item(system_default_item(kind, copy));
+    }
+    for (index, id, id_str, name) in devices {
+        let id = id.clone();
+        let saved = voice::Device::new(id_str, name.to_owned());
+        let on_select = on_select.clone();
+        menu = menu.item(
+            PopupMenuItem::new(format!("{kind} · {name}"))
+                .checked(voice::is_current(current, index, &saved.id))
+                .on_click(move |_, _, cx| on_select(id.clone(), saved.clone(), cx)),
+        );
+    }
+    menu
+}
+
+/// Names the device in use when the system does not tell which one it is.
+fn system_default_item(kind: &'static str, copy: &Copy) -> PopupMenuItem {
+    PopupMenuItem::new(format!("{kind} · {}", copy.system_device))
+        .checked(true)
+        .disabled(true)
+}
+
 pub(super) fn field(
     label: &'static str,
     state: &Entity<InputState>,
@@ -1551,7 +1583,6 @@ pub(super) fn field(
     cx: &App,
     copy: &'static Copy,
 ) -> impl IntoElement {
-    let menu_state = state.clone();
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()
         .flex()
@@ -1563,7 +1594,7 @@ pub(super) fn field(
                 .line_height(text_length(17.))
                 .child(label),
         )
-        .child(
+        .child(with_text_menu(
             div()
                 .h(px(48.))
                 .flex()
@@ -1577,11 +1608,10 @@ pub(super) fn field(
                         .appearance(false)
                         .min_h_full()
                         .px(px(14.))
-                        .context_menu(move |menu, _, cx| {
-                            let able = menu_state.read(cx).context_menu_capabilities();
-                            text_menu(menu, able.is_editable(), able.is_copyable(), copy)
-                        })
+                        .context_menu(no_menu)
                         .disabled(pending),
                 ),
-        )
+            state,
+            copy,
+        ))
 }

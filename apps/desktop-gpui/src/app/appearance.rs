@@ -1,12 +1,13 @@
 use gpui::prelude::*;
 use gpui::{
-    App, AssetSource, Div, Image, ImageFormat, IntoElement, ObjectFit, SharedString, Svg, div, img,
-    px, rgb, svg,
+    App, AssetSource, Div, Entity, Focusable, Image, ImageFormat, IntoElement, MouseButton,
+    ObjectFit, SharedString, Svg, Window, div, img, px, rgb, svg,
 };
 use gpui_component::{
     Theme, ThemeMode,
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    input::{Copy, Cut, Paste, SelectAll},
+    input::{Copy, Cut, InputState, Paste, SelectAll, TextareaState},
+    menu::{ContextMenuExt, PopupMenuItem},
     native_menu::NativeMenu,
 };
 use std::{
@@ -14,18 +15,81 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-/// The right-click menu of a text field. The component library has no Polish labels.
-pub(super) fn text_menu(
-    menu: NativeMenu,
-    editable: bool,
-    copyable: bool,
-    copy: &crate::copy::Copy,
-) -> NativeMenu {
-    menu.menu_with_disabled(copy.cut_text, !(editable && copyable), Box::new(Cut))
-        .menu_with_disabled(copy.copy_text, !copyable, Box::new(Copy))
-        .menu_with_disabled(copy.paste_text, !editable, Box::new(Paste))
-        .separator()
-        .menu(copy.select_all_text, Box::new(SelectAll))
+/// What the menu of a text field can offer right now.
+#[derive(Clone, Copy)]
+pub(super) struct TextMenuCapabilities {
+    pub(super) editable: bool,
+    pub(super) copyable: bool,
+}
+
+/// What the menu of a text field asks a field of one or more lines.
+pub(super) trait TextField: Focusable {
+    fn capabilities(&self) -> TextMenuCapabilities;
+}
+
+impl TextField for InputState {
+    fn capabilities(&self) -> TextMenuCapabilities {
+        let caps = self.context_menu_capabilities();
+        TextMenuCapabilities {
+            editable: caps.is_editable(),
+            copyable: caps.is_copyable(),
+        }
+    }
+}
+
+impl TextField for TextareaState {
+    fn capabilities(&self) -> TextMenuCapabilities {
+        let caps = self.context_menu_capabilities();
+        TextMenuCapabilities {
+            editable: caps.is_editable(),
+            copyable: caps.is_copyable(),
+        }
+    }
+}
+
+/// Opens the menu of a text field by a right click anywhere in `area`, also on its border.
+///
+/// The menu of the component library has no Polish labels, ignores the padding of a field, and
+/// on Linux opens behind a dialog. The field itself has to offer `no_menu`.
+pub(super) fn with_text_menu<T: TextField>(
+    area: Div,
+    state: &Entity<T>,
+    copy: &'static crate::copy::Copy,
+) -> impl IntoElement + use<T> {
+    let clicked = state.clone();
+    let state = state.clone();
+    area.id(("text-menu", state.entity_id()))
+        // A click beside the text has not focused it yet, and the actions go to the focus.
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let focus = clicked.focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .context_menu(move |menu, _, cx| {
+            let caps = state.read(cx).capabilities();
+            menu.action_context(state.focus_handle(cx))
+                .item(
+                    PopupMenuItem::new(copy.cut_text)
+                        .action(Box::new(Cut))
+                        .disabled(!(caps.editable && caps.copyable)),
+                )
+                .item(
+                    PopupMenuItem::new(copy.copy_text)
+                        .action(Box::new(Copy))
+                        .disabled(!caps.copyable),
+                )
+                .item(
+                    PopupMenuItem::new(copy.paste_text)
+                        .action(Box::new(Paste))
+                        .disabled(!caps.editable),
+                )
+                .separator()
+                .item(PopupMenuItem::new(copy.select_all_text).action(Box::new(SelectAll)))
+        })
+}
+
+/// Keeps the component library from opening its own menu: it does not show an empty one.
+pub(super) fn no_menu(menu: NativeMenu, _: &mut Window, _: &mut App) -> NativeMenu {
+    menu
 }
 
 // Keep these values aligned with the desktop Web palette in apps/web/src/style.css.

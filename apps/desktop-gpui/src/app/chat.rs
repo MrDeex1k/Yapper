@@ -36,6 +36,7 @@ pub(super) struct Chat {
     pub(super) edit: Option<Edit>,
     pub(super) confirmation: Option<Confirmation>,
     pub(super) reaction_picker: Option<ReactionPicker>,
+    pub(super) poll_votes: Option<String>,
     /// The message and the emoji of each reaction change without an answer yet.
     changing_reactions: HashSet<(String, String)>,
     votes: Votes,
@@ -58,6 +59,14 @@ pub(super) struct Confirmation {
 pub(super) enum FinalAction {
     Delete,
     ClosePoll,
+}
+
+/// What Escape takes back in the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Escapes {
+    PollVotes,
+    Confirmation,
+    Edit,
 }
 
 pub(super) struct Edit {
@@ -164,6 +173,7 @@ impl Chat {
             edit: None,
             confirmation: None,
             reaction_picker: None,
+            poll_votes: None,
             changing_reactions: HashSet::new(),
             votes: Votes::default(),
             poll_form: None,
@@ -189,6 +199,7 @@ impl Chat {
     }
 
     pub(super) fn open_target(&mut self, sequence: i64) -> Uuid {
+        self.close_popovers();
         self.target = Some(sequence);
         if self
             .live
@@ -241,6 +252,7 @@ impl Chat {
 
     /// Returns to the live history. Without an opened result, the reading position stays.
     pub(super) fn close_window(&mut self) {
+        self.close_popovers();
         if self.opened.is_none() && self.target.is_none() {
             return;
         }
@@ -258,7 +270,57 @@ impl Chat {
         }
         let more = self.apply(update);
         self.prune_votes();
+        self.prune_popovers();
         Some(more)
+    }
+
+    fn close_popovers(&mut self) {
+        self.reaction_picker = None;
+        self.poll_votes = None;
+    }
+
+    /// Closes a popover whose message, or whose button, is gone. Nothing else would report it
+    /// closed, and an open popover holds back the search.
+    fn prune_popovers(&mut self) {
+        let find = |id: &str| self.messages.iter().flatten().find(|m| m.id == id);
+        let picker_gone = self
+            .reaction_picker
+            .as_ref()
+            .is_some_and(|picker| find(&picker.message_id).is_none());
+        let votes_gone = self.poll_votes.as_deref().is_some_and(|id| {
+            !find(id)
+                .and_then(|message| message.poll.as_ref())
+                .is_some_and(polls::has_votes)
+        });
+        if picker_gone {
+            self.reaction_picker = None;
+        }
+        if votes_gone {
+            self.poll_votes = None;
+        }
+    }
+
+    /// Closes the popovers of messages that the user scrolled out of view.
+    fn close_hidden_popovers(&mut self, visible: &std::ops::Range<usize>) {
+        let hidden = |id: &str| {
+            !self
+                .messages
+                .iter()
+                .flatten()
+                .position(|message| message.id == id)
+                .is_some_and(|index| visible.contains(&(HISTORY_HEADER + index)))
+        };
+        let picker_hidden = self
+            .reaction_picker
+            .as_ref()
+            .is_some_and(|picker| hidden(&picker.message_id));
+        let votes_hidden = self.poll_votes.as_deref().is_some_and(hidden);
+        if picker_hidden {
+            self.reaction_picker = None;
+        }
+        if votes_hidden {
+            self.poll_votes = None;
+        }
     }
 
     fn prune_votes(&mut self) {
@@ -285,6 +347,20 @@ impl Chat {
     pub(super) fn show_sent_message(&mut self, message: Message) -> bool {
         self.close_window();
         self.live.show_sent(message)
+    }
+
+    /// The picker of reactions and the poll form close themselves, and an edit on its way can no
+    /// longer be taken back.
+    fn escapes(&self) -> Option<Escapes> {
+        if self.reaction_picker.is_some() || self.poll_form.is_some() {
+            None
+        } else if self.poll_votes.is_some() {
+            Some(Escapes::PollVotes)
+        } else if self.confirmation.is_some() {
+            Some(Escapes::Confirmation)
+        } else {
+            (self.edit.is_some() && !self.sending).then_some(Escapes::Edit)
+        }
     }
 
     /// Returns whether the message or the edit may be sent with this text.
@@ -867,6 +943,9 @@ impl Yapper {
                 return;
             }
             let _ = app.update(cx, |app, cx| {
+                if let Some(chat) = &mut app.chat {
+                    chat.close_hidden_popovers(&event.visible_range);
+                }
                 if app.chat.as_ref().is_some_and(|chat| chat.error.is_none()) {
                     let (oldest, newest) = near_edges(event);
                     if oldest {
@@ -973,6 +1052,44 @@ impl Yapper {
             window.focus(&self.workspace_focus, cx);
             cx.notify();
         }
+    }
+
+    /// Escape takes back a question below a message, or an edit, as their Cancel buttons do.
+    pub(super) fn message_action_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut AppWindow,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use gpui_component::WindowExt as _;
+        // A dialog or popup opened above the history handles its own Escape.
+        if event.keystroke.key != "escape"
+            || event.keystroke.modifiers != gpui::Modifiers::default()
+            || self.channels_open
+            || self.roles.is_some()
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+        {
+            return false;
+        }
+        let Some(chat) = &mut self.chat else {
+            return false;
+        };
+        match chat.escapes() {
+            // The popover gives the focus back itself.
+            Some(Escapes::PollVotes) => {
+                chat.poll_votes = None;
+                cx.notify();
+            }
+            Some(Escapes::Confirmation) => {
+                chat.confirmation = None;
+                window.focus(&self.workspace_focus, cx);
+                cx.notify();
+            }
+            Some(Escapes::Edit) => self.cancel_edit(window, cx),
+            None => return false,
+        }
+        true
     }
 
     /// Performs the action that the user has just confirmed.
@@ -1333,6 +1450,7 @@ impl Yapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::{Person, Poll, PollOption};
 
     #[test]
     fn scrolling_near_an_edge_asks_for_more_messages() {
@@ -1734,6 +1852,94 @@ mod tests {
             chat.begin_submission("unsent draft"),
             Submission::Send { request_id, .. } if request_id == original_request_id
         ));
+    }
+
+    #[test]
+    fn escape_takes_back_a_question_or_an_unsent_edit() {
+        let mut chat = Chat::new("general".to_owned());
+        assert_eq!(chat.escapes(), None);
+
+        chat.edit = Some(Edit {
+            id: "message".to_owned(),
+            body_revision: 1,
+            draft: String::new(),
+            has_files: false,
+        });
+        assert_eq!(chat.escapes(), Some(Escapes::Edit));
+        chat.sending = true;
+        assert_eq!(chat.escapes(), None, "the edit is on its way");
+
+        chat.confirmation = Some(Confirmation {
+            message_id: "message".to_owned(),
+            action: FinalAction::Delete,
+        });
+        assert_eq!(chat.escapes(), Some(Escapes::Confirmation));
+
+        chat.poll_votes = Some("poll".to_owned());
+        assert_eq!(chat.escapes(), Some(Escapes::PollVotes));
+    }
+
+    #[test]
+    fn a_popover_closes_when_its_message_or_its_votes_disappear() {
+        let poll = |revision, votes: usize| {
+            let mut message = message(3, revision);
+            let voter = Person {
+                id: "author".to_owned(),
+                nickname: "Ada".to_owned(),
+            };
+            message.poll = Some(Poll {
+                closed_at: None,
+                options: vec![PollOption {
+                    text: "text".to_owned(),
+                    voters: vec![voter; votes],
+                }],
+            });
+            message
+        };
+        let open = || {
+            let mut chat = Chat::new("general".to_owned());
+            chat.apply(HistoryRead::Page(0, page(1..=5, 0)));
+            chat.apply(HistoryRead::Changes(vec![MessageChange {
+                id: "3".to_owned(),
+                revision: 10,
+                message: Some(poll(10, 1)),
+            }]));
+            chat.poll_votes = Some("3".to_owned());
+            chat.reaction_picker = Some(ReactionPicker::new("3".to_owned()));
+            chat
+        };
+        let change = |id: &str, message| {
+            HistoryRead::Changes(vec![MessageChange {
+                id: id.to_owned(),
+                revision: 11,
+                message,
+            }])
+        };
+        let shown = |chat: &Chat| (chat.poll_votes.is_some(), chat.reaction_picker.is_some());
+
+        let mut chat = open();
+        chat.apply_for(chat.id, change("2", None));
+        assert_eq!(shown(&chat), (true, true), "another message was deleted");
+        chat.apply_for(chat.id, change("3", Some(poll(11, 0))));
+        assert_eq!(shown(&chat), (false, true), "the last vote was taken back");
+
+        let mut chat = open();
+        chat.apply_for(chat.id, change("3", None));
+        assert_eq!(shown(&chat), (false, false), "the message was deleted");
+
+        let mut chat = open();
+        chat.close_hidden_popovers(&(2..4));
+        assert_eq!(shown(&chat), (true, true), "the message is on screen");
+        chat.close_hidden_popovers(&(4..6));
+        assert_eq!(shown(&chat), (false, false), "it was scrolled away");
+
+        let mut chat = open();
+        chat.close_window();
+        assert_eq!(shown(&chat), (false, false), "the channel was left");
+
+        let mut chat = open();
+        chat.open_target(5);
+        assert_eq!(shown(&chat), (false, false), "a search result was opened");
     }
 
     #[test]

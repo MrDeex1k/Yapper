@@ -1,6 +1,6 @@
 use super::{
     Yapper,
-    appearance::{DANGER, text_length, text_menu},
+    appearance::{DANGER, no_menu, text_length, with_text_menu},
 };
 use crate::server::{Channel, Failure, MemberPage};
 use gpui::prelude::*;
@@ -369,13 +369,11 @@ impl Yapper {
                             })),
                     ),
             )
-            .child({
-                let state = self.staff_search.clone();
-                Input::new(&self.staff_search).context_menu(move |menu, _, cx| {
-                    let able = state.read(cx).context_menu_capabilities();
-                    text_menu(menu, able.is_editable(), able.is_copyable(), copy)
-                })
-            });
+            .child(with_text_menu(
+                div().child(Input::new(&self.staff_search).context_menu(no_menu)),
+                &self.staff_search,
+                copy,
+            ));
         if let Some(roles) = &self.roles {
             body = body.child(
                 div().flex().gap(px(6.)).children(
@@ -703,15 +701,15 @@ fn name_item(
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child({
-                            let input = state.input.clone();
-                            Input::new(&state.input)
-                                .context_menu(move |menu, _, cx| {
-                                    let able = input.read(cx).context_menu_capabilities();
-                                    text_menu(menu, able.is_editable(), able.is_copyable(), copy)
-                                })
-                                .disabled(state.sending)
-                        })
+                        .child(with_text_menu(
+                            div().child(
+                                Input::new(&state.input)
+                                    .context_menu(no_menu)
+                                    .disabled(state.sending),
+                            ),
+                            &state.input,
+                            copy,
+                        ))
                         .children(error),
                 )
                 .confirm()

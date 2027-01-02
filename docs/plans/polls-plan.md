@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
-Status: implemented on `feat/polls`. See the [verification record](../evidence/polls.md).
+Status: implemented, with platform acceptance open. See the [verification record](../evidence/polls.md).
 
 **Goal:** A participant asks a question with fixed answers in a text channel, and everyone sees the votes and who cast them.
 

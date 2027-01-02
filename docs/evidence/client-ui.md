@@ -119,6 +119,41 @@ GPUI was checked on screen on Windows in three rounds, in Polish and English, at
 
 On Linux and on Windows, formatting and Clippy passed and 56 tests passed with one ignored.
 
-Known and left unchanged: Escape does not cancel editing or deletion, the audio menu does not mark the current device, an unread archived channel shows the tooltip for new messages, and a right click at the very edge of a form field opens no menu.
+Four small GPUI faults stayed open after these rounds. The [follow-up](#gpui-follow-up-2027-01-01) fixes them.
 
 Not verified: sending, editing, deleting and leaving a call, and Cut, Copy and Paste from the text field menu, were not all repeated in the Windows window; they passed in the Linux build. Also not verified: opening a link in a message on macOS after the right click change; tablets, physical devices, haptics, TalkBack and VoiceOver, physical audio, and display scaling other than GPUI at 100% and 200%. New messages do not animate on native clients.
+
+### GPUI follow-up, 2027-01-01
+
+Work on `fix/client-ui-followup` above `19e8c6c` fixed the four faults left by the native refinement:
+
+- Escape takes back an open edit, which restores the draft, and the question before a deletion or before closing a poll. A menu opened above them closes first. An edit that is being sent stays open.
+- The audio menu marks the devices of the call, also before the first choice. WebRTC lists the system default first on Linux, so that entry is marked. On Windows it does not tell which device is the default, so the menu shows a marked "System default" entry that cannot be chosen.
+- The tooltip of an unread archived channel tells both states. The second tooltip used to replace the first.
+- Every text field opens the app's own menu by a right click on its text, padding or border, and takes the focus. It replaces the menu of the component library, which ignored the edges, had English labels in the search field and opened behind a dialog on Linux. On Windows it also replaces the system menu.
+
+On Ubuntu 26.04 arm64 with Clang 21 and Rust 1.100.1, formatting, Clippy with warnings denied and the debug build passed, and 84 tests passed with one ignored. The debug build then ran under Xvfb with software rendering at 1200 × 800 and 640 × 600 against a disposable installation. These cases were checked on screen:
+
+- Escape in an edit, in the text menu above it, and in the questions before deleting a message and closing a poll.
+- The text menu in the new channel dialog, the search field, the message box and a message edit, also on their edges. It does not open over the buttons in the message box. The check used Select all in the dialog, and Cut and Paste in the search field.
+- The tooltip in English.
+- The audio menu with virtual PulseAudio devices. The marks followed a change of speakers and stayed after rejoining, and the microphone recorded from the marked source.
+
+The question before deleting a message, the tooltip and the audio menu were checked before the last rework of the text menu, which did not change them.
+
+On Windows 11 x64 at 125% display scaling, with Rust 1.100.1 and MSVC 14.44, formatting, Clippy with warnings denied and the debug build passed, and 84 tests passed with one ignored. The first build stopped because the path of the WebRTC headers exceeded 260 characters; a short junction to the same SDK solved it. The debug build was checked on screen in two rounds:
+
+- The first round passed for the dialogs, Escape, the audio menu, the tooltip and the layouts, and for the text menu in all fields except the message box and the message edit, where the edges opened no menu. The audio menu ran with one physical microphone and output: the "System default" entry was marked before a choice, and the chosen devices stayed marked after rejoining.
+- The second round used the corrected message box. The menu opened on the text, padding and border of both fields, all four actions worked, and none opened over the buttons. Escape and saving an edit worked, and the message menu still opened.
+
+Later changes on the same branch, checked on 2027-01-02:
+
+- The panel that names the voters of a poll closes first on Escape. It and the reaction picker also close when their message is deleted or scrolled out of view, or the channel changes, and the panel when the last vote is withdrawn. An open panel without its button would hold back the search.
+- Devices that share a name are told apart by the number that Linux gives them, so a refresh or a new connection keeps the choice, and the audio menu marks only the device in use. Two such devices cannot be told apart after the system renumbers them.
+- Clippy also requires a safety comment on unsafe blocks and a reason on lint exceptions.
+
+With these changes, formatting, Clippy with warnings denied and the debug build passed on both systems, and 88 tests passed with one ignored. On Windows, the voters panel, the reaction picker, the audio menu, the text menu and Escape passed on screen in Polish, with a second participant who deleted the poll and withdrew the vote. On Linux these changes were not repeated on screen. Devices that share a name are covered only by unit tests.
+
+Known and left unchanged: a right click beside selected text clears the selection, so Cut and Copy are then disabled. This comes from the component library. A left click on the label inside an empty poll option did not focus it on Windows.
+
+Not verified: Wayland, macOS, a release build, audible sound on physical devices, moving the mark between several physical devices, unplugging a device in use, and display scaling on Windows other than 125%.

@@ -1,7 +1,10 @@
 //! Search text and results live only in this session's memory.
 use super::{
     Yapper,
-    appearance::{ACCENT, DANGER, LINE, MUTED, PANEL, SELECTED, outline_button, text_length},
+    appearance::{
+        ACCENT, DANGER, LINE, MUTED, PANEL, SELECTED, no_menu, outline_button, text_length,
+        with_text_menu,
+    },
     chat_view::message_icon_button,
 };
 use crate::server::{Failure, SearchPage, SearchResult, Segment};
@@ -120,6 +123,7 @@ impl Yapper {
             || self.roles.is_some()
             || self.chat.as_ref().is_some_and(|chat| {
                 chat.reaction_picker.is_some()
+                    || chat.poll_votes.is_some()
                     || chat.confirmation.is_some()
                     || chat.poll_form.is_some()
             })
@@ -318,13 +322,16 @@ impl Yapper {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(
+                    .child(with_text_menu(
                         div().flex_1().min_w(px(0.)).child(
                             Input::new(&self.search_input)
                                 .h(px(32.))
+                                .context_menu(no_menu)
                                 .aria_label(copy.search_messages),
                         ),
-                    )
+                        &self.search_input,
+                        copy,
+                    ))
                     .child(
                         outline_button("submit-search", cx)
                             .h(px(32.))

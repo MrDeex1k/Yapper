@@ -163,6 +163,7 @@ struct Call {
     peers: Vec<Peer>,
     microphones: Vec<RecordingDeviceInfo>,
     outputs: Vec<PlayoutDeviceInfo>,
+    current_devices: voice::CurrentDevices,
     deafened: bool,
     state: CallState,
     can_publish: bool,
@@ -536,6 +537,7 @@ impl Yapper {
             peers: Vec::new(),
             microphones: Vec::new(),
             outputs: Vec::new(),
+            current_devices: voice::CurrentDevices::default(),
             deafened: false,
             state: CallState::Joining,
             can_publish: false,
@@ -623,9 +625,14 @@ impl Yapper {
                 call.peers = peers;
             }
             Event::Peers(peers) => call.peers = peers,
-            Event::Devices(microphones, outputs) => {
+            Event::Devices {
+                microphones,
+                outputs,
+                current,
+            } => {
                 call.microphones = microphones;
                 call.outputs = outputs;
+                call.current_devices = current;
             }
             Event::CanPublish(allowed) => {
                 call.can_publish = allowed;
