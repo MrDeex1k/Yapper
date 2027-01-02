@@ -78,21 +78,21 @@ pub fn is_current(current: Option<&Device>, index: usize, id: &str, name: &str) 
 }
 
 /// Resolves the active device against a fresh snapshot of OS devices so the reported selection
-/// stays in sync with the published list when a device is switched or unplugged.
+/// stays in sync with the published list when a device is switched, renumbered, or unplugged.
 fn resolve_current<'a>(
     selected_id: Option<&str>,
     current: Option<&Device>,
     devices: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<Device> {
     let mut devices = devices.into_iter();
-    if let Some(id) = selected_id {
+    if let Some(current) = current {
+        devices
+            .find(|(device_id, name)| current.is(device_id, name))
+            .map(|(device_id, name)| Device::new(device_id, name.to_owned()))
+    } else if let Some(id) = selected_id {
         devices
             .find(|(device_id, _)| *device_id == id)
             .map(|(device_id, name)| Device::new(device_id, name.to_owned()))
-    } else if let Some(current) = current {
-        devices
-            .any(|(device_id, name)| current.is(device_id, name))
-            .then(|| current.clone())
     } else {
         None
     }
@@ -294,6 +294,7 @@ impl VoiceCommands {
     ) {
         if audio.switch_recording_device(&id).is_ok() {
             self.recording_device = Some(id);
+            self.current.microphone = None;
         } else {
             let _ = events.send(Event::Failed(Failure::Microphone));
         }
@@ -307,6 +308,7 @@ impl VoiceCommands {
     ) {
         if audio.switch_playout_device(&id).is_ok() {
             self.playout_device = Some(id);
+            self.current.output = None;
         } else {
             let _ = events.send(Event::Failed(Failure::Voice));
         }
@@ -315,20 +317,53 @@ impl VoiceCommands {
     fn publish_devices(&mut self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
         let microphones: Vec<_> = audio.recording_devices().collect();
         let outputs: Vec<_> = audio.playout_devices().collect();
-        self.current.microphone = resolve_current(
+        self.publish_device_snapshot(microphones, outputs, events);
+    }
+
+    fn publish_device_snapshot(
+        &mut self,
+        microphones: Vec<RecordingDeviceInfo>,
+        outputs: Vec<PlayoutDeviceInfo>,
+        events: &mpsc::UnboundedSender<Event>,
+    ) {
+        let microphone = resolve_current(
             self.recording_device.as_ref().map(|id| id.as_str()),
             self.current.microphone.as_ref(),
             microphones
                 .iter()
                 .map(|device| (device.id.as_str(), device.name.as_str())),
         );
-        self.current.output = resolve_current(
+        self.recording_device = if self.recording_device.is_some() {
+            microphone.as_ref().and_then(|current| {
+                microphones
+                    .iter()
+                    .find(|device| current.is(device.id.as_str(), &device.name))
+                    .map(|device| device.id.clone())
+            })
+        } else {
+            None
+        };
+        self.current.microphone = microphone;
+
+        let output = resolve_current(
             self.playout_device.as_ref().map(|id| id.as_str()),
             self.current.output.as_ref(),
             outputs
                 .iter()
                 .map(|device| (device.id.as_str(), device.name.as_str())),
         );
+        self.playout_device = if self.playout_device.is_some() {
+            output.as_ref().and_then(|current| {
+                outputs
+                    .iter()
+                    .find(|device| current.is(device.id.as_str(), &device.name))
+                    .map(|device| device.id.clone())
+            })
+        } else {
+            None
+        };
+        self.current.output = output;
+
         let _ = events.send(Event::Devices {
             microphones,
             outputs,
@@ -336,34 +371,41 @@ impl VoiceCommands {
         });
     }
 
-    fn apply_devices(&mut self, audio: &PlatformAudio, events: &mpsc::UnboundedSender<Event>) {
+    fn apply_and_publish_devices(
+        &mut self,
+        audio: &PlatformAudio,
+        events: &mpsc::UnboundedSender<Event>,
+    ) {
         // Each connection starts with a fresh PlatformAudio on the system default devices.
         self.current = CurrentDevices::default();
+        let microphones: Vec<_> = audio.recording_devices().collect();
+        let outputs: Vec<_> = audio.playout_devices().collect();
         if let Some(id) = self.recording_device.take() {
             self.select_recording_device(id, audio, events);
         } else if let Some(saved) = &self.saved_microphone
-            && let Some(device) = audio
-                .recording_devices()
+            && let Some(device) = microphones
+                .iter()
                 .find(|device| saved.is(device.id.as_str(), &device.name))
         {
             // The system device stays in use when the saved one is absent or refuses.
             self.current.microphone = audio
                 .switch_recording_device(&device.id)
                 .is_ok()
-                .then(|| Device::new(device.id.as_str(), device.name));
+                .then(|| Device::new(device.id.as_str(), device.name.clone()));
         }
         if let Some(id) = self.playout_device.take() {
             self.select_playout_device(id, audio, events);
         } else if let Some(saved) = &self.saved_output
-            && let Some(device) = audio
-                .playout_devices()
+            && let Some(device) = outputs
+                .iter()
                 .find(|device| saved.is(device.id.as_str(), &device.name))
         {
             self.current.output = audio
                 .switch_playout_device(&device.id)
                 .is_ok()
-                .then(|| Device::new(device.id.as_str(), device.name));
+                .then(|| Device::new(device.id.as_str(), device.name.clone()));
         }
+        self.publish_device_snapshot(microphones, outputs, events);
     }
 }
 
@@ -486,8 +528,7 @@ async fn call(
     connection.advance();
     desired_microphone.borrow_and_update();
     controls.playback.apply(&room);
-    controls.apply_devices(&audio, events);
-    controls.publish_devices(&audio, events);
+    controls.apply_and_publish_devices(&audio, events);
     let _ = events.send(Event::Connected {
         connection: *connection,
         can_publish,
@@ -709,10 +750,7 @@ mod tests {
             resolve_current(Some("{b}"), None, devices),
             Some(headset.clone())
         );
-        assert_eq!(
-            resolve_current(Some("{gone}"), Some(&headset), devices),
-            None
-        );
+        assert_eq!(resolve_current(Some("{gone}"), None, devices), None);
         assert_eq!(
             resolve_current(None, Some(&headset), devices),
             Some(headset)
@@ -722,6 +760,28 @@ mod tests {
                 None,
                 Some(&Device::new("{gone}", "USB".to_owned())),
                 devices
+            ),
+            None
+        );
+
+        let indexed = Device::new("index:2", "Headset".to_owned());
+        assert_eq!(
+            resolve_current(
+                Some("index:2"),
+                Some(&indexed),
+                [
+                    ("index:0", "Default"),
+                    ("index:1", "Headset"),
+                    ("index:2", "Webcam"),
+                ],
+            ),
+            Some(Device::new("index:1", "Headset".to_owned()))
+        );
+        assert_eq!(
+            resolve_current(
+                Some("index:2"),
+                Some(&indexed),
+                [("index:0", "Default"), ("index:2", "Webcam")],
             ),
             None
         );
