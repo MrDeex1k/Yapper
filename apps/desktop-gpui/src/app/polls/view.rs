@@ -172,8 +172,13 @@ impl Yapper {
 
     /// Opens the panel that names everyone who voted.
     fn poll_votes(&self, message: &Message, cx: &mut Context<Self>) -> Popover {
+        let open = self
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.poll_votes.as_deref() == Some(message.id.as_str()));
         let app = cx.weak_entity();
         let message_id = message.id.clone();
+        let toggled_id = message.id.clone();
         Popover::new(SharedString::from(format!("poll-votes-{}", message.id)))
             .anchor(Anchor::TopRight)
             .trigger(
@@ -181,6 +186,16 @@ impl Yapper {
                     .ghost()
                     .label(self.language.copy().show_votes),
             )
+            .open(open)
+            .on_open_change(cx.listener(move |app, open: &bool, _, cx| {
+                let Some(chat) = &mut app.chat else { return };
+                if *open {
+                    chat.poll_votes = Some(toggled_id.clone());
+                } else if chat.poll_votes.as_deref() == Some(toggled_id.as_str()) {
+                    chat.poll_votes = None;
+                }
+                cx.notify();
+            }))
             .content(move |_, _, cx| {
                 app.update(cx, |app, _| app.poll_votes_panel(&message_id))
                     .unwrap_or_else(|_| div().into_any_element())

@@ -123,6 +123,7 @@ impl Yapper {
             || self.roles.is_some()
             || self.chat.as_ref().is_some_and(|chat| {
                 chat.reaction_picker.is_some()
+                    || chat.poll_votes.is_some()
                     || chat.confirmation.is_some()
                     || chat.poll_form.is_some()
             })

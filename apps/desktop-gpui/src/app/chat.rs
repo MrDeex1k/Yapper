@@ -36,6 +36,7 @@ pub(super) struct Chat {
     pub(super) edit: Option<Edit>,
     pub(super) confirmation: Option<Confirmation>,
     pub(super) reaction_picker: Option<ReactionPicker>,
+    pub(super) poll_votes: Option<String>,
     /// The message and the emoji of each reaction change without an answer yet.
     changing_reactions: HashSet<(String, String)>,
     votes: Votes,
@@ -171,6 +172,7 @@ impl Chat {
             edit: None,
             confirmation: None,
             reaction_picker: None,
+            poll_votes: None,
             changing_reactions: HashSet::new(),
             votes: Votes::default(),
             poll_form: None,
@@ -294,10 +296,10 @@ impl Chat {
         self.live.show_sent(message)
     }
 
-    /// The picker of reactions and the poll form close themselves, and an edit on its way can no
-    /// longer be taken back.
+    /// Popovers and the poll form close themselves, and an edit on its way can no longer be taken
+    /// back.
     fn escapes(&self) -> Option<Escapes> {
-        if self.reaction_picker.is_some() || self.poll_form.is_some() {
+        if self.reaction_picker.is_some() || self.poll_votes.is_some() || self.poll_form.is_some() {
             None
         } else if self.confirmation.is_some() {
             Some(Escapes::Confirmation)
@@ -1808,6 +1810,9 @@ mod tests {
             action: FinalAction::Delete,
         });
         assert_eq!(chat.escapes(), Some(Escapes::Confirmation));
+
+        chat.poll_votes = Some("poll".to_owned());
+        assert_eq!(chat.escapes(), None, "the voters popover closes first");
     }
 
     #[test]
